@@ -75,6 +75,24 @@ constexpr int kFrameWaitTimeoutStreak = 3;
 // Posted to the primary window to close the overlay after a failure.
 constexpr UINT kOverlayFailCloseMessage = WM_APP + 1;
 constexpr int32_t kSelectedAnnotationMarqueePhaseStepPx = 1;
+constexpr int64_t kMillisecondsPerSecond = 1000;
+
+[[nodiscard]] int64_t Now_qpc() noexcept {
+    LARGE_INTEGER now{};
+    (void)QueryPerformanceCounter(&now);
+    return now.QuadPart;
+}
+
+[[nodiscard]] int64_t Qpc_ticks_from_ms(uint32_t ms) noexcept {
+    // Fixed at boot: read it once.
+    static int64_t const frequency = [] {
+        LARGE_INTEGER value{};
+        (void)QueryPerformanceFrequency(&value);
+        return value.QuadPart;
+    }();
+    return static_cast<int64_t>(ms) * frequency / kMillisecondsPerSecond;
+}
+
 constexpr wchar_t kPinToDesktopFailedMessage[] =
     L"Failed to pin the selection to the desktop.";
 constexpr wchar_t kSaveFailedMessage[] = L"Failed to save the selection.";
@@ -2290,6 +2308,8 @@ void OverlayWindow::Show_tool_size_overlay(int32_t step) {
     }
 
     transient_center_label_text_ = std::to_wstring(step);
+    transient_center_label_deadline_qpc_ =
+        Now_qpc() + Qpc_ticks_from_ms(static_cast<uint32_t>(duration_ms));
     (void)SetTimer(primary_hwnd_, kBrushSizeOverlayTimerId,
                    static_cast<UINT>(duration_ms), nullptr);
     Request_repaint();
@@ -2557,20 +2577,28 @@ void OverlayWindow::Cancel_highlighter_straighten_pending() noexcept {
 }
 
 void OverlayWindow::Reset_caret_blink() {
-    caret_blink_visible_ = true;
     if (primary_hwnd_ == nullptr || !controller_.Has_active_text_edit()) {
-        if (primary_hwnd_ != nullptr) {
-            (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
-        }
+        Stop_caret_blink();
         return;
     }
 
     UINT const interval = GetCaretBlinkTime();
     if (interval == 0 || interval == INFINITE) {
-        (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+        Stop_caret_blink();
         return;
     }
+    caret_blink_visible_ = true;
+    caret_blink_step_qpc_ = Qpc_ticks_from_ms(interval);
+    caret_blink_clock_.Restart(Now_qpc());
     (void)SetTimer(primary_hwnd_, kCaretBlinkTimerId, interval, nullptr);
+}
+
+void OverlayWindow::Stop_caret_blink() noexcept {
+    caret_blink_visible_ = true;
+    caret_blink_step_qpc_ = 0;
+    if (primary_hwnd_ != nullptr) {
+        (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+    }
 }
 
 void OverlayWindow::Update_selected_annotation_marquee_timer() noexcept {
@@ -2587,6 +2615,7 @@ void OverlayWindow::Update_selected_annotation_marquee_timer() noexcept {
             (void)SetTimer(primary_hwnd_, kSelectedAnnotationMarqueeTimerId,
                            kSelectedAnnotationMarqueeTimerIntervalMs, nullptr);
             selected_annotation_marquee_timer_running_ = true;
+            selected_annotation_marquee_clock_.Restart(Now_qpc());
         }
         return;
     }
@@ -2595,6 +2624,30 @@ void OverlayWindow::Update_selected_annotation_marquee_timer() noexcept {
     if (selected_annotation_marquee_timer_running_) {
         (void)KillTimer(primary_hwnd_, kSelectedAnnotationMarqueeTimerId);
         selected_annotation_marquee_timer_running_ = false;
+    }
+}
+
+void OverlayWindow::Advance_selected_annotation_marquee_phase() noexcept {
+    selected_annotation_marquee_phase_px_ =
+        (selected_annotation_marquee_phase_px_ +
+         kSelectedAnnotationMarqueePhaseStepPx) %
+        greenflame::kSelectedAnnotationMarqueePatternLengthPx;
+}
+
+void OverlayWindow::Catch_up_timed_visuals() noexcept {
+    int64_t const now = Now_qpc();
+    if (selected_annotation_marquee_timer_running_ &&
+        selected_annotation_marquee_clock_.Step_on_paint(
+            now, Qpc_ticks_from_ms(kSelectedAnnotationMarqueeTimerIntervalMs))) {
+        Advance_selected_annotation_marquee_phase();
+    }
+    if (caret_blink_step_qpc_ != 0 && controller_.Has_active_text_edit() &&
+        caret_blink_clock_.Step_on_paint(now, caret_blink_step_qpc_)) {
+        caret_blink_visible_ = !caret_blink_visible_;
+    }
+    if (!transient_center_label_text_.empty() &&
+        now >= transient_center_label_deadline_qpc_) {
+        Clear_transient_center_label(false);
     }
 }
 
@@ -3228,8 +3281,7 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             return 0;
         }
         if (!controller_.Has_active_text_edit() && primary_hwnd_ != nullptr) {
-            caret_blink_visible_ = true;
-            (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+            Stop_caret_blink();
         }
         (void)Refresh_hover_handle();
         Refresh_cursor();
@@ -3308,8 +3360,7 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
                 if (d2d_resources_) {
                     d2d_resources_->Invalidate_annotations();
                 }
-                caret_blink_visible_ = true;
-                (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+                Stop_caret_blink();
                 (void)Refresh_hover_handle();
                 Refresh_cursor();
                 Request_repaint();
@@ -3473,6 +3524,8 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             d2d_resources_->Invalidate_annotations();
         }
         Rebuild_toolbar_buttons();
+        // An undo or redo can restore a selection: start (or stop) its marquee.
+        Update_selected_annotation_marquee_timer();
         (void)Refresh_hover_handle();
         Refresh_cursor();
         Request_repaint();
@@ -3704,10 +3757,7 @@ LRESULT OverlayWindow::On_l_button_down() {
                     } else {
                         controller_.Cancel_text_draft();
                     }
-                    caret_blink_visible_ = true;
-                    if (primary_hwnd_ != nullptr) {
-                        (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
-                    }
+                    Stop_caret_blink();
                 }
                 (void)Update_toolbar_hover_states(cur);
                 hit_button->button->On_mouse_down(cur);
@@ -3785,8 +3835,7 @@ LRESULT OverlayWindow::On_l_button_down() {
     if (controller_.Has_active_text_edit()) {
         Reset_caret_blink();
     } else if (had_text_edit && primary_hwnd_ != nullptr) {
-        caret_blink_visible_ = true;
-        (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+        Stop_caret_blink();
     }
     bool const hover_changed = Refresh_hover_handle();
     Refresh_cursor();
@@ -4023,8 +4072,7 @@ LRESULT OverlayWindow::On_l_button_up() {
     if (controller_.Has_active_text_edit()) {
         Reset_caret_blink();
     } else if (had_text_edit && primary_hwnd_ != nullptr) {
-        caret_blink_visible_ = true;
-        (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+        Stop_caret_blink();
     }
     bool const hover_changed = Refresh_hover_handle();
     Refresh_cursor();
@@ -4089,12 +4137,14 @@ LRESULT OverlayWindow::On_timer(HWND hwnd, WPARAM wparam) {
     }
     if (wparam == kCaretBlinkTimerId) {
         if (!controller_.Has_active_text_edit()) {
-            caret_blink_visible_ = true;
-            (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+            Stop_caret_blink();
             return 0;
         }
-        caret_blink_visible_ = !caret_blink_visible_;
-        Request_repaint();
+        // A paint that just caught up already toggled: nothing to show.
+        if (caret_blink_clock_.Step_on_tick(Now_qpc(), caret_blink_step_qpc_)) {
+            caret_blink_visible_ = !caret_blink_visible_;
+            Request_repaint();
+        }
         return 0;
     }
     if (wparam == kSelectedAnnotationMarqueeTimerId) {
@@ -4105,11 +4155,13 @@ LRESULT OverlayWindow::On_timer(HWND hwnd, WPARAM wparam) {
             selected_annotation_marquee_timer_running_ = false;
             return 0;
         }
-        selected_annotation_marquee_phase_px_ =
-            (selected_annotation_marquee_phase_px_ +
-             kSelectedAnnotationMarqueePhaseStepPx) %
-            greenflame::kSelectedAnnotationMarqueePatternLengthPx;
-        Request_repaint();
+        // A paint that just caught up already stepped: nothing to show.
+        if (selected_annotation_marquee_clock_.Step_on_tick(
+                Now_qpc(),
+                Qpc_ticks_from_ms(kSelectedAnnotationMarqueeTimerIntervalMs))) {
+            Advance_selected_annotation_marquee_phase();
+            Request_repaint();
+        }
         return 0;
     }
     return DefWindowProcW(hwnd, WM_TIMER, wparam, 0);
@@ -4652,6 +4704,8 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         return 0;
     }
 
+    Catch_up_timed_visuals();
+
     auto const &s = controller_.State();
 
     hotkey_help_overlay_.Hide_if_selection_unstable(Is_selection_stable_for_help());
@@ -5077,10 +5131,9 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
 
 LRESULT OverlayWindow::On_destroy() {
     Clear_transient_center_label(false);
-    caret_blink_visible_ = true;
+    Stop_caret_blink();
     selected_annotation_marquee_phase_px_ = 0;
     selected_annotation_marquee_timer_running_ = false;
-    (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
     (void)KillTimer(primary_hwnd_, kSelectedAnnotationMarqueeTimerId);
     Cancel_highlighter_straighten_pending();
     mouse_wheel_delta_remainder_ = 0;

@@ -56,6 +56,7 @@ add_executable(greenflame_tests
     undo_stack_tests.cpp
     toolbar_placement_tests.cpp
     frame_stats_tests.cpp
+    overlay_animation_tests.cpp
 )
 target_compile_definitions(greenflame_tests PRIVATE
     NOMINMAX
