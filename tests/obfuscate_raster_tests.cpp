@@ -384,3 +384,238 @@ TEST(obfuscate_raster, PartWithNoSourceThatIsNotARectangle) {
         }
     }
 }
+
+namespace {
+
+// How a generated source's pixels carry a source under them.
+enum class SourceAlpha : uint8_t {
+    Opaque,  // alpha 255 everywhere
+    Partial, // alpha 1-254: present, not opaque
+};
+
+// Which pixels of a generated source have no source under them (all four bytes 0).
+enum class SourceHoles : uint8_t {
+    None,
+    Scattered, // about one pixel in five, anywhere
+    Left,      // a rect along an edge, as an obfuscate dragged past it
+    Top,
+    Right,
+    Bottom,
+    Corner, // the top-right quarter, as a window capture reaching off the desktop
+    All,
+};
+
+[[nodiscard]] uint8_t Noise_byte(size_t at, uint32_t seed) noexcept {
+    constexpr uint32_t multiplier = 2654435761u;
+    return static_cast<uint8_t>(((static_cast<uint32_t>(at) ^ seed) * multiplier) >>
+                                24u);
+}
+
+[[nodiscard]] bool Is_hole(SourceHoles holes, int32_t x, int32_t y, int32_t width,
+                           int32_t height, size_t at, uint32_t seed) noexcept {
+    switch (holes) {
+    case SourceHoles::None:
+        return false;
+    case SourceHoles::Scattered:
+        return Noise_byte(at + 1u, seed ^ 0x5bd1e995u) < 51u;
+    case SourceHoles::Left:
+        return x < width / 3;
+    case SourceHoles::Top:
+        return y < height / 3;
+    case SourceHoles::Right:
+        return x >= width - width / 3;
+    case SourceHoles::Bottom:
+        return y >= height - height / 3;
+    case SourceHoles::Corner:
+        return x >= width / 2 && y < height / 2;
+    case SourceHoles::All:
+        return true;
+    }
+    return false;
+}
+
+// A noise source of width x height, rows row_bytes apart (padding bytes are noise).
+[[nodiscard]] BgraBitmap Make_source(int32_t width, int32_t height, int32_t row_bytes,
+                                     SourceAlpha alpha, SourceHoles holes,
+                                     uint32_t seed) {
+    BgraBitmap bitmap{.width_px = width,
+                      .height_px = height,
+                      .row_bytes = row_bytes,
+                      .premultiplied_bgra =
+                          std::vector<uint8_t>(static_cast<size_t>(row_bytes) *
+                                               static_cast<size_t>(height))};
+    for (size_t at = 0; at < bitmap.premultiplied_bgra.size(); ++at) {
+        bitmap.premultiplied_bgra[at] = Noise_byte(at, seed);
+    }
+    for (int32_t y = 0; y < height; ++y) {
+        for (int32_t x = 0; x < width; ++x) {
+            size_t const at = Byte_offset(y, row_bytes, x * 4);
+            if (Is_hole(holes, x, y, width, height, at, seed)) {
+                for (size_t c = 0; c < 4u; ++c) {
+                    bitmap.premultiplied_bgra[at + c] = 0;
+                }
+                continue;
+            }
+            bitmap.premultiplied_bgra[at + 3u] =
+                alpha == SourceAlpha::Opaque
+                    ? uint8_t{255}
+                    : static_cast<uint8_t>(1u + Noise_byte(at + 3u, seed) % 254u);
+        }
+    }
+    return bitmap;
+}
+
+using Pixel = std::array<uint8_t, 4>;
+
+// The pixelation, written plainly: cells of block x block on a grid anchored at
+// (0, 0); each cell's pixels with alpha above 0 take the truncated average of those
+// pixels, per channel; every other pixel is 0. One entry per pixel, row by row.
+[[nodiscard]] std::vector<Pixel> Reference_pixelate(BgraBitmap const &source,
+                                                    int32_t block) {
+    std::vector<Pixel> pixels(static_cast<size_t>(source.width_px) *
+                              static_cast<size_t>(source.height_px));
+    for (int32_t cell_y = 0; cell_y < source.height_px; cell_y += block) {
+        for (int32_t cell_x = 0; cell_x < source.width_px; cell_x += block) {
+            int32_t const right = std::min(source.width_px, cell_x + block);
+            int32_t const bottom = std::min(source.height_px, cell_y + block);
+            std::array<uint64_t, 4> sum = {};
+            uint64_t count = 0;
+            for (int32_t y = cell_y; y < bottom; ++y) {
+                for (int32_t x = cell_x; x < right; ++x) {
+                    size_t const at = Byte_offset(y, source.row_bytes, x * 4);
+                    if (source.premultiplied_bgra[at + 3u] == 0) {
+                        continue;
+                    }
+                    for (size_t c = 0; c < 4u; ++c) {
+                        sum[c] += source.premultiplied_bgra[at + c];
+                    }
+                    ++count;
+                }
+            }
+            for (int32_t y = cell_y; y < bottom; ++y) {
+                for (int32_t x = cell_x; x < right; ++x) {
+                    size_t const at = Byte_offset(y, source.row_bytes, x * 4);
+                    if (source.premultiplied_bgra[at + 3u] == 0) {
+                        continue;
+                    }
+                    Pixel &pixel = pixels[static_cast<size_t>(y) *
+                                              static_cast<size_t>(source.width_px) +
+                                          static_cast<size_t>(x)];
+                    for (size_t c = 0; c < 4u; ++c) {
+                        pixel[c] = static_cast<uint8_t>(sum[c] / count);
+                    }
+                }
+            }
+        }
+    }
+    return pixels;
+}
+
+// Independent of any reference: a pixel with a source is drawn (alpha above 0), and
+// a pixel with none draws nothing (all four bytes 0).
+void Expect_only_present_pixels_drawn(BgraBitmap const &source,
+                                      BgraBitmap const &raster) {
+    ASSERT_TRUE(raster.Is_valid());
+    ASSERT_EQ(raster.width_px, source.width_px);
+    ASSERT_EQ(raster.height_px, source.height_px);
+    for (int32_t y = 0; y < source.height_px; ++y) {
+        for (int32_t x = 0; x < source.width_px; ++x) {
+            size_t const from = Byte_offset(y, source.row_bytes, x * 4);
+            size_t const to = Byte_offset(y, raster.row_bytes, x * 4);
+            if (source.premultiplied_bgra[from + 3u] != 0) {
+                ASSERT_NE(raster.premultiplied_bgra[to + 3u], 0)
+                    << "x=" << x << " y=" << y;
+                continue;
+            }
+            for (size_t c = 0; c < 4u; ++c) {
+                ASSERT_EQ(raster.premultiplied_bgra[to + c], 0)
+                    << "x=" << x << " y=" << y << " c=" << c;
+            }
+        }
+    }
+}
+
+void Expect_matches_reference(BgraBitmap const &raster,
+                              std::span<const Pixel> expected) {
+    ASSERT_TRUE(raster.Is_valid());
+    for (int32_t y = 0; y < raster.height_px; ++y) {
+        for (int32_t x = 0; x < raster.width_px; ++x) {
+            size_t const at = Byte_offset(y, raster.row_bytes, x * 4);
+            Pixel const &want =
+                expected[static_cast<size_t>(y) * static_cast<size_t>(raster.width_px) +
+                         static_cast<size_t>(x)];
+            for (size_t c = 0; c < 4u; ++c) {
+                ASSERT_EQ(raster.premultiplied_bgra[at + c], want[c])
+                    << "x=" << x << " y=" << y << " c=" << c;
+            }
+        }
+    }
+}
+
+struct RasterSize final {
+    int32_t width = 0;
+    int32_t height = 0;
+};
+
+constexpr auto kRasterSizes =
+    std::to_array({RasterSize{1, 1}, RasterSize{7, 13}, RasterSize{50, 50},
+                   RasterSize{51, 49}, RasterSize{101, 37}});
+
+} // namespace
+
+// Every pixelation path (whole source, holes, a part with no source) against the plain
+// reference, byte for byte, including block sizes over the maximum (clamped) and rows
+// with padding past the last pixel.
+TEST(obfuscate_raster, Pixelate_MatchesThePlainReferenceOnEveryPath) {
+    constexpr auto blocks = std::to_array(
+        {2, 3, 12, 49, kObfuscateMaxBlockSize, kObfuscateMaxBlockSize + 1, 200});
+    constexpr auto paddings = std::to_array({0, 12});
+    constexpr auto holes_list =
+        std::to_array({SourceHoles::None, SourceHoles::Scattered, SourceHoles::Left,
+                       SourceHoles::Top, SourceHoles::Right, SourceHoles::Bottom,
+                       SourceHoles::Corner, SourceHoles::All});
+    uint32_t seed = 1;
+    for (RasterSize const size : kRasterSizes) {
+        for (int32_t const padding : paddings) {
+            for (SourceAlpha const alpha :
+                 {SourceAlpha::Opaque, SourceAlpha::Partial}) {
+                for (SourceHoles const holes : holes_list) {
+                    BgraBitmap const source =
+                        Make_source(size.width, size.height, size.width * 4 + padding,
+                                    alpha, holes, seed++);
+                    for (int32_t const block : blocks) {
+                        SCOPED_TRACE(testing::Message()
+                                     << size.width << "x" << size.height << " padding="
+                                     << padding << " alpha=" << static_cast<int>(alpha)
+                                     << " holes=" << static_cast<int>(holes)
+                                     << " block=" << block);
+                        BgraBitmap const raster = Rasterize_obfuscate(source, block);
+                        Expect_only_present_pixels_drawn(source, raster);
+                        Expect_matches_reference(
+                            raster, Reference_pixelate(
+                                        source, Clamp_obfuscate_block_size(block)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The blur (block size 1) draws every pixel with a source and nothing elsewhere, for
+// the shapes a capture edge leaves: a missing edge rect or corner.
+TEST(obfuscate_raster, BlurMode_DrawsOnlyPixelsWithASource) {
+    constexpr auto holes_list = std::to_array(
+        {SourceHoles::None, SourceHoles::Left, SourceHoles::Top, SourceHoles::Right,
+         SourceHoles::Bottom, SourceHoles::Corner, SourceHoles::All});
+    uint32_t seed = 1000;
+    for (RasterSize const size : kRasterSizes) {
+        for (SourceHoles const holes : holes_list) {
+            SCOPED_TRACE(testing::Message() << size.width << "x" << size.height
+                                            << " holes=" << static_cast<int>(holes));
+            BgraBitmap const source =
+                Make_source(size.width, size.height, size.width * 4,
+                            SourceAlpha::Opaque, holes, seed++);
+            Expect_only_present_pixels_drawn(source, Rasterize_obfuscate(source, 1));
+        }
+    }
+}

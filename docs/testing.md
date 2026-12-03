@@ -276,17 +276,17 @@ virtual desktop, or with `--split-monitors` into one offscreen bitmap per monito
     keep every patch, the redraw with the uploads kept must upload no obfuscate
     raster, and a second redraw with every upload dropped is the one compared.
     `ctest` runs it on WARP, in one target on `single-1080`, for a rectangle,
-    obfuscates below, a multi-selection, a resize, a moved obfuscate, a
-    highlighter, a 256-point moved highlighter (also dragged off the left edge, and
-    with `--reverse-drag` from it), 256-point strokes above a rectangle (also all
-    highlighters, more than the mask cache holds), `--lifted`, `--stale-frozen`,
-    `--click-first` and `--click-moved` (a rectangle with and without an
-    obfuscation, and a moved obfuscate), and `--stacked`; and one per monitor on
-    `jocelyn-desk` for the rectangle, the moved obfuscate and `--click-first`. Each
-    uses 3 frames (the middle one under the obfuscate) and at most one obfuscation,
-    to keep `ctest` fast. Run the heavier variants by hand when edit drawing
-    changes: every `--edit-kind`, both layouts, `--obfuscations 3`,
-    `--stroke-points 10000`, and more `--frames`.
+    obfuscates below, a multi-selection, a resize, a resized obfuscate, a moved
+    obfuscate, a highlighter, a 256-point moved highlighter (also dragged off the
+    left edge, and with `--reverse-drag` from it), 256-point strokes above a
+    rectangle (also all highlighters, more than the mask cache holds), `--lifted`,
+    `--stale-frozen`, `--click-first` and `--click-moved` (a rectangle with and
+    without an obfuscation, and a moved obfuscate), and `--stacked`; and one per
+    monitor on `jocelyn-desk` for the rectangle, the moved obfuscate and
+    `--click-first`. Each uses 3 frames (the middle one under the obfuscate) and
+    at most one obfuscation, to keep `ctest` fast. Run the heavier variants by
+    hand when edit drawing changes: every `--edit-kind`, both layouts,
+    `--obfuscations 3`, `--stroke-points 10000`, and more `--frames`.
   - `--click-first`: before the drag, a click on the annotation that moves
     nothing (the edit ends with no rebuild), an idle frame, then a selection drag
     and commit. The drag must still take the changed-area path.
