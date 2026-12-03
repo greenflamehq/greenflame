@@ -394,6 +394,8 @@ if(BUILD_TESTING)
     set(greenflame_edit_args_below --obfuscations 1 --obfuscate-below)
     set(greenflame_edit_args_multi --obfuscations 1 --multi)
     set(greenflame_edit_args_resize --obfuscations 1 --resize)
+    set(greenflame_edit_args_resize_obfuscate
+        --obfuscations 1 --edit-kind obfuscate --resize)
     set(greenflame_edit_args_obfuscate --obfuscations 1 --edit-kind obfuscate)
     set(greenflame_edit_args_highlighter --obfuscations 1 --edit-kind highlighter)
     # Highlighters this long keep their mask: a moved one, and one above the edit, are
@@ -431,10 +433,10 @@ if(BUILD_TESTING)
     # blit per monitor) also run split for a moved rectangle, a moved obfuscate and
     # the click replay; the other cases do not depend on the targets.
     set(greenflame_edit_split_cases rect obfuscate click)
-    foreach(greenflame_edit_case rect below multi resize obfuscate highlighter
-            highlighter_long strokes_above highlighters_above highlighter_off_edge
-            highlighter_from_off_edge lifted stale click click_moved
-            click_moved_plain click_moved_obfuscate stacked)
+    foreach(greenflame_edit_case rect below multi resize resize_obfuscate obfuscate
+            highlighter highlighter_long strokes_above highlighters_above
+            highlighter_off_edge highlighter_from_off_edge lifted stale click
+            click_moved click_moved_plain click_moved_obfuscate stacked)
         set(greenflame_edit_targets_list span)
         if(greenflame_edit_case IN_LIST greenflame_edit_split_cases)
             list(APPEND greenflame_edit_targets_list split)
