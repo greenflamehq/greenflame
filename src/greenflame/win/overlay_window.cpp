@@ -85,12 +85,12 @@ constexpr int64_t kMillisecondsPerSecond = 1000;
 
 [[nodiscard]] int64_t Qpc_ticks_from_ms(uint32_t ms) noexcept {
     // Fixed at boot: read it once.
-    static int64_t const frequency = [] {
+    static int64_t const kQpcFrequency = [] {
         LARGE_INTEGER value{};
         (void)QueryPerformanceFrequency(&value);
         return value.QuadPart;
     }();
-    return static_cast<int64_t>(ms) * frequency / kMillisecondsPerSecond;
+    return static_cast<int64_t>(ms) * kQpcFrequency / kMillisecondsPerSecond;
 }
 
 constexpr wchar_t kPinToDesktopFailedMessage[] =
@@ -3280,7 +3280,7 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         if (!Is_open()) {
             return 0;
         }
-        if (!controller_.Has_active_text_edit() && primary_hwnd_ != nullptr) {
+        if (!controller_.Has_active_text_edit()) {
             Stop_caret_blink();
         }
         (void)Refresh_hover_handle();
@@ -3834,7 +3834,7 @@ LRESULT OverlayWindow::On_l_button_down() {
     }
     if (controller_.Has_active_text_edit()) {
         Reset_caret_blink();
-    } else if (had_text_edit && primary_hwnd_ != nullptr) {
+    } else if (had_text_edit) {
         Stop_caret_blink();
     }
     bool const hover_changed = Refresh_hover_handle();
@@ -4071,7 +4071,7 @@ LRESULT OverlayWindow::On_l_button_up() {
     Apply_action(controller_.On_primary_release(mods, release_client));
     if (controller_.Has_active_text_edit()) {
         Reset_caret_blink();
-    } else if (had_text_edit && primary_hwnd_ != nullptr) {
+    } else if (had_text_edit) {
         Stop_caret_blink();
     }
     bool const hover_changed = Refresh_hover_handle();
