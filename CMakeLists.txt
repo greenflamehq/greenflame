@@ -267,6 +267,7 @@ add_library(greenflame_core STATIC
     src/greenflame_core/bmp.h
     src/greenflame_core/frame_stats.cpp
     src/greenflame_core/frame_stats.h
+    src/greenflame_core/overlay_animation.h
     src/greenflame_core/selection_handles.cpp
     src/greenflame_core/selection_handles.h
     src/greenflame_core/snap_to_edges.cpp

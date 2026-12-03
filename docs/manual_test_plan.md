@@ -1098,6 +1098,8 @@ unless a real end-to-end bug escapes into the Win32 shell:
   5. `Ctrl+drag` a marquee that touches two annotations but fully contains only one of them.
   6. With two annotations selected, drag from blank space inside the group marquee but not on any annotation pixels.
   7. With two annotations selected, inspect line, rectangle, ellipse, and obfuscate selections if available.
+  8. With annotations selected, keep moving the mouse over the overlay without pressing a button for a few seconds. Repeat while a `Ctrl+drag` marquee is live, moving the mouse the whole time.
+  9. Select one annotation, press `Delete`, then press `Ctrl+Z` without moving the mouse.
 - Expected:
   - `Ctrl+click` toggles the topmost covered annotation in or out of the selection.
   - `Ctrl+drag` adds every touched annotation; full containment is not required.
@@ -1110,6 +1112,8 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Group moves preserve relative spacing between the selected annotations.
   - When more than one annotation is selected, no endpoint or resize handles are shown.
   - If the group shrinks back to one annotation, that annotation's normal single-selection handles return immediately.
+  - While the mouse keeps moving, the selected-annotation marquee and the live `Ctrl+drag` marquee keep marching at their idle speed: no freeze, no visible speed-up.
+  - A selection restored by undo or redo animates its marquee right away, without any mouse move.
 
 ### GF-MAN-ANN-006 - Delete, Undo, And Redo
 
@@ -1310,10 +1314,12 @@ unless a real end-to-end bug escapes into the Win32 shell:
   5. Exercise `Ctrl + A`, `Ctrl + C`, `Ctrl + X`, `Ctrl + V`, `Ctrl + Z`, and `Ctrl + Shift + Z`.
   6. Exercise `Ctrl + B`, `Ctrl + I`, `Ctrl + U`, `Alt + Shift + 5`, and `Ctrl + Enter`.
   7. Right-click while actively editing, then try mouse wheel and `Ctrl + =` / `Ctrl + -`.
+  8. While actively editing, keep moving the mouse over the overlay without pressing a button for a few seconds.
 - Expected:
   - `WM_CHAR` entry inserts printable characters at the caret.
   - Insert mode shows a thin caret and overwrite mode shows a block caret.
   - Caret blink timing follows the platform blink setting.
+  - The caret keeps blinking at that rate while the mouse moves; it does not freeze shown or hidden.
   - Mouse dragging updates the text selection highlight correctly.
   - Navigation and selection extension follow the expected word, line, and document boundaries.
   - Copy, cut, paste, select-all, and draft-local undo/redo affect only the active draft and do not trigger overlay-global undo/redo.
@@ -1894,9 +1900,11 @@ unless a real end-to-end bug escapes into the Win32 shell:
   2. Adjust annotation width during capture.
   3. Set `tool_size_overlay_duration_ms=1200`.
   4. Adjust width again.
+  5. Adjust width again, then keep moving the mouse over the overlay without pressing a button.
 - Expected:
   - With `0`, the centered tool-size overlay does not appear.
   - With a non-zero value, the overlay appears and remains visible for roughly the configured duration.
+  - Moving the mouse does not keep the overlay up: it still hides after roughly the configured duration.
 
 ### GF-MAN-CFG-004 - Tool Size Overlay Dismisses On Draw Start
 

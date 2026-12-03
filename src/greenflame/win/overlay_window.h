@@ -2,6 +2,7 @@
 
 #include "greenflame_core/mouse_move_history.h"
 #include "greenflame_core/obfuscate_patch_cache.h"
+#include "greenflame_core/overlay_animation.h"
 #include "greenflame_core/overlay_controller.h"
 #include "greenflame_core/overlay_help_content.h"
 #include "greenflame_core/overlay_surface_layout.h"
@@ -214,7 +215,12 @@ class OverlayWindow final {
     // Core reader: opens clipboard, copies format data to out, closes clipboard.
     [[nodiscard]] bool Read_clipboard_bytes(UINT fmt, std::string &out) const;
     void Reset_caret_blink();
+    void Stop_caret_blink() noexcept;
     void Update_selected_annotation_marquee_timer() noexcept;
+    void Advance_selected_annotation_marquee_phase() noexcept;
+    // Steps the animations whose WM_TIMER is starved by back-to-back paints, and
+    // hides the tool-size label once its time is up.
+    void Catch_up_timed_visuals() noexcept;
     void Cancel_highlighter_straighten_pending() noexcept;
     [[nodiscard]] bool Can_show_selection_wheel() const noexcept;
     [[nodiscard]] std::span<const COLORREF> Current_tool_color_palette() const noexcept;
@@ -340,6 +346,11 @@ class OverlayWindow final {
     core::ObfuscatePatchCache obfuscate_patch_cache_ = {};
     // The provider's Source_generation() the committed obfuscates were built from.
     uint64_t obfuscate_source_generation_ = 0;
+    // Timed visuals, in QPC ticks: their WM_TIMER starves while paints keep coming.
+    core::AnimationStepClock selected_annotation_marquee_clock_ = {};
+    core::AnimationStepClock caret_blink_clock_ = {};
+    int64_t caret_blink_step_qpc_ = 0; // 0: the caret is not blinking
+    int64_t transient_center_label_deadline_qpc_ = 0;
     std::unique_ptr<D2DOverlayResources> d2d_resources_;
     std::unique_ptr<D2DTextLayoutEngine> text_layout_engine_;
     std::unique_ptr<Win32SpellCheckService> spell_check_service_;
