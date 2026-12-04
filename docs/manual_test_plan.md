@@ -271,17 +271,17 @@ unless a real end-to-end bug escapes into the Win32 shell:
 - Priority: `P1`
 - Run on: `ENV-A`
 - Steps:
-  1. Launch `greenflame.exe` and confirm one tray icon.
+  1. Start the build under test by its full path and confirm one tray icon.
   2. Restart Explorer (Task Manager, `Windows Explorer`, `Restart`).
   3. Left-click the tray icon, then cancel the capture.
   4. Right-click the tray icon and choose `Exit`.
-  5. Repeat steps 1-3 with Greenflame started as administrator (the installer's finish-page launch does this).
-  6. With Greenflame running, close its tray window with `WM_CLOSE` (for example, `taskkill /IM greenflame.exe` without `/F`).
+  5. Repeat steps 1-4 with the build started as administrator (the installer's finish-page launch does this).
+  6. Start the build under test again by its full path, not elevated, and run `Get-Process greenflame | Select-Object Id, Path`. From a normal (non-elevated) terminal, run `taskkill /PID <Id>` without `/F`.
 - Expected:
   - After the restart, exactly one Greenflame tray icon reappears, elevated or not.
   - Left-click starts capture and right-click shows the menu.
   - `Exit` removes the icon and ends the process.
-  - The `WM_CLOSE` in step 6 behaves like `Exit`: the process ends and no overlay or pinned image is left behind.
+  - The `taskkill` in step 6 behaves like `Exit`: the process ends and the icon is gone.
 
 ## Global Hotkeys
 
