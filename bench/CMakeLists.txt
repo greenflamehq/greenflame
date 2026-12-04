@@ -452,6 +452,48 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
+    # A release rebuilds only the obfuscates the change can reach from below
+    # (Obfuscates_to_rebuild). Its frame must match the release that rebuilds every
+    # obfuscate (--full-rebuild) at tolerance 0, in scenes where it does reach some, so
+    # a missed rebuild leaves a stale raster in the frame: a rectangle resized under an
+    # obfuscate with a second one stacked on it, over three large obfuscates below it
+    # (2 of 5 rebuilt), and a rectangle moved from under the first of three obfuscates
+    # that overlap in a chain to under the third (3 of 3).
+    set(greenflame_narrow_args_stacked --obfuscations 1 --stacked --resize --raster-load)
+    set(greenflame_narrow_args_chain --obfuscations 3)
+    foreach(greenflame_narrow_case stacked chain)
+        set(greenflame_narrow_args
+            --adapter warp --layout single-1080 --scenario move --annotated --frames 3
+            ${greenflame_narrow_args_${greenflame_narrow_case}})
+        set(greenflame_narrow_bmp
+            "${CMAKE_CURRENT_BINARY_DIR}/narrow_${greenflame_narrow_case}.bmp")
+        set(greenflame_narrow_full_bmp
+            "${CMAKE_CURRENT_BINARY_DIR}/narrow_${greenflame_narrow_case}_full.bmp")
+        add_test(
+            NAME greenflame_render_bench_narrow_${greenflame_narrow_case}
+            COMMAND greenflame_render_bench ${greenflame_narrow_args}
+                --dump-frame 3 "${greenflame_narrow_bmp}"
+        )
+        add_test(
+            NAME greenflame_render_bench_narrow_${greenflame_narrow_case}_full
+            COMMAND greenflame_render_bench ${greenflame_narrow_args} --full-rebuild
+                --dump-frame 3 "${greenflame_narrow_full_bmp}"
+        )
+        set_tests_properties(
+            greenflame_render_bench_narrow_${greenflame_narrow_case}
+            greenflame_render_bench_narrow_${greenflame_narrow_case}_full
+            PROPERTIES FIXTURES_SETUP greenflame_bench_narrow_${greenflame_narrow_case}
+        )
+        add_test(
+            NAME greenflame_render_bench_narrow_diff_${greenflame_narrow_case}
+            COMMAND greenflame_render_bench
+                --diff "${greenflame_narrow_bmp}" "${greenflame_narrow_full_bmp}"
+        )
+        set_tests_properties(greenflame_render_bench_narrow_diff_${greenflame_narrow_case}
+            PROPERTIES FIXTURES_REQUIRED greenflame_bench_narrow_${greenflame_narrow_case}
+        )
+    endforeach()
+
     # Ctrl+K rebuilds the capture and every committed obfuscate from it. A scene whose
     # source changes after its commit must then show and save exactly what a scene
     # built on the new source from the start does, before any edit rebuilds an

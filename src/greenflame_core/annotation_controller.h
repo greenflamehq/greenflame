@@ -33,6 +33,20 @@ class IObfuscateSourceProvider {
 Obfuscate_preview_indices(std::span<const Annotation> annotations,
                           std::span<const AnnotationEditPreview> previews);
 
+// Indices in after, ascending, of the obfuscates whose raster may differ from a fresh
+// build once the document went from before to after (same source, every raster in
+// before current). Annotations match by id. An obfuscate is taken when before lacks
+// it; when it changed and changed_obfuscates_are_stale (undo and redo restore
+// recorded rasters; false when the caller has just built every obfuscate it changed);
+// when a changed annotation touches it from below (its old bounds if it was below it
+// before, its new bounds if it is below it after); or when an obfuscate taken below
+// it touches it (its source holds that one's raster). If the annotations both hold
+// are in another order, every obfuscate is taken.
+[[nodiscard]] std::vector<size_t>
+Obfuscates_to_rebuild(std::span<const Annotation> before,
+                      std::span<const Annotation> after,
+                      bool changed_obfuscates_are_stale);
+
 // The obfuscate annotation with its raster rebuilt from its source: the capture under
 // its bounds with lower_annotations composited in z-order. nullopt when annotation is
 // not an obfuscate, its bounds are empty, or the source cannot be built.
@@ -161,19 +175,30 @@ class AnnotationController final : public IAnnotationToolHost,
     [[nodiscard]] bool On_primary_press(PointPx cursor);
     [[nodiscard]] bool On_pointer_move(PointPx cursor, bool primary_down = false);
     [[nodiscard]] bool On_primary_release(UndoStack &undo_stack);
-    // True when an edit release, new obfuscate, delete, text re-edit commit or
-    // Recompute_obfuscates (Ctrl+K, window-to-region, undo, redo) could not build an
-    // obfuscate. A commit leaves the document as it was with nothing on the undo
-    // stack; a failed Recompute_obfuscates may leave earlier obfuscates rebuilt, and
-    // after undo/redo the step stays applied. The overlay must close.
+    // True when an edit release, new obfuscate, delete, text re-edit commit,
+    // Recompute_obfuscates (Ctrl+K, window-to-region) or
+    // Recompute_obfuscates_changed_since (undo, redo) could not build an obfuscate. A
+    // commit leaves the document as it was with nothing on the undo stack; a failed
+    // recompute may leave earlier obfuscates rebuilt, and after undo/redo the step
+    // stays applied. The overlay must close.
     [[nodiscard]] bool Obfuscate_rebuild_failed() const noexcept {
         return obfuscate_rebuild_failed_;
     }
     // Rebuilds every obfuscate's raster from the current source, in z-order, as a
-    // commit does: after the source capture changed (Ctrl+K) and after undo or redo.
+    // commit does: after the source capture changed (Ctrl+K, window-to-region).
     // False, with Obfuscate_rebuild_failed() set, when one cannot be rebuilt; the
     // overlay must then close.
     [[nodiscard]] bool Recompute_obfuscates();
+    // Rebuilds, in z-order, the obfuscates Obfuscates_to_rebuild(before, annotations,
+    // true) names: after undo or redo, given the annotations before the step. Same
+    // failure contract as Recompute_obfuscates.
+    [[nodiscard]] bool
+    Recompute_obfuscates_changed_since(std::span<const Annotation> before);
+    // Counts successful Recompute_obfuscates calls. A step that ran one (a selection
+    // undo that switched the source) needs no second pass.
+    [[nodiscard]] uint64_t Full_obfuscate_recompute_count() const noexcept {
+        return full_obfuscate_recompute_count_;
+    }
     [[nodiscard]] bool On_cancel();
     [[nodiscard]] bool Delete_selected_annotation(UndoStack &undo_stack);
     void Clear_annotations() noexcept;
@@ -278,6 +303,7 @@ class AnnotationController final : public IAnnotationToolHost,
     IObfuscateSourceProvider *obfuscate_source_provider_ = nullptr;
     // mutable: Build_obfuscate_annotation (const, a tool-host query) sets it too.
     mutable bool obfuscate_rebuild_failed_ = false;
+    uint64_t full_obfuscate_recompute_count_ = 0;
     std::optional<TextEditController> text_edit_ctrl_ = std::nullopt;
     std::optional<uint64_t> editing_annotation_id_ = std::nullopt;
     TextFontChoice text_current_font_ = TextFontChoice::Sans;

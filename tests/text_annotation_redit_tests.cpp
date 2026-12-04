@@ -400,19 +400,31 @@ TEST(AnnotationControllerRedit, ClearAnnotations_ClearsEditingAnnotationId) {
 namespace {
 
 // A source that depends on the lower annotations' visual bounds, so an obfuscate
-// above a text follows the text's size.
+// above a text follows the text's size. As the capture renderer, only lower
+// annotations that touch the bounds count, and a lower obfuscate adds its raster.
 struct BoundsSource final : public IObfuscateSourceProvider {
     [[nodiscard]] std::optional<BgraBitmap>
     Build_composited_source(RectPx bounds,
                             std::span<const Annotation> lower_annotations) override {
+        ++requests;
         if (fail) {
             return std::nullopt;
         }
         uint32_t hash = 0;
         for (Annotation const &annotation : lower_annotations) {
             RectPx const visual = Annotation_visual_bounds(annotation);
+            if (!RectPx::Intersect(visual, bounds).has_value()) {
+                continue;
+            }
             hash = hash * 31u + static_cast<uint32_t>(visual.right);
             hash = hash * 31u + static_cast<uint32_t>(visual.bottom);
+            if (ObfuscateAnnotation const *const obfuscate =
+                    std::get_if<ObfuscateAnnotation>(&annotation.data);
+                obfuscate != nullptr) {
+                for (uint8_t const byte : obfuscate->premultiplied_bgra) {
+                    hash = hash * 31u + byte;
+                }
+            }
         }
         BgraBitmap bitmap{.width_px = bounds.Width(),
                           .height_px = bounds.Height(),
@@ -429,6 +441,7 @@ struct BoundsSource final : public IObfuscateSourceProvider {
     }
 
     bool fail = false;
+    size_t requests = 0;
 };
 
 constexpr uint64_t kObfuscateId = 43;
@@ -494,4 +507,41 @@ TEST(AnnotationControllerRedit,
     EXPECT_TRUE(f.ctrl.Obfuscate_rebuild_failed());
     EXPECT_TRUE(std::ranges::equal(f.ctrl.Annotations(), before));
     EXPECT_FALSE(f.undo_stack.Can_undo());
+}
+
+TEST(AnnotationControllerRedit,
+     CommitTextEditAnnotation_RebuildsOnlyObfuscatesItReaches) {
+    TextReditFixture f;
+    BoundsSource source;
+    Add_obfuscate_above(f, source);
+    // A second obfuscate away from the text: the re-edit cannot reach its source.
+    constexpr uint64_t far_id = kObfuscateId + 1;
+    constexpr int32_t far_left = 300;
+    constexpr int32_t far_size = 40;
+    std::optional<Annotation> const far_obfuscate = Rebuild_obfuscate_from_source(
+        Annotation{.id = far_id,
+                   .data =
+                       ObfuscateAnnotation{.bounds = RectPx::From_ltrb(
+                                               far_left, far_left, far_left + far_size,
+                                               far_left + far_size),
+                                           .block_size = 4}},
+        f.ctrl.Annotations(), source);
+    ASSERT_TRUE(far_obfuscate.has_value());
+    f.ctrl.Insert_annotation_at(2, *far_obfuscate, std::nullopt);
+
+    ASSERT_TRUE(
+        f.ctrl.Begin_text_edit_on_annotation(TextReditFixture::kAnnotationId, {50, 0}));
+    TextEditController *const edit = f.ctrl.Active_text_edit();
+    ASSERT_NE(edit, nullptr);
+    edit->On_text_input(L" world");
+    source.requests = 0;
+    f.ctrl.Commit_text_edit_annotation(f.undo_stack, edit->Commit());
+    EXPECT_FALSE(f.ctrl.Obfuscate_rebuild_failed());
+    EXPECT_EQ(source.requests, 1u); // only the obfuscate above the text
+
+    // Same rasters as rebuilding every obfuscate.
+    std::vector<Annotation> const narrowed(f.ctrl.Annotations().begin(),
+                                           f.ctrl.Annotations().end());
+    ASSERT_TRUE(f.ctrl.Recompute_obfuscates());
+    EXPECT_TRUE(std::ranges::equal(f.ctrl.Annotations(), narrowed));
 }
