@@ -111,6 +111,7 @@ void OverlaySessionData::Reset_for_session() {
 
 void OverlayController::Reset_for_session(std::vector<MonitorWithBounds> monitors) {
     state_.Reset_for_session();
+    last_pointer_mods_ = {};
     undo_stack_.Clear();
     annotation_controller_.Reset_for_session();
     state_.cached_monitors = std::move(monitors);
@@ -311,6 +312,11 @@ size_t OverlayController::Selected_annotation_count() const noexcept {
 std::optional<AnnotationEditTarget>
 OverlayController::Annotation_edit_target_at(PointPx cursor) const noexcept {
     return annotation_controller_.Annotation_edit_target_at(cursor);
+}
+
+std::optional<AnnotationEditTarget>
+OverlayController::Selected_annotation_edit_target_at(PointPx cursor) const noexcept {
+    return annotation_controller_.Selected_annotation_edit_target_at(cursor);
 }
 
 std::optional<AnnotationToolId>
@@ -558,6 +564,11 @@ bool OverlayController::Should_show_annotation_toolbar() const noexcept {
            !state_.annotation_selection_pending &&
            !state_.annotation_selection_dragging && !state_.handle_dragging &&
            !state_.move_dragging;
+}
+
+bool OverlayController::Cursor_guides_visible() const noexcept {
+    return state_.final_selection.Is_empty() && !state_.handle_dragging &&
+           !state_.move_dragging && !state_.modifier_preview;
 }
 
 bool OverlayController::Can_interact_with_annotation_toolbar() const noexcept {
@@ -921,6 +932,18 @@ OverlayAction OverlayController::On_pointer_move(
 
     Update_virtual_desktop_client_bounds(virtual_desktop_bounds, origin_x, origin_y);
 
+    // Every field below that paint reads and this function (or
+    // Apply_modifier_preview) writes. Keep in step with the branches.
+    auto const drawn_state = [this] {
+        return std::tuple(
+            Selection_state(), state_.live_rect, state_.annotation_selection_live_rect,
+            state_.annotation_selection_dragging, state_.modifier_preview);
+    };
+    auto const drawn_before = drawn_state();
+    bool const mods_changed = mods != last_pointer_mods_;
+    last_pointer_mods_ = mods;
+    bool annotation_changed = false;
+
     bool const snap_enabled = !mods.alt;
     PointPx const clamped_cursor =
         Clamp_annotation_cursor_to_visible_selection(cursor_client);
@@ -991,19 +1014,22 @@ OverlayAction OverlayController::On_pointer_move(
         if (TextEditController *const text_edit =
                 annotation_controller_.Active_text_edit();
             text_edit != nullptr) {
-            text_edit->On_pointer_move(clamped_cursor, mods.primary_down);
+            annotation_changed =
+                text_edit->On_pointer_move(clamped_cursor, mods.primary_down);
         }
     } else if (annotation_controller_.Has_active_gesture()) {
-        // Annotation gestures update their own draft/live state here; repaint cadence
-        // is controlled by the shared throttle below.
-        (void)annotation_controller_.On_pointer_move(clamped_cursor, mods.primary_down);
+        // Annotation gestures update their own draft or edit; true when it changed.
+        annotation_changed =
+            annotation_controller_.On_pointer_move(clamped_cursor, mods.primary_down);
     } else {
         Apply_modifier_preview(mods, cursor_screen, window_rect_screen,
                                virtual_desktop_bounds, monitor_index_under_cursor,
                                origin_x, origin_y);
     }
 
-    return OverlayAction::Repaint;
+    return (annotation_changed || mods_changed || drawn_state() != drawn_before)
+               ? OverlayAction::Repaint
+               : OverlayAction::None;
 }
 
 OverlayAction OverlayController::On_primary_release(OverlayModifierState mods,

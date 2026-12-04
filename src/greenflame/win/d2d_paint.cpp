@@ -2959,7 +2959,8 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                                     input.transient_center_label_text);
     }
 
-    // Cursor guides before the selection is committed.
+    // Cursor guides before the selection is committed. Same rule as
+    // OverlayController::Cursor_guides_visible (which decides when moves repaint).
     bool const show_cursor_guides = input.final_selection.Is_empty() &&
                                     !input.handle_dragging && !input.move_dragging &&
                                     !input.modifier_preview;

@@ -594,6 +594,18 @@ TEST(annotation_tool, BubbleTool_PointerMoveNoopsWithoutGestureAndAtSameCursor) 
               (PointPx{30, 40}));
 }
 
+TEST(annotation_tool, BubbleTool_PointerMoveReportsChangeWhenDraftBuildFails) {
+    RecordingAnnotationToolHost host;
+    BubbleAnnotationTool tool;
+
+    EXPECT_TRUE(tool.On_primary_press(host, {30, 40}));
+    ASSERT_NE(tool.Draft_annotation(host), nullptr);
+    host.bubble_build_enabled = false;
+    // The draft is gone: the overlay must repaint to remove it.
+    EXPECT_TRUE(tool.On_pointer_move(host, {60, 70}));
+    EXPECT_EQ(tool.Draft_annotation(host), nullptr);
+}
+
 TEST(annotation_tool, BubbleTool_StrokeChangeInvalidatesCacheAndCancelResetsGesture) {
     RecordingAnnotationToolHost host;
     BubbleAnnotationTool tool;

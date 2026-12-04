@@ -18,6 +18,8 @@ struct OverlayModifierState {
     bool ctrl = false;
     bool alt = false;
     bool primary_down = false;
+
+    constexpr bool operator==(OverlayModifierState const &) const noexcept = default;
 };
 
 enum class OverlayAction : uint8_t {
@@ -111,7 +113,11 @@ class OverlayController final {
                      int32_t origin_x, int32_t origin_y,
                      bool window_full_capture_available = false);
 
-    // WM_MOUSEMOVE
+    // WM_MOUSEMOVE, and modifier keys (Refresh_pointer_for_modifier_keys).
+    // Repaint only when something this call changed is drawn: the selection and
+    // preview state it writes, an annotation draft or edit, a text selection, or the
+    // modifier keys (paint snaps the crosshair unless Alt is down). The cursor itself
+    // is the window's business (Cursor_guides_visible).
     [[nodiscard]] OverlayAction
     On_pointer_move(OverlayModifierState mods, PointPx cursor_client,
                     PointPx cursor_screen, std::optional<RectPx> window_rect_screen,
@@ -175,6 +181,9 @@ class OverlayController final {
     [[nodiscard]] size_t Selected_annotation_count() const noexcept;
     [[nodiscard]] std::optional<AnnotationEditTarget>
     Annotation_edit_target_at(PointPx cursor) const noexcept;
+    // For the cursor shape on every move: the selection only, no document scan.
+    [[nodiscard]] std::optional<AnnotationEditTarget>
+    Selected_annotation_edit_target_at(PointPx cursor) const noexcept;
     [[nodiscard]] std::optional<AnnotationToolId>
     Active_annotation_tool() const noexcept;
     void Set_text_layout_engine(ITextLayoutEngine *engine) noexcept;
@@ -223,6 +232,9 @@ class OverlayController final {
     Set_highlighter_opacity_percent(int32_t opacity_percent) noexcept;
     [[nodiscard]] std::optional<int32_t> Adjust_tool_size(int32_t delta_steps);
     [[nodiscard]] bool Should_show_annotation_toolbar() const noexcept;
+    // Crosshair, coordinate tooltip and magnifier follow the cursor. Same rule as
+    // show_cursor_guides in Draw_live_layer (d2d_paint.cpp): keep them in step.
+    [[nodiscard]] bool Cursor_guides_visible() const noexcept;
     [[nodiscard]] bool Can_interact_with_annotation_toolbar() const noexcept;
     [[nodiscard]] bool Should_show_selected_annotation_handles() const noexcept;
     [[nodiscard]] bool Has_active_annotation_gesture() const noexcept;
@@ -263,6 +275,7 @@ class OverlayController final {
     OverlaySessionData state_;
     UndoStack undo_stack_;
     AnnotationController annotation_controller_;
+    OverlayModifierState last_pointer_mods_ = {};
 };
 
 } // namespace greenflame::core

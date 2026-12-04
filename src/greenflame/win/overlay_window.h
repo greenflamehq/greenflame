@@ -105,7 +105,9 @@ class OverlayWindow final {
                                             LPARAM lparam);
     // hwnd is the window the message is for.
     LRESULT Wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-    void Apply_action(core::OverlayAction action);
+    // rebuild_toolbar=false for pointer moves: they never change what the toolbar
+    // reads (see Update_pointer_state_from_current_input).
+    void Apply_action(core::OverlayAction action, bool rebuild_toolbar = true);
     LRESULT On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam);
     LRESULT On_key_up(HWND hwnd, WPARAM wparam, LPARAM lparam);
     LRESULT On_char(WPARAM wparam);
@@ -246,6 +248,7 @@ class OverlayWindow final {
     [[nodiscard]] bool Update_toolbar_hover_states(core::PointPx cursor);
     [[nodiscard]] bool Should_show_brush_cursor_preview() const;
     [[nodiscard]] bool Should_show_square_cursor_preview() const;
+    [[nodiscard]] bool Should_show_text_cursor_preview() const;
     [[nodiscard]] bool Should_force_obfuscate_repaint() const;
     [[nodiscard]] bool Is_selection_stable_for_help() const;
     void Show_help_overlay_at_cursor();
@@ -394,6 +397,9 @@ class OverlayWindow final {
     bool selected_annotation_marquee_timer_running_ = false;
     bool suppress_next_lbutton_up_ = false;
     std::optional<core::SelectionHandle> last_hover_handle_;
+    // The raw cursor (client px, before snapping) the last paint drew; nullopt before
+    // the first paint of a session.
+    std::optional<core::PointPx> last_painted_cursor_px_;
 #if defined(GREENFLAME_LOG)
     // Frames of the current press-to-release gesture, for the debug log. QPC ticks.
     struct GestureFrame final {

@@ -507,19 +507,20 @@ void TextEditController::On_pointer_press(PointPx cursor) {
     Refresh_preferred_x_from_layout();
 }
 
-void TextEditController::On_pointer_move(PointPx cursor, bool primary_down) {
+bool TextEditController::On_pointer_move(PointPx cursor, bool primary_down) {
     if (!pointer_selecting_ || !primary_down) {
-        return;
+        return false;
     }
 
     int32_t const hit_offset = Hit_test_offset(cursor);
     if (buffer_.selection.active_utf16 == hit_offset) {
-        return;
+        return false;
     }
 
     buffer_.selection.active_utf16 = hit_offset;
     Rebuild_layout();
     Refresh_preferred_x_from_layout();
+    return true;
 }
 
 void TextEditController::On_pointer_release(PointPx cursor) {

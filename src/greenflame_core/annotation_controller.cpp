@@ -337,6 +337,14 @@ AnnotationController::Annotation_edit_target_at(PointPx cursor) const noexcept {
                                            Selected_annotation_bounds(), cursor);
 }
 
+std::optional<AnnotationEditTarget>
+AnnotationController::Selected_annotation_edit_target_at(
+    PointPx cursor) const noexcept {
+    return Hit_test_selected_annotation_edit_target(
+        document_.selected_annotation_ids, document_.annotations,
+        Selected_annotation_bounds(), cursor);
+}
+
 bool AnnotationController::Has_active_tool_gesture() const noexcept {
     IAnnotationTool const *const tool = Active_tool_impl();
     return tool != nullptr && tool->Has_active_gesture();
@@ -755,8 +763,7 @@ bool AnnotationController::On_pointer_move(PointPx cursor, bool primary_down) {
         return active_edit_interaction_->Update(*this, cursor);
     }
     if (text_edit_ctrl_.has_value()) {
-        text_edit_ctrl_->On_pointer_move(cursor, primary_down);
-        return true;
+        return text_edit_ctrl_->On_pointer_move(cursor, primary_down);
     }
     IAnnotationTool *const tool = Active_tool_impl();
     if (tool == nullptr) {

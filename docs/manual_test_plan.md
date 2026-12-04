@@ -7,7 +7,7 @@ audience:
 status: reference
 owners:
   - core-team
-last_updated: 2026-10-06
+last_updated: 2026-12-04
 tags:
   - testing
   - manual
@@ -551,6 +551,54 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Accepting the warning keeps Obfuscate armed.
   - After acceptance is persisted, later Obfuscate activations do not show the warning again.
 
+### GF-MAN-UI-004 - Pointer-Driven Visuals Follow The Mouse
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Before selecting, move the mouse slowly, then quickly, over every monitor. Then
+     hold the mouse still near a window edge and press and release `Alt`.
+  2. Drag a selection.
+  3. Release, then hold `Shift` and move across monitors. Hold `Ctrl` and move
+     across windows, including two overlapping windows of the same size if available.
+  4. Make a selection. With no tool armed, move across the selection border, then
+     over the toolbar buttons and away.
+  5. Press and hold the mouse button on a toolbar button, move within it, then move
+     off and back on before releasing outside it.
+  6. With the pointer resting on a toolbar button so its tooltip shows, press a tool
+     hotkey (for example `R`) without moving the mouse.
+  7. Arm each of Brush, Highlighter, Line, Arrow, Rectangle, Ellipse, Obfuscate,
+     Bubble and Text in turn and move inside the selection.
+  8. Start a text draft, type a word, then drag-select inside it with the mouse.
+  9. Draw a Highlighter stroke that straightens (pause, or
+     `tools.highlighter.pause_straighten_ms=0`). Disarm the tool, click the bar to
+     select it and hover each end handle.
+  10. Create two text annotations. Select one, then hover the body of the other.
+  11. Open the selection wheel (right-click) and the Obfuscate warning, and hover
+      their items.
+- Expected:
+  - The crosshair, coordinate tooltip and magnifier follow the mouse with no lag
+    and no frame left behind. Pressing and releasing `Alt` without moving the mouse
+    switches the crosshair between snapped and unsnapped right away.
+  - During the drag, the magnifier at the dragged corner, the dashed rectangle and
+    the size labels follow the mouse.
+  - The `Shift` monitor preview and the `Ctrl` window preview follow each change of
+    monitor or window, including between two windows of the same size.
+  - The border highlight and the toolbar hover box and tooltip appear and disappear
+    as the mouse crosses them, with no flicker while it moves over one button.
+  - A held toolbar button keeps its pressed fill while the pointer moves over it.
+  - After the hotkey, the tooltip of the button under the resting pointer still
+    shows.
+  - Each tool's cursor preview follows the mouse.
+  - The text selection and the caret follow the drag.
+  - Over each end handle of the selected straight highlighter, the cursor is the
+    annotation tool cursor, as over a selected line's end handles.
+  - The I-beam shows over the selected text annotation's body only; over the other,
+    unselected text annotation the cursor stays the normal arrow.
+  - Selection wheel and warning dialog items highlight under the mouse.
+  - With an annotation selected and no tool armed, the marquee marches at the same
+    speed whether the mouse is still or moving.
+
 ## Captured Cursor
 
 ### GF-MAN-CURSOR-001 - Overlay Toggle, Output Layering, And Persistence
@@ -783,6 +831,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
      overlapping annotation. Verify its live pixels refresh throughout each edit.
   5. When profiling, inspect pointer movement and paint stacks during the long
      stroke. Compare equal stroke lengths and input rates before/after the change.
+  6. Draw several very long Brush strokes. Disarm the tool, select one annotation,
+     then keep moving the mouse over and around the strokes without pressing a
+     button.
 - Expected:
   - Single-point marks, short strokes, raw live tails, highlighter straightening,
     style changes, cancellation, and saved/clipboard output retain their behavior.
@@ -792,6 +843,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Obfuscate creation, dragging, resizing, and reactive previews remain current.
   - Record observed responsiveness and any input-to-display timings separately from
     the CPU-only benchmark; do not interpret its result as a frame-rate measurement.
+  - Hovering over long strokes stays responsive: the cursor shape follows and the
+    selected annotation's marquee keeps marching. The cursor shape looks only at the
+    selection, not at every stroke.
 
 ### GF-MAN-ANN-002F - Straight Lines And Shape Drafts Keep Up, Long Highlighters Undo Quickly
 
@@ -1098,7 +1152,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
   5. `Ctrl+drag` a marquee that touches two annotations but fully contains only one of them.
   6. With two annotations selected, drag from blank space inside the group marquee but not on any annotation pixels.
   7. With two annotations selected, inspect line, rectangle, ellipse, and obfuscate selections if available.
-  8. With annotations selected, keep moving the mouse over the overlay without pressing a button for a few seconds. Repeat while a `Ctrl+drag` marquee is live, moving the mouse the whole time.
+  8. With annotations selected and no tool armed, keep moving the mouse over the overlay without pressing a button for a few seconds. Repeat while a `Ctrl+drag` marquee is live, moving the mouse the whole time.
   9. Select one annotation, press `Delete`, then press `Ctrl+Z` without moving the mouse.
 - Expected:
   - `Ctrl+click` toggles the topmost covered annotation in or out of the selection.
@@ -2378,7 +2432,7 @@ gesture to `%TEMP%\greenflame-debug.log`.
 - Priority: `P1`
 - Steps:
   1. Run `GF-MAN-DPI-001` to `GF-MAN-DPI-003`, `GF-MAN-SEL-004`, `GF-MAN-SEL-006`,
-     `GF-MAN-UI-001` to `GF-MAN-UI-003`, `GF-MAN-OUT-001` to `GF-MAN-OUT-006`,
+     `GF-MAN-UI-001` to `GF-MAN-UI-004`, `GF-MAN-OUT-001` to `GF-MAN-OUT-006`,
      `GF-MAN-PIN-005` and `GF-MAN-CURSOR-003` in per-monitor and span mode.
 - Expected:
   - Same results in both modes.

@@ -42,7 +42,8 @@ bool BubbleAnnotationTool::On_pointer_move(IAnnotationToolHost &host, PointPx cu
     }
     cursor_ = cursor;
     draft_annotation_cache_ = host.Build_bubble_annotation(cursor_);
-    return draft_annotation_cache_.has_value();
+    // The draft changed even when it could not be built (it is gone now).
+    return true;
 }
 
 bool BubbleAnnotationTool::On_primary_release(IAnnotationToolHost &host,

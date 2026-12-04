@@ -546,8 +546,19 @@ TEST(text_draft_buffer, PointerSelection_UsesLayoutHitTesting) {
 
     controller.On_text_input(L"abcd");
     controller.On_pointer_press({110, 200});
-    controller.On_pointer_move({130, 200}, true);
+    EXPECT_TRUE(controller.On_pointer_move({130, 200}, true));
     controller.On_pointer_release({130, 200});
 
     EXPECT_EQ(controller.Copy_selected_text(), L"bc");
+}
+
+TEST(text_draft_buffer, PointerMove_ReportsChangeOnlyWhenSelectionMoves) {
+    FakeTextLayoutEngine engine;
+    TextEditController controller = Make_controller(engine);
+
+    controller.On_text_input(L"abcd");
+    controller.On_pointer_press({110, 200});
+    EXPECT_FALSE(controller.On_pointer_move({130, 200}, false)); // button up
+    EXPECT_TRUE(controller.On_pointer_move({130, 200}, true));
+    EXPECT_FALSE(controller.On_pointer_move({130, 200}, true)); // same offset
 }

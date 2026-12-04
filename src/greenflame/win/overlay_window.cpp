@@ -1136,6 +1136,8 @@ core::PointPx OverlayWindow::Update_pointer_state_from_current_input(
     bool const needs_preview = !s.dragging && !s.handle_dragging && !s.move_dragging &&
                                s.final_selection.Is_empty() &&
                                (mods.shift || mods.ctrl);
+    uint64_t const capture_generation =
+        resources_ != nullptr ? resources_->capture_generation : 0;
     core::PointPx cursor_screen{};
     std::optional<core::RectPx> win_rect;
     core::RectPx vdesk{};
@@ -1172,7 +1174,15 @@ core::PointPx OverlayWindow::Update_pointer_state_from_current_input(
         action = controller_.On_pointer_move(mods, cursor_client, cursor_screen,
                                              win_rect, vdesk, monitor_idx, ox, oy);
     }
-    Apply_action(action);
+    // A pointer move never changes what the toolbar reads (selection, drag flags,
+    // active tool, captured cursor): the one flag it flips,
+    // annotation_selection_dragging, flips while annotation_selection_pending
+    // already hides the toolbar. Rebuilding would also drop the hover state.
+    Apply_action(action, false);
+    // A new Ctrl preview capture is drawn even when its rect matches the old one.
+    if (resources_ != nullptr && resources_->capture_generation != capture_generation) {
+        Request_repaint();
+    }
     return cursor_client;
 }
 
@@ -1189,12 +1199,20 @@ void OverlayWindow::Refresh_pointer_visual_overlays(core::PointPx cursor_client)
         Request_repaint();
     }
 
+    // Visuals that follow the cursor need a paint only when the cursor moved since
+    // the last one: compare with what that paint drew, not with the last move.
+    if (Cursor_client_px() == last_painted_cursor_px_) {
+        return;
+    }
+    if (controller_.Cursor_guides_visible()) {
+        Request_repaint();
+    }
+
     // Obfuscate drafts and edit previews need no forced paint here: the controller
     // already asked for one, and a forced paint per mouse move makes frames come at
     // input rate, unthrottled.
-    if (!controller_.Has_active_annotation_gesture() &&
-        (Should_show_brush_cursor_preview() || Should_show_square_cursor_preview() ||
-         controller_.Active_annotation_tool() == core::AnnotationToolId::Text)) {
+    if (Should_show_brush_cursor_preview() || Should_show_square_cursor_preview() ||
+        Should_show_text_cursor_preview()) {
         GREENFLAME_PROFILE_SCOPE(
             "OverlayWindow::Refresh_pointer_visual_overlays::Forced_redraw");
         Repaint_now();
@@ -1511,6 +1529,13 @@ void OverlayWindow::Rebuild_toolbar_buttons() {
         }
         toolbar_buttons_.push_back(std::move(entry));
     }
+    // New buttons start unhovered: restore hover under the cursor, so a keyboard
+    // action does not drop the tooltip until the next mouse move.
+    if (!selection_wheel_.visible && !obfuscate_warning_dialog_.Is_visible() &&
+        !hotkey_help_overlay_.Is_visible() &&
+        Update_toolbar_hover_states(Cursor_client_px())) {
+        Request_repaint();
+    }
 }
 
 bool OverlayWindow::Register_window_class(HINSTANCE hinstance) {
@@ -1544,6 +1569,7 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
     mouse_wheel_delta_remainder_ = 0;
     transient_center_label_text_.clear();
     caret_blink_visible_ = true;
+    last_painted_cursor_px_ = std::nullopt;
     suppress_next_lbutton_up_ = false;
     selection_wheel_ = {};
     text_layout_engine_.reset();
@@ -2160,7 +2186,8 @@ OverlayWindow::Refresh_pointer_for_modifier_keys(core::OverlayModifierState mods
     core::PointPx const screen = stroke_input_.last_consumed.screen;
     core::PointPx const cursor_client = {screen.x - origin.x, screen.y - origin.y};
     Apply_action(controller_.On_pointer_move(mods, cursor_client, screen, std::nullopt,
-                                             {}, std::nullopt, 0, 0));
+                                             {}, std::nullopt, 0, 0),
+                 /*rebuild_toolbar=*/false); // a pointer move: see above
     return cursor_client;
 }
 
@@ -2225,7 +2252,7 @@ core::PointPx OverlayWindow::Feed_stroke_history(core::OverlayModifierState mods
             action = point_action;
         }
     }
-    Apply_action(action);
+    Apply_action(action, /*rebuild_toolbar=*/false); // a pointer move: see above
     return {result.newest.screen.x - origin.x, result.newest.screen.y - origin.y};
 }
 
@@ -2586,6 +2613,11 @@ void OverlayWindow::Reset_caret_blink() {
     if (interval == 0 || interval == INFINITE) {
         Stop_caret_blink();
         return;
+    }
+    // A reset shows the caret: draw it now if the blink had hidden it (a drag-select
+    // move that keeps the selection asks for no paint of its own).
+    if (!caret_blink_visible_) {
+        Request_repaint();
     }
     caret_blink_visible_ = true;
     caret_blink_step_qpc_ = Qpc_ticks_from_ms(interval);
@@ -3059,6 +3091,17 @@ bool OverlayWindow::Should_show_square_cursor_preview() const {
            !controller_.Has_active_annotation_gesture();
 }
 
+bool OverlayWindow::Should_show_text_cursor_preview() const {
+    if (selection_wheel_.visible) {
+        return false;
+    }
+    auto const &s = controller_.State();
+    return controller_.Active_annotation_tool() == core::AnnotationToolId::Text &&
+           !s.final_selection.Is_empty() && !s.dragging && !s.handle_dragging &&
+           !s.move_dragging && !s.modifier_preview && !last_hover_handle_.has_value() &&
+           !controller_.Has_active_annotation_gesture();
+}
+
 bool OverlayWindow::Should_force_obfuscate_repaint() const {
     core::Annotation const *const draft =
         controller_.Active_annotation_tool() == core::AnnotationToolId::Obfuscate
@@ -3178,7 +3221,7 @@ bool OverlayWindow::Sync_obfuscates_to_source() {
     return true;
 }
 
-void OverlayWindow::Apply_action(core::OverlayAction action) {
+void OverlayWindow::Apply_action(core::OverlayAction action, bool rebuild_toolbar) {
     GREENFLAME_PROFILE_FUNCTION();
 
     // A selection change may have switched the obfuscates' source (a window
@@ -3187,7 +3230,7 @@ void OverlayWindow::Apply_action(core::OverlayAction action) {
         return;
     }
 
-    if (action != core::OverlayAction::None) {
+    if (rebuild_toolbar && action != core::OverlayAction::None) {
         Rebuild_toolbar_buttons();
     }
     Update_selected_annotation_marquee_timer();
@@ -4210,9 +4253,18 @@ LRESULT OverlayWindow::Wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             Start_gesture_frames();
         }
         return On_l_button_dbl_clk();
-    case WM_MOUSEMOVE:
+    case WM_MOUSEMOVE: {
         Note_gesture_input();
-        return On_mouse_move();
+        LRESULT const result = On_mouse_move();
+#if defined(GREENFLAME_LOG)
+        // A move that asked for no paint is not the input the next frame answers.
+        if (primary_hwnd_ != nullptr &&
+            GetUpdateRect(primary_hwnd_, nullptr, FALSE) == 0) {
+            gesture_pending_input_qpc_ = 0;
+        }
+#endif
+        return result;
+    }
     case WM_MOUSEWHEEL:
         return On_mouse_wheel(wparam);
     case WM_LBUTTONUP: {
@@ -4714,6 +4766,7 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         core::Monitor_rects_in_client(s.cached_monitors, Desktop_origin_px());
 
     core::PointPx cursor = Cursor_client_px();
+    last_painted_cursor_px_ = cursor;
     bool const snap_enabled = (GetKeyState(VK_MENU) & 0x8000) == 0;
     bool const crosshair_mode = s.final_selection.Is_empty() && !s.dragging &&
                                 !s.handle_dragging && !s.modifier_preview;
@@ -5043,11 +5096,7 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
                     *controller_.Active_annotation_tool());
             }
         }
-        if (!selection_wheel_.visible && !s.final_selection.Is_empty() && !s.dragging &&
-            !s.handle_dragging && !s.move_dragging && !s.modifier_preview &&
-            !last_hover_handle_.has_value() &&
-            !controller_.Has_active_annotation_gesture() &&
-            controller_.Active_annotation_tool() == core::AnnotationToolId::Text) {
+        if (Should_show_text_cursor_preview()) {
             input.text_cursor_preview_style = core::TextAnnotationBaseStyle{
                 .color = controller_.Annotation_color(),
                 .font_choice = controller_.Text_current_font(),
@@ -5254,7 +5303,7 @@ void OverlayWindow::Refresh_cursor() {
             return;
         }
         if (std::optional<core::AnnotationEditTarget> const edit_target =
-                controller_.Annotation_edit_target_at(cursor);
+                controller_.Selected_annotation_edit_target_at(cursor);
             edit_target.has_value()) {
             if (std::optional<core::SelectionHandle> const selection_handle =
                     Selection_handle_for_annotation_edit_target(edit_target->kind);
@@ -5263,14 +5312,19 @@ void OverlayWindow::Refresh_cursor() {
                 return;
             }
             if (edit_target->kind == core::AnnotationEditTargetKind::LineStartHandle ||
-                edit_target->kind == core::AnnotationEditTargetKind::LineEndHandle) {
+                edit_target->kind == core::AnnotationEditTargetKind::LineEndHandle ||
+                edit_target->kind ==
+                    core::AnnotationEditTargetKind::FreehandStrokeStartHandle ||
+                edit_target->kind ==
+                    core::AnnotationEditTargetKind::FreehandStrokeEndHandle) {
                 SetCursor(Load_annotation_tool_cursor(hinstance_));
                 return;
             }
             if (edit_target->kind == core::AnnotationEditTargetKind::Body &&
                 controller_.Selected_annotation_count() == 1) {
                 core::Annotation const *const ann = controller_.Selected_annotation();
-                if (ann != nullptr &&
+                // The I-beam belongs on the selected text only.
+                if (ann != nullptr && ann->id == edit_target->annotation_id &&
                     std::holds_alternative<core::TextAnnotation>(ann->data)) {
                     SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                     return;

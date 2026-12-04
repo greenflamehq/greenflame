@@ -134,6 +134,9 @@ class AnnotationController final : public IAnnotationToolHost,
     [[nodiscard]] std::optional<RectPx> Selected_annotation_bounds() const noexcept;
     [[nodiscard]] std::optional<AnnotationEditTarget>
     Annotation_edit_target_at(PointPx cursor) const noexcept;
+    // The selection's handles and body only; no scan of the other annotations.
+    [[nodiscard]] std::optional<AnnotationEditTarget>
+    Selected_annotation_edit_target_at(PointPx cursor) const noexcept;
     [[nodiscard]] bool Has_active_tool_gesture() const noexcept;
     [[nodiscard]] bool Has_active_edit_interaction() const noexcept;
     [[nodiscard]] bool Has_active_gesture() const noexcept;
