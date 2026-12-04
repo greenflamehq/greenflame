@@ -399,8 +399,8 @@ class OverlayWindow final {
     bool caret_blink_visible_ = true;
     bool selected_annotation_marquee_timer_running_ = false;
     bool suppress_next_lbutton_up_ = false;
-    bool last_press_on_overlay_ui_ =
-        false; // the last WM_LBUTTONDOWN went to overlay UI
+    // The last WM_LBUTTONDOWN went to overlay UI.
+    bool last_press_on_overlay_ui_ = false;
     std::optional<core::SelectionHandle> last_hover_handle_;
     // The raw cursor (client px, before snapping) the last paint drew; nullopt before
     // the first paint of a session.

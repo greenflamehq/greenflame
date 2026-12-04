@@ -4030,6 +4030,7 @@ LRESULT OverlayWindow::On_l_button_dbl_clk() {
     // clicks on a button act twice, and never open a text annotation underneath.
     if (controller_.Double_press_is_press() || last_press_on_overlay_ui_ ||
         Press_lands_on_overlay_ui(Cursor_client_px())) {
+        Start_gesture_frames(); // a press, as in WM_LBUTTONDOWN
         return On_l_button_down();
     }
     core::PointPx const cursor_client = Cursor_client_px();
@@ -4279,9 +4280,6 @@ LRESULT OverlayWindow::Wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         return On_l_button_down();
     case WM_LBUTTONDBLCLK:
         Take_mouse_capture(hwnd);
-        if (controller_.Double_press_is_press()) {
-            Start_gesture_frames();
-        }
         return On_l_button_dbl_clk();
     case WM_MOUSEMOVE: {
         Note_gesture_input();
