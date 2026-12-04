@@ -1220,8 +1220,8 @@ bool TrayWindow::Create(HINSTANCE hinstance, bool enable_testing_hotkeys,
     hinstance_ = hinstance;
     testing_hotkeys_enabled_ = enable_testing_hotkeys;
     start_with_windows_enabled_ = start_with_windows_enabled;
-    HWND const hwnd = CreateWindowExW(0, kTrayWindowClass, L"", 0, 0, 0, 0, 0,
-                                      nullptr, nullptr, hinstance, this);
+    HWND const hwnd = CreateWindowExW(0, kTrayWindowClass, L"", 0, 0, 0, 0, 0, nullptr,
+                                      nullptr, hinstance, this);
     if (!hwnd) {
         hinstance_ = nullptr;
         return false;
