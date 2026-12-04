@@ -70,6 +70,7 @@ class TrayWindow final {
     ITrayEvents *events_ = nullptr;
     HWND hwnd_ = nullptr;
     HINSTANCE hinstance_ = nullptr;
+    UINT taskbar_created_message_ = 0;
     bool testing_hotkeys_enabled_ = false;
     bool start_with_windows_enabled_ = false;
     std::unique_ptr<ToastPopup> toast_popup_;

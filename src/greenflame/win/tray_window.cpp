@@ -12,8 +12,6 @@ constexpr wchar_t kTrayWindowClass[] = L"GreenflameTray";
 constexpr wchar_t kToastWindowClass[] = L"GreenflameToast";
 constexpr UINT kTrayCallbackMessage = WM_APP + 1;
 constexpr UINT kDeferredCopyWindowMessage = WM_APP + 2;
-// Explorer broadcasts this to top-level windows after it restarts.
-UINT const kTaskbarCreatedMessage = RegisterWindowMessageW(L"TaskbarCreated");
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kModNoRepeat = 0x4000u;
 constexpr UINT kDefaultDpi = 96;
@@ -1227,6 +1225,14 @@ bool TrayWindow::Create(HINSTANCE hinstance, bool enable_testing_hotkeys,
         return false;
     }
 
+    // Explorer broadcasts TaskbarCreated to top-level windows after it restarts.
+    // An elevated instance (the installer launches one) needs UIPI to let it through.
+    taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+    if (taskbar_created_message_ != 0) {
+        ChangeWindowMessageFilterEx(hwnd, taskbar_created_message_, MSGFLT_ALLOW,
+                                    nullptr);
+    }
+
     if (!Add_tray_icon(hwnd)) {
         DestroyWindow(hwnd);
         return false;
@@ -1412,6 +1418,10 @@ LRESULT TrayWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
 #endif
         }
         return 0;
+    case WM_CLOSE:
+        // Same path as the menu's Exit; also what the installer sends.
+        if (events_) events_->On_exit_requested();
+        return 0;
     case WM_DESTROY: {
         if (s_foreground_hook) {
             UnhookWinEvent(s_foreground_hook);
@@ -1439,7 +1449,7 @@ LRESULT TrayWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_NCDESTROY:
         return DefWindowProcW(hwnd_, msg, wparam, lparam);
     default:
-        if (msg == kTaskbarCreatedMessage) {
+        if (taskbar_created_message_ != 0 && msg == taskbar_created_message_) {
             Add_tray_icon(hwnd_);
             return 0;
         }
