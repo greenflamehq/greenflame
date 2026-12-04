@@ -195,6 +195,9 @@ class OverlayWindow final {
     [[nodiscard]] bool Handle_tool_size_delta(int32_t delta_steps);
     // True when the brush or the highlighter is the armed tool.
     [[nodiscard]] bool Is_freehand_tool_armed() const;
+    // A press here goes to overlay UI (warning dialog, selection wheel, help, a toolbar
+    // button), not to the selection or the annotations.
+    [[nodiscard]] bool Press_lands_on_overlay_ui(core::PointPx cursor) const;
     // Brush and highlighter strokes take every mouse position Windows recorded, not one
     // per handled WM_MOUSEMOVE (GetMouseMovePointsEx). True while one is drawing.
     [[nodiscard]] bool Is_freehand_stroke_active() const;
@@ -396,6 +399,8 @@ class OverlayWindow final {
     bool caret_blink_visible_ = true;
     bool selected_annotation_marquee_timer_running_ = false;
     bool suppress_next_lbutton_up_ = false;
+    bool last_press_on_overlay_ui_ =
+        false; // the last WM_LBUTTONDOWN went to overlay UI
     std::optional<core::SelectionHandle> last_hover_handle_;
     // The raw cursor (client px, before snapping) the last paint drew; nullopt before
     // the first paint of a session.

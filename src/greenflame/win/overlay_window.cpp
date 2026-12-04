@@ -1571,6 +1571,7 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
     caret_blink_visible_ = true;
     last_painted_cursor_px_ = std::nullopt;
     suppress_next_lbutton_up_ = false;
+    last_press_on_overlay_ui_ = false;
     selection_wheel_ = {};
     text_layout_engine_.reset();
 
@@ -2190,6 +2191,17 @@ OverlayWindow::Refresh_pointer_for_modifier_keys(core::OverlayModifierState mods
                                     std::nullopt, 0, 0),
         /*rebuild_toolbar=*/false); // see Update_pointer_state_from_current_input
     return cursor_client;
+}
+
+bool OverlayWindow::Press_lands_on_overlay_ui(core::PointPx cursor) const {
+    if (obfuscate_warning_dialog_.Is_visible() || selection_wheel_.visible ||
+        hotkey_help_overlay_.Is_visible()) {
+        return true;
+    }
+    return std::ranges::any_of(
+        toolbar_buttons_, [cursor](ToolbarButtonEntry const &btn) {
+            return btn.button != nullptr && btn.button->Hit_test(cursor);
+        });
 }
 
 bool OverlayWindow::Is_freehand_tool_armed() const {
@@ -3687,6 +3699,7 @@ LRESULT OverlayWindow::On_l_button_down() {
     }
     bool const had_text_edit = controller_.Has_active_text_edit();
     core::PointPx const cur = Cursor_client_px();
+    last_press_on_overlay_ui_ = Press_lands_on_overlay_ui(cur);
     if (obfuscate_warning_dialog_.Is_visible()) {
         (void)obfuscate_warning_dialog_.Update_hover(cur);
         obfuscate_warning_dialog_.On_mouse_down(cur);
@@ -4011,8 +4024,12 @@ LRESULT OverlayWindow::On_mouse_wheel(WPARAM wparam) {
 
 LRESULT OverlayWindow::On_l_button_dbl_clk() {
     // The window class has CS_DBLCLKS, so a fast second click arrives here. With a
-    // tool armed it starts a new stroke or shape like any press.
-    if (controller_.Double_press_is_press()) {
+    // tool armed it starts a new stroke or shape like any press. A click on overlay UI
+    // (a toolbar button, the warning dialog, the wheel, help) is a press too, and so
+    // is the second click when the first went to overlay UI that it dismissed: two
+    // clicks on a button act twice, and never open a text annotation underneath.
+    if (controller_.Double_press_is_press() || last_press_on_overlay_ui_ ||
+        Press_lands_on_overlay_ui(Cursor_client_px())) {
         return On_l_button_down();
     }
     core::PointPx const cursor_client = Cursor_client_px();

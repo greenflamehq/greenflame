@@ -566,7 +566,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
   5. Press and hold the mouse button on a toolbar button, move within it, then move
      off and back on before releasing outside it. Then press one tool button (for
      example Rectangle), slide onto another (Ellipse) and release there. Then press a
-     button, slide off and back onto it, and release on it.
+     button, slide off and back onto it, and release on it. Then create a text
+     annotation, select it with no tool armed, and double-click the cursor (`K`)
+     button quickly; repeat on the Help button with the help overlay closed.
   6. With the pointer resting on a toolbar button so its tooltip shows, press a tool
      hotkey (for example `R`) without moving the mouse.
   7. Arm each of Brush, Highlighter, Line, Arrow, Rectangle, Ellipse, Obfuscate,
@@ -595,6 +597,10 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Releasing on a button other than the one pressed does nothing: no tool arms or
     changes. Releasing on the pressed button after leaving and returning also does
     nothing, since leaving cleared the press.
+  - A fast double-click on `K` toggles the captured cursor twice, like two separate
+    clicks, and no text edit opens on the selected text annotation. A double-click
+    on Help opens the help overlay and the second click closes it; no text edit
+    opens.
   - After the hotkey, the tooltip of the button under the resting pointer still
     shows.
   - Each tool's cursor preview follows the mouse.
