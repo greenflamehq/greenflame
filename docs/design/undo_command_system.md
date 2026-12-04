@@ -140,8 +140,11 @@ Notable current behavior:
 - grouped edits use `CompoundCommand`
 - reactive obfuscate recomputes are appended to the same undo record as the user
   action that triggered them
-- undo and redo rebuild every obfuscate from the current source after any step that
-  changed the annotations, so stamps recorded before a Ctrl+K are not shown
+- after any step that changed the annotations, undo and redo rebuild from the
+  current source every obfuscate the step changed or brought back, and every one a
+  change below it reaches (`Obfuscates_to_rebuild`), so stamps recorded before a
+  Ctrl+K are not shown; a selection step that switched the source has already
+  rebuilt them all from inside the step and gets no second pass
 
 ## Ownership And Flow
 

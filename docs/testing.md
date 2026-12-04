@@ -245,9 +245,11 @@ virtual desktop, or with `--split-monitors` into one offscreen bitmap per monito
 - `--scenario move|commit` (not in `all`): `move` drags one committed annotation
   across the selection's middle row, as an annotation edit does: each frame fills the
   edit previews and builds the obfuscate preview patches through the same code as the
-  overlay (timed with the frame), and the release commits the edit and rebuilds every
-  obfuscate. `commit` commits a new selection every frame through a real overlay
-  controller and applies the action it returns to the caches. Options:
+  overlay (timed with the frame), and the release commits the edit and rebuilds the
+  obfuscates it can reach, as the controller does (`Obfuscates_to_rebuild`; the
+  release line says how many). `commit` commits a new selection every frame through
+  a real overlay controller and applies the action it returns to the caches.
+  Options:
   - `--edit-kind rect|filled-rect|ellipse|filled-ellipse|line|arrow|brush|highlighter|obfuscate|text|bubble`
     (default `rect`): the moved annotation. Text and bubble carry stand-in rasters.
   - `--multi`: also move an ellipse below it, as a multi-selection body move.
@@ -297,6 +299,18 @@ virtual desktop, or with `--split-monitors` into one offscreen bitmap per monito
     moved annotation, off its path, to measure large rasters (`--raster-above`:
     above it, so they draw every edit frame).
   - `--dump-frame` equal to `--frames` writes the frame after the release.
+  - `--full-rebuild`: the release (and `--undo`) rebuild every obfuscate, as the
+    controller did before it narrowed the rebuild. `ctest` dumps the release frame
+    with and without it and requires them to match at tolerance 0, on WARP and
+    `single-1080`, where the release reaches obfuscates: `--obfuscations 1
+    --stacked --resize --raster-load` (a resized rectangle under an obfuscate with
+    another stacked on it, over three large obfuscates below it: 2 of 5 rebuilt) and
+    `--obfuscations 3` (3 of 3: the rectangle starts under the first, ends under the
+    third, and the three overlap in a chain). Use it for A/B timings in one binary.
+  - `--undo`: after the release, one more timed frame that undoes it: the document
+    as before the drag, the obfuscates the step can change rebuilt (all of them with
+    `--full-rebuild`). It prints an `undo:` line like the release line. Timing
+    only: the undo's pixels are covered by `greenflame_tests`.
   - `--stacked` (with `--obfuscations 1`): a second obfuscate above the first,
     overlapping it but off the move's path. Its source holds the first one's new
     raster, so it must get a patch too.

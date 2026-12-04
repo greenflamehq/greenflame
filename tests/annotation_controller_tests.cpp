@@ -123,8 +123,24 @@ struct RecordingObfuscateSourceProvider final : public IObfuscateSourceProvider 
             return std::nullopt;
         }
 
+        // As the capture renderer: only lower annotations whose visual bounds touch
+        // the obfuscate add pixels, and a lower obfuscate adds its raster.
         uint32_t hash = salt;
+        size_t touching = 0;
         for (Annotation const &annotation : lower_annotations) {
+            if (!RectPx::Intersect(Annotation_visual_bounds(annotation),
+                                   normalized_bounds)
+                     .has_value()) {
+                continue;
+            }
+            ++touching;
+            if (ObfuscateAnnotation const *const obfuscate =
+                    std::get_if<ObfuscateAnnotation>(&annotation.data);
+                obfuscate != nullptr) {
+                for (uint8_t const byte : obfuscate->premultiplied_bgra) {
+                    hash = hash * 31u + byte;
+                }
+            }
             hash += static_cast<uint32_t>(annotation.id);
             if (std::optional<RectPx> const annotation_bounds =
                     Annotation_bounds(annotation);
@@ -137,7 +153,7 @@ struct RecordingObfuscateSourceProvider final : public IObfuscateSourceProvider 
         }
         requests.push_back(Request{
             .bounds = normalized_bounds,
-            .lower_annotation_count = lower_annotations.size(),
+            .lower_annotation_count = touching,
             .lower_annotations_hash = hash,
         });
 
@@ -153,7 +169,7 @@ struct RecordingObfuscateSourceProvider final : public IObfuscateSourceProvider 
         };
         uint8_t const blue = static_cast<uint8_t>(hash & 255u);
         uint8_t const green = static_cast<uint8_t>((hash >> 8u) & 255u);
-        uint8_t const red = static_cast<uint8_t>(lower_annotations.size() * 37u);
+        uint8_t const red = static_cast<uint8_t>(touching * 37u);
         for (size_t index = 0; index < bitmap.premultiplied_bgra.size(); index += 4u) {
             bitmap.premultiplied_bgra[index] = blue;
             bitmap.premultiplied_bgra[index + 1u] = green;
@@ -2390,4 +2406,214 @@ TEST(annotation_controller, ObfuscateFailureFlagClearsAtTheNextTextCommit) {
     text.visual_bounds = RectPx::From_ltrb(100, 100, 130, 120);
     controller.Commit_text_annotation(undo_stack, std::move(text));
     EXPECT_FALSE(controller.Obfuscate_rebuild_failed());
+}
+
+namespace {
+
+// 0: rectangle S, 1: obfuscate A over S, 2: obfuscate C over A but off S, 3: obfuscate
+// B away from everything, 4: rectangle U above all of them, over A and C.
+constexpr RectPx kRebuildRect = RectPx::From_ltrb(10, 10, 31, 31);
+constexpr RectPx kRebuildA = RectPx::From_ltrb(5, 5, 40, 40);
+constexpr RectPx kRebuildC = RectPx::From_ltrb(38, 5, 78, 40);
+constexpr RectPx kRebuildB = RectPx::From_ltrb(200, 200, 240, 240);
+constexpr RectPx kRebuildAbove = RectPx::From_ltrb(0, 0, 50, 50);
+constexpr int32_t kRebuildBlock = 4;
+
+[[nodiscard]] std::vector<Annotation> Rebuild_scene() {
+    return {
+        Make_rectangle(1, kRebuildRect, 2),
+        Make_obfuscate(2, kRebuildA, kRebuildBlock),
+        Make_obfuscate(3, kRebuildC, kRebuildBlock),
+        Make_obfuscate(4, kRebuildB, kRebuildBlock),
+        Make_rectangle(5, kRebuildAbove, 2),
+    };
+}
+
+[[nodiscard]] RectPx Shifted(RectPx rect, int32_t by) {
+    return RectPx::From_ltrb(rect.left + by, rect.top + by, rect.right + by,
+                             rect.bottom + by);
+}
+
+} // namespace
+
+TEST(annotation_controller, ObfuscatesToRebuild_UnchangedDocumentRebuildsNothing) {
+    std::vector<Annotation> const scene = Rebuild_scene();
+    EXPECT_TRUE(Obfuscates_to_rebuild(scene, scene, true).empty());
+}
+
+TEST(annotation_controller, ObfuscatesToRebuild_ChangeBelowReachesItAndClosesUpward) {
+    std::vector<Annotation> const before = Rebuild_scene();
+    std::vector<Annotation> after = before;
+    after[0] = Make_rectangle(1, Shifted(kRebuildRect, 2), 2);
+    // A over the rectangle, C over A; B is out of reach.
+    EXPECT_EQ(Obfuscates_to_rebuild(before, after, false),
+              (std::vector<size_t>{1u, 2u}));
+
+    std::vector<Annotation> deleted = before;
+    deleted.erase(deleted.begin());
+    EXPECT_EQ(Obfuscates_to_rebuild(before, deleted, false),
+              (std::vector<size_t>{0u, 1u}));
+}
+
+TEST(annotation_controller, ObfuscatesToRebuild_ChangeMovedUnderItReachesIt) {
+    // The rectangle comes from away from every obfuscate: only its new bounds touch.
+    constexpr int32_t far_px = 150;
+    std::vector<Annotation> before = Rebuild_scene();
+    before[0] = Make_rectangle(1, Shifted(kRebuildRect, far_px), 2);
+    std::vector<Annotation> const after = Rebuild_scene();
+    EXPECT_EQ(Obfuscates_to_rebuild(before, after, false),
+              (std::vector<size_t>{1u, 2u}));
+}
+
+TEST(annotation_controller, ObfuscatesToRebuild_ChangeAboveDoesNotReachIt) {
+    std::vector<Annotation> const before = Rebuild_scene();
+    std::vector<Annotation> after = before;
+    after[4] = Make_rectangle(5, Shifted(kRebuildAbove, 2), 2);
+    EXPECT_TRUE(Obfuscates_to_rebuild(before, after, true).empty());
+}
+
+TEST(annotation_controller, ObfuscatesToRebuild_ChangedObfuscateIsStaleOnlyWhenAsked) {
+    std::vector<Annotation> const before = Rebuild_scene();
+    std::vector<Annotation> after = before;
+    after[1] = Make_obfuscate(2, Shifted(kRebuildA, 1), kRebuildBlock);
+    // C sits on A either way; A itself only when its raster may be a recorded one.
+    EXPECT_EQ(Obfuscates_to_rebuild(before, after, false), (std::vector<size_t>{2u}));
+    EXPECT_EQ(Obfuscates_to_rebuild(before, after, true),
+              (std::vector<size_t>{1u, 2u}));
+}
+
+TEST(annotation_controller, ObfuscatesToRebuild_NewObfuscateIsAlwaysRebuilt) {
+    std::vector<Annotation> const after = Rebuild_scene();
+    std::vector<Annotation> before = after;
+    before.erase(before.begin() + 3); // B comes back, as an undo of its delete does
+    EXPECT_EQ(Obfuscates_to_rebuild(before, after, false), (std::vector<size_t>{3u}));
+}
+
+TEST(annotation_controller, ObfuscatesToRebuild_ReorderRebuildsEveryObfuscate) {
+    std::vector<Annotation> const before = Rebuild_scene();
+    std::vector<Annotation> after = before;
+    std::swap(after[2], after[3]);
+    EXPECT_EQ(Obfuscates_to_rebuild(before, after, false),
+              (std::vector<size_t>{1u, 2u, 3u}));
+}
+
+namespace {
+
+// The rebuild scene with every obfuscate committed from the provider, in z-order.
+void Insert_rebuild_scene(AnnotationController &controller,
+                          RecordingObfuscateSourceProvider &source_provider) {
+    controller.Set_obfuscate_source_provider(&source_provider);
+    std::vector<Annotation> const scene = Rebuild_scene();
+    for (size_t index = 0; index < scene.size(); ++index) {
+        Annotation annotation = scene[index];
+        if (std::holds_alternative<ObfuscateAnnotation>(annotation.data)) {
+            std::optional<Annotation> const built = Rebuild_obfuscate_from_source(
+                annotation, controller.Annotations().first(index), source_provider);
+            ASSERT_TRUE(built.has_value());
+            annotation = *built;
+        }
+        controller.Insert_annotation_at(index, annotation, std::nullopt);
+    }
+}
+
+[[nodiscard]] std::vector<RectPx>
+Requested_bounds(RecordingObfuscateSourceProvider const &source_provider, size_t from) {
+    std::vector<RectPx> bounds = {};
+    for (size_t index = from; index < source_provider.requests.size(); ++index) {
+        bounds.push_back(source_provider.requests[index].bounds);
+    }
+    return bounds;
+}
+
+// The document equals what rebuilding every obfuscate gives.
+void Expect_same_as_full_rebuild(AnnotationController &controller) {
+    std::vector<Annotation> const narrowed(controller.Annotations().begin(),
+                                           controller.Annotations().end());
+    ASSERT_TRUE(controller.Recompute_obfuscates());
+    EXPECT_TRUE(std::ranges::equal(controller.Annotations(), narrowed));
+}
+
+} // namespace
+
+TEST(annotation_controller, EditRelease_RebuildsOnlyReachedObfuscatesAsAFullRebuild) {
+    AnnotationController controller;
+    RecordingObfuscateSourceProvider source_provider;
+    UndoStack undo_stack;
+    Insert_rebuild_scene(controller, source_provider);
+    std::vector<Annotation> const before(controller.Annotations().begin(),
+                                         controller.Annotations().end());
+
+    ASSERT_TRUE(controller.Begin_annotation_edit(
+        AnnotationEditTarget{1, AnnotationEditTargetKind::Body}, {20, 20}));
+    EXPECT_TRUE(controller.On_pointer_move({22, 22}));
+    size_t const from = source_provider.requests.size();
+    ASSERT_TRUE(controller.On_primary_release(undo_stack));
+    EXPECT_EQ(Requested_bounds(source_provider, from),
+              (std::vector<RectPx>{kRebuildA, kRebuildC}));
+    EXPECT_NE(controller.Annotations()[1], before[1]);
+    EXPECT_NE(controller.Annotations()[2], before[2]);
+    EXPECT_EQ(controller.Annotations()[3], before[3]);
+    Expect_same_as_full_rebuild(controller);
+}
+
+TEST(annotation_controller, EditRelease_MovedObfuscateIsBuiltOnce) {
+    AnnotationController controller;
+    RecordingObfuscateSourceProvider source_provider;
+    UndoStack undo_stack;
+    Insert_rebuild_scene(controller, source_provider);
+
+    // B moves where nothing is below it: its own build is the only one.
+    ASSERT_TRUE(controller.Begin_annotation_edit(
+        AnnotationEditTarget{4, AnnotationEditTargetKind::Body}, {220, 220}));
+    EXPECT_TRUE(controller.On_pointer_move({222, 222}));
+    size_t const from = source_provider.requests.size();
+    ASSERT_TRUE(controller.On_primary_release(undo_stack));
+    EXPECT_EQ(Requested_bounds(source_provider, from),
+              (std::vector<RectPx>{Shifted(kRebuildB, 2)}));
+    Expect_same_as_full_rebuild(controller);
+}
+
+TEST(annotation_controller, Delete_RebuildsOnlyReachedObfuscatesAsAFullRebuild) {
+    AnnotationController controller;
+    RecordingObfuscateSourceProvider source_provider;
+    UndoStack undo_stack;
+    Insert_rebuild_scene(controller, source_provider);
+
+    ASSERT_TRUE(controller.Set_selected_annotation(1));
+    size_t const from = source_provider.requests.size();
+    ASSERT_TRUE(controller.Delete_selected_annotation(undo_stack));
+    EXPECT_EQ(Requested_bounds(source_provider, from),
+              (std::vector<RectPx>{kRebuildA, kRebuildC}));
+    Expect_same_as_full_rebuild(controller);
+}
+
+TEST(annotation_controller, UndoRedo_RebuildRestoredAndReachedObfuscatesOnly) {
+    AnnotationController controller;
+    RecordingObfuscateSourceProvider source_provider;
+    UndoStack undo_stack;
+    Insert_rebuild_scene(controller, source_provider);
+    ASSERT_TRUE(controller.Begin_annotation_edit(
+        AnnotationEditTarget{1, AnnotationEditTargetKind::Body}, {20, 20}));
+    EXPECT_TRUE(controller.On_pointer_move({22, 22}));
+    ASSERT_TRUE(controller.On_primary_release(undo_stack));
+
+    // The capture changes (Ctrl+K): every raster is rebuilt outside the undo stack,
+    // so the commands hold rasters from the old capture.
+    constexpr uint32_t new_salt = 101;
+    source_provider.salt = new_salt;
+    ASSERT_TRUE(controller.Recompute_obfuscates());
+
+    for (bool const redo : {false, true}) {
+        std::vector<Annotation> const before(controller.Annotations().begin(),
+                                             controller.Annotations().end());
+        redo ? undo_stack.Redo() : undo_stack.Undo();
+        size_t const from = source_provider.requests.size();
+        ASSERT_TRUE(controller.Recompute_obfuscates_changed_since(before));
+        // A and C came back with old rasters and the rectangle moved under A; B kept
+        // its current raster.
+        EXPECT_EQ(Requested_bounds(source_provider, from),
+                  (std::vector<RectPx>{kRebuildA, kRebuildC}));
+        EXPECT_EQ(controller.Annotations()[3], before[3]);
+        Expect_same_as_full_rebuild(controller);
+    }
 }

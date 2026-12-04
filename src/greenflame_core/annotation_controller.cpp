@@ -425,6 +425,90 @@ Obfuscate_preview_indices(std::span<const Annotation> annotations,
     return indices;
 }
 
+std::vector<size_t> Obfuscates_to_rebuild(std::span<const Annotation> before,
+                                          std::span<const Annotation> after,
+                                          bool changed_obfuscates_are_stale) {
+    std::vector<size_t> indices = {};
+    std::vector<std::optional<size_t>> before_indices(after.size());
+    bool reordered = false;
+    std::optional<size_t> previous = std::nullopt;
+    for (size_t index = 0; index < after.size(); ++index) {
+        before_indices[index] = Index_of_annotation_id(before, after[index].id);
+        if (before_indices[index].has_value()) {
+            reordered = reordered ||
+                        (previous.has_value() && *before_indices[index] < *previous);
+            previous = before_indices[index];
+        }
+    }
+    if (reordered) {
+        // No command reorders annotations; if one ever does, rebuild them all.
+        for (size_t index = 0; index < after.size(); ++index) {
+            if (Is_obfuscate_annotation(after[index])) {
+                indices.push_back(index);
+            }
+        }
+        return indices;
+    }
+
+    // The changed annotations, ascending: by index in after (new bounds) and by index
+    // in before (old bounds). Each matched pair is compared once (rasters included).
+    std::vector<size_t> changed_after = {};
+    std::vector<bool> changed_at(after.size(), true);
+    std::vector<bool> unchanged_before(before.size(), false);
+    for (size_t index = 0; index < after.size(); ++index) {
+        if (before_indices[index].has_value() &&
+            before[*before_indices[index]] == after[index]) {
+            unchanged_before[*before_indices[index]] = true;
+            changed_at[index] = false;
+        } else {
+            changed_after.push_back(index);
+        }
+    }
+    std::vector<size_t> changed_before = {};
+    for (size_t index = 0; index < before.size(); ++index) {
+        if (!unchanged_before[index]) {
+            changed_before.push_back(index);
+        }
+    }
+
+    for (size_t index = 0; index < after.size(); ++index) {
+        Annotation const &annotation = after[index];
+        if (!Is_obfuscate_annotation(annotation)) {
+            continue;
+        }
+        std::optional<size_t> const was = before_indices[index];
+        RectPx const bounds = Annotation_visual_bounds(annotation);
+        bool take =
+            !was.has_value() || (changed_obfuscates_are_stale && changed_at[index]);
+        // Only what lies below an obfuscate is in its source: a change counts with its
+        // new bounds if it is below after, with its old bounds if it was below before.
+        for (size_t const changed : changed_after) {
+            if (take || changed >= index) {
+                break;
+            }
+            take = Rects_touch(Annotation_visual_bounds(after[changed]), bounds);
+        }
+        for (size_t const changed : changed_before) {
+            if (take || changed >= *was) {
+                break;
+            }
+            take = Rects_touch(Annotation_visual_bounds(before[changed]), bounds);
+        }
+        // Closed upward: a rebuilt obfuscate below that touches this one is in its
+        // source.
+        for (size_t const lower : indices) {
+            if (take) {
+                break;
+            }
+            take = Rects_touch(Annotation_visual_bounds(after[lower]), bounds);
+        }
+        if (take) {
+            indices.push_back(index);
+        }
+    }
+    return indices;
+}
+
 std::optional<Annotation>
 Rebuild_obfuscate_from_source(Annotation annotation,
                               std::span<const Annotation> lower_annotations,
@@ -686,7 +770,7 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
 
     obfuscate_rebuild_failed_ = false;
     if (active_edit_interaction_ != nullptr) {
-        std::vector<Annotation> const annotations_before = document_.annotations;
+        std::vector<Annotation> const edited_annotations = document_.annotations;
         std::vector<AnnotationEditCommandData> commands =
             active_edit_interaction_->Commit_all();
         active_edit_interaction_.reset();
@@ -713,7 +797,7 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
             Annotation annotation_after = command.annotation_after;
             if (std::holds_alternative<ObfuscateAnnotation>(annotation_after.data)) {
                 std::optional<Annotation> const rebuilt = Rebuild_obfuscate_annotation(
-                    annotations_before, command.index, annotation_after);
+                    edited_annotations, command.index, annotation_after);
                 if (!rebuilt.has_value()) {
                     return fail_closed();
                 }
@@ -729,9 +813,17 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
                 command.selection_after, command.description));
         }
 
+        // The document already shows the edit (it is applied live while dragging):
+        // the annotations as they were before it come from the commands.
+        std::vector<Annotation> annotations_before_edit = edited_annotations;
+        for (AnnotationEditCommandData const &command : commands) {
+            if (command.index < annotations_before_edit.size()) {
+                annotations_before_edit[command.index] = command.annotation_before;
+            }
+        }
         std::optional<std::vector<std::unique_ptr<ICommand>>> reactive_commands =
             Build_reactive_obfuscate_update_commands(
-                annotations_before, document_.annotations,
+                annotations_before_edit, document_.annotations,
                 document_.selected_annotation_ids, document_.selected_annotation_ids);
         if (!reactive_commands.has_value()) {
             return fail_closed();
@@ -1079,6 +1171,23 @@ bool AnnotationController::Recompute_obfuscates() {
         }
         document_.annotations[index] = std::move(*rebuilt);
     }
+    ++full_obfuscate_recompute_count_;
+    return true;
+}
+
+bool AnnotationController::Recompute_obfuscates_changed_since(
+    std::span<const Annotation> before) {
+    for (size_t const index : Obfuscates_to_rebuild(before, document_.annotations,
+                                                    /*changed_obfuscates_are_stale=*/
+                                                    true)) {
+        std::optional<Annotation> rebuilt = Rebuild_obfuscate_annotation(
+            document_.annotations, index, document_.annotations[index]);
+        if (!rebuilt.has_value()) {
+            obfuscate_rebuild_failed_ = true;
+            return false;
+        }
+        document_.annotations[index] = std::move(*rebuilt);
+    }
     return true;
 }
 
@@ -1089,11 +1198,12 @@ AnnotationController::Build_reactive_obfuscate_update_commands(
     AnnotationSelection const &selection_before,
     AnnotationSelection const &selection_after) {
     std::vector<std::unique_ptr<ICommand>> commands = {};
-    for (size_t index = 0; index < after_annotations.size(); ++index) {
-        if (!Is_obfuscate_annotation(after_annotations[index])) {
-            continue;
-        }
-
+    // A caller changes no obfuscate it has not just built (an edit release builds the
+    // ones it moved or resized itself): rebuild only those a change below them can
+    // reach, the edited ones included.
+    for (size_t const index :
+         Obfuscates_to_rebuild(before_annotations, after_annotations,
+                               /*changed_obfuscates_are_stale=*/false)) {
         std::optional<Annotation> const rebuilt = Rebuild_obfuscate_annotation(
             after_annotations, index, after_annotations[index]);
         if (!rebuilt.has_value()) {

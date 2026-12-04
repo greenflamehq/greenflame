@@ -265,6 +265,8 @@ struct Args final {
     bool capture_before = false;       // --capture-before
     bool expect_draw_failure = false;  // --expect-draw-failure
     bool reselect = false;             // --reselect
+    bool full_rebuild = false;         // --full-rebuild
+    bool undo = false;                 // --undo
     bool reverse = false;              // --reverse: freehand runs right to left
     bool split_monitors = false;       // --split-monitors: one target per monitor
     bool mask_monitors = false;        // --mask-monitors: diff only monitor pixels
@@ -358,6 +360,12 @@ void Print_usage() {
         "  --reselect                   move, with --lifted: after the release the "
         "window selection becomes a region over the desktop (a selection move), and "
         "every obfuscate is rebuilt from the desktop, as the overlay does\n"
+        "  --full-rebuild               move: the release (and --undo) rebuild every "
+        "obfuscate, not only those the change can reach (as the controller did "
+        "before it narrowed the rebuild)\n"
+        "  --undo                       move: after the release, time one more frame "
+        "that undoes it (the document back as before the drag, the obfuscates the "
+        "step can change rebuilt)\n"
         "  --expect-draw-failure        paint an obfuscate whose raster is too wide to "
         "upload; succeed only if the paint reports the failure\n"
         "  --resize                     move: drag the right edge instead of the body; "
@@ -598,6 +606,10 @@ std::optional<Args> Parse_args(std::span<char *const> argv) {
             args.expect_draw_failure = true;
         } else if (key == "--reselect") {
             args.reselect = true;
+        } else if (key == "--full-rebuild") {
+            args.full_rebuild = true;
+        } else if (key == "--undo") {
+            args.undo = true;
         } else if (key == "--off-edge") {
             std::optional<std::string_view> const v = next();
             if (!v || (*v != "left" && *v != "right" && *v != "top" && *v != "bottom" &&
@@ -1564,6 +1576,9 @@ struct EditScene final {
     std::vector<core::Annotation> doc = {};
     std::vector<size_t> moved = {};           // indices of the moved annotations
     std::vector<core::Annotation> start = {}; // the moved annotations at the start
+    // move: the document before the drag, kept at the release for --undo.
+    std::vector<core::Annotation> before_release = {};
+    size_t rebuilt_at_release = 0; // obfuscates the release rebuilt
     std::vector<core::AnnotationEditPreview> previews = {};
     // The preview patches, as the overlay keeps them from frame to frame.
     core::ObfuscatePatchCache patch_cache = {};
@@ -1797,14 +1812,47 @@ void Fill_move_frame(EditScene &scene, int frame, int frames, Args const &args,
     input.annotation_patches = scene.patch_cache.Patches();
 }
 
-// move: the release, as the controller commits it: every obfuscate rebuilt over its
-// final lower annotations, no previews, the caches invalidated.
-bool Commit_move(EditScene &scene, D2DOverlayResources &res, D2DPaintInput &input) {
-    for (size_t i = 0; i < scene.doc.size(); ++i) {
-        if (!Commit_obfuscate(scene.doc, i, *scene.source)) {
-            return false;
+// The obfuscates a step from before to doc can change, rebuilt in z-order over their
+// final lower annotations, as the controller picks them (Obfuscates_to_rebuild; a
+// moved obfuscate is built once), or every obfuscate with full. Returns how many, or
+// nullopt when one cannot be built.
+std::optional<size_t>
+Rebuild_changed_obfuscates(std::vector<core::Annotation> &doc,
+                           std::span<const core::Annotation> before,
+                           core::IObfuscateSourceProvider &source, bool full) {
+    std::vector<size_t> indices = {};
+    if (full) {
+        for (size_t i = 0; i < doc.size(); ++i) {
+            if (std::holds_alternative<core::ObfuscateAnnotation>(doc[i].data)) {
+                indices.push_back(i);
+            }
+        }
+    } else {
+        indices = core::Obfuscates_to_rebuild(before, doc, true);
+    }
+    for (size_t const i : indices) {
+        if (!Commit_obfuscate(doc, i, source)) {
+            return std::nullopt;
         }
     }
+    return indices.size();
+}
+
+// move: the release, as the controller commits it: the obfuscates the edit can change
+// (every one with --full-rebuild) rebuilt over their final lower annotations, no
+// previews, the caches invalidated.
+bool Commit_move(EditScene &scene, D2DOverlayResources &res, D2DPaintInput &input,
+                 bool full_rebuild) {
+    scene.before_release = scene.doc;
+    for (size_t m = 0; m < scene.moved.size(); ++m) {
+        scene.before_release[scene.moved[m]] = scene.start[m];
+    }
+    std::optional<size_t> const rebuilt = Rebuild_changed_obfuscates(
+        scene.doc, scene.before_release, *scene.source, full_rebuild);
+    if (!rebuilt.has_value()) {
+        return false;
+    }
+    scene.rebuilt_at_release = *rebuilt;
     scene.previews.clear();
     scene.preview_indices.clear();
     scene.patch_cache.Clear();
@@ -2556,16 +2604,20 @@ std::optional<double> Run_scenario(RunContext &ctx, std::string_view scenario,
         }
     }
 
-    // move: the release frame. The controller commits the edit (every obfuscate
-    // rebuilt), the caches are invalidated and rebuilt, and the frame has no previews.
+    // move: the release frame. The controller commits the edit (the obfuscates it can
+    // change rebuilt), the caches are invalidated and rebuilt, and the frame has no
+    // previews. --undo: one more frame that undoes it.
     std::optional<std::pair<double, double>> move_release_ms = std::nullopt;
     ULONG64 move_release_cycles = 0;
+    std::optional<std::pair<double, double>> move_undo_ms = std::nullopt;
+    ULONG64 move_undo_cycles = 0;
+    size_t rebuilt_at_undo = 0;
     if (edit.has_value() && scenario == "move") {
         ID3D11DeviceContext *const context = ctx.queries->context.Get();
         ULONG64 cycles0 = 0;
         (void)QueryThreadCycleTime(GetCurrentThread(), &cycles0);
         LARGE_INTEGER const t0 = Now();
-        bool ok = Commit_move(*edit, *ctx.res, input);
+        bool ok = Commit_move(*edit, *ctx.res, input, args.full_rebuild);
         if (ok && !ctx.res->annotations_valid) {
             Rebuild_annotations_bitmap(*ctx.res, edit->doc);
         }
@@ -2625,6 +2677,47 @@ std::optional<double> Run_scenario(RunContext &ctx, std::string_view scenario,
                 Print("capture-dump: failed to write {}\n", args.capture_dump);
                 return std::nullopt;
             }
+        }
+        if (args.undo) {
+            // The compound undo puts back every annotation the release changed; the
+            // controller then rebuilds the obfuscates the step can change
+            // (OverlayController::Step_history). Timed only: the undo's pixels are
+            // covered by greenflame_tests.
+            ULONG64 undo0 = 0;
+            (void)QueryThreadCycleTime(GetCurrentThread(), &undo0);
+            LARGE_INTEGER const u0 = Now();
+            std::vector<core::Annotation> const after_release = edit->doc;
+            edit->doc = edit->before_release;
+            std::optional<size_t> const rebuilt = Rebuild_changed_obfuscates(
+                edit->doc, after_release, *edit->source, args.full_rebuild);
+            bool undone = rebuilt.has_value();
+            if (undone) {
+                rebuilt_at_undo = *rebuilt;
+                input.annotations = edit->doc;
+                ctx.res->Apply_overlay_action(
+                    core::OverlayAction::InvalidateFrozenCache);
+                Rebuild_annotations_bitmap(*ctx.res, edit->doc);
+                if (!ctx.res->frozen_valid) {
+                    Rebuild_frozen_bitmap(*ctx.res, input.final_selection, ctx.width,
+                                          ctx.height);
+                }
+            }
+            undone = undone &&
+                     Paint_d2d_frame(*ctx.res, input, ctx.width, ctx.height, nullptr,
+                                     kFrameWaitTimeoutMs) == D2DFrameStatus::Ok;
+            LARGE_INTEGER const u1 = Now();
+            ULONG64 undo1 = 0;
+            (void)QueryThreadCycleTime(GetCurrentThread(), &undo1);
+            move_undo_cycles = undo1 - undo0;
+            context->End(ctx.queries->done.Get());
+            context->Flush();
+            (void)Wait_query<BOOL>(context, ctx.queries->done.Get());
+            LARGE_INTEGER const u2 = Now();
+            if (!undone) {
+                Print("move: undo failed\n");
+                return std::nullopt;
+            }
+            move_undo_ms = std::pair{Qpc_ms(u0, u1), Qpc_ms(u0, u2)};
         }
     }
 
@@ -2794,10 +2887,18 @@ std::optional<double> Run_scenario(RunContext &ctx, std::string_view scenario,
         }
     }
     if (move_release_ms.has_value()) {
-        Print("release: cpu {:.2f} ms ({:.1f} Mcycles), frame {:.2f} ms\n",
+        Print("release: cpu {:.2f} ms ({:.1f} Mcycles), frame {:.2f} ms, {} obfuscates "
+              "rebuilt\n",
               move_release_ms->first,
               static_cast<double>(move_release_cycles) / kCyclesPerMegacycle,
-              move_release_ms->second);
+              move_release_ms->second, edit->rebuilt_at_release);
+    }
+    if (move_undo_ms.has_value()) {
+        Print("undo: cpu {:.2f} ms ({:.1f} Mcycles), frame {:.2f} ms, {} obfuscates "
+              "rebuilt\n",
+              move_undo_ms->first,
+              static_cast<double>(move_undo_cycles) / kCyclesPerMegacycle,
+              move_undo_ms->second, rebuilt_at_undo);
     }
     if (commit_ms.has_value()) {
         Print("release: {} committed points, cpu {:.2f} ms ({:.1f} Mcycles), frame "
@@ -3283,7 +3384,7 @@ bool Report_probe(std::string_view label, std::vector<ProbeSurface> &surfaces,
 
 // One window and swap chain per monitor, all on one device (--shared-adapter)
 // with one set of desktop-sized caches: each loop is one Paint_d2d_frame over every
-// window's target, the per-monitor overlay's own path (gf-ojs.6, option 3a).
+// window's target, the per-monitor overlay's own path.
 struct SharedProbe final {
     SharedProbe() = default;
     ~SharedProbe() = default;

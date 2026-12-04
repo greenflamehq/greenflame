@@ -240,9 +240,10 @@ and its bounds are never clamped. It pixelates whatever lies under it:
   is then rebuilt from the new capture through the commit path, so the overlay and
   Save match. The same happens on any other source change (see above). If one cannot
   be rebuilt, the overlay closes. Undo and redo restore the rasters the commands
-  recorded, so after any step that changed the annotations every obfuscate is rebuilt
-  from the current source (a selection-only step skips it). The cost is one source
-  composite per obfuscate on each such step.
+  recorded, so after any step that changed the annotations the obfuscates the step
+  changed or brought back, and those a change below them reaches, are rebuilt from
+  the current source (a selection-only step skips it). One source composite per
+  rebuilt obfuscate.
 - The failure flag the overlay reads starts clear in every capture session and at
   every commit that reports it. Undo/redo and the Ctrl+K / window-to-region rebuild
   also set it and do not clear it first; the overlay closes whenever it is set.
@@ -257,16 +258,25 @@ This is the behavior reflected in the current manual plan and shared annotation 
 
 Reactive recomputation is already implemented in `AnnotationController`.
 
-Current implementation approach is simpler than the older proposal:
+After a committed annotation mutation (edit release, delete, text re-edit), the
+controller rebuilds, in z-order, only the obfuscates the change can reach
+(`Obfuscates_to_rebuild`):
 
-- after a committed annotation mutation, the controller walks the post-change
-  annotation list in order
-- each obfuscate is rebuilt against the annotations beneath it
-- if the rebuilt value differs from the prior committed value, the controller adds
-  an `UpdateAnnotationCommand` for that obfuscate
+- an annotation that changed (moved, resized, edited, added or deleted) reaches an
+  obfuscate when its old visual bounds touch the obfuscate and it was below it
+  before, or its new visual bounds touch it and it is below it after; a change above
+  an obfuscate never reaches it, since only lower annotations are in its source
+- an obfuscate rebuilt this way reaches every obfuscate above it that it touches
+  (its raster is in their source)
+- an obfuscate the edit itself moved or resized is built once, by the edit's commit,
+  and again only when a change below it reaches it
+- if the annotations ever change order, every obfuscate is rebuilt
 
-This means recomputation is driven by "rebuild and compare" rather than a narrowly
-filtered overlap-only trigger table in the current code.
+This is exact because the capture renderer composites each lower annotation only
+inside its visual bounds: an annotation that does not touch an obfuscate adds no
+pixel to its source. If a rebuilt value differs from the prior committed value, the
+controller adds an `UpdateAnnotationCommand` for that obfuscate. Source changes
+(Ctrl+K, a window selection becoming a region) still rebuild every obfuscate.
 
 ### Undo bundling
 
@@ -286,9 +296,11 @@ Undoing the primary change therefore restores both:
 - the triggering annotation mutation
 - every obfuscate stamp recomputed because of that mutation
 
-After the stored stamps are restored, undo and redo rebuild every obfuscate from the
-current source, because a source change (Ctrl+K) rebuilds outside the undo stack and
-the recorded stamps may come from the earlier source.
+After the stored stamps are restored, undo and redo rebuild from the current source
+every obfuscate the step changed or brought back, because a source change (Ctrl+K)
+rebuilds outside the undo stack and the recorded stamps may come from the earlier
+source, plus every obfuscate a change below it reaches, as above. An obfuscate the
+step left alone keeps its raster, which was current before the step.
 
 ## Configuration
 

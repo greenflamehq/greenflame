@@ -212,8 +212,12 @@ bool OverlayController::Undo() { return Step_history(false); }
 bool OverlayController::Redo() { return Step_history(true); }
 
 // A source change (Ctrl+K, window to region) rebuilds the obfuscates outside the undo
-// stack, so a command restores the rasters it captured from the earlier source. Rebuild
-// them after any step that changed the annotations (a selection-only step skips it).
+// stack, so a command restores the rasters it captured from the earlier source. After
+// a step that changed the annotations, rebuild the obfuscates it restored and those a
+// change below them reaches (Obfuscates_to_rebuild). A selection step that switched
+// the source has already rebuilt them all from inside the step (the window's restore
+// syncs them); selection commands are never compounded with annotation commands, so
+// that rebuild saw the step's final annotations and no second pass is needed.
 // A failure sets Obfuscate_rebuild_failed(); the window then closes the overlay.
 bool OverlayController::Step_history(bool redo) {
     if (Is_manipulating()) {
@@ -221,9 +225,12 @@ bool OverlayController::Step_history(bool redo) {
     }
     std::vector<Annotation> const before(annotation_controller_.Annotations().begin(),
                                          annotation_controller_.Annotations().end());
+    uint64_t const full_recomputes =
+        annotation_controller_.Full_obfuscate_recompute_count();
     redo ? undo_stack_.Redo() : undo_stack_.Undo();
-    if (!std::ranges::equal(before, annotation_controller_.Annotations())) {
-        (void)annotation_controller_.Recompute_obfuscates();
+    if (annotation_controller_.Full_obfuscate_recompute_count() == full_recomputes &&
+        !std::ranges::equal(before, annotation_controller_.Annotations())) {
+        (void)annotation_controller_.Recompute_obfuscates_changed_since(before);
     }
     return true;
 }

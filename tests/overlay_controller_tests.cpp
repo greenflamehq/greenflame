@@ -43,6 +43,7 @@ std::vector<MonitorWithBounds> Triple_with_left_monitor() {
 struct FakeObfuscateSourceProvider final : public IObfuscateSourceProvider {
     [[nodiscard]] std::optional<BgraBitmap> Build_composited_source(
         RectPx bounds, std::span<const Annotation> /*lower_annotations*/) override {
+        ++requests;
         RectPx const normalized_bounds = bounds.Normalized();
         if (normalized_bounds.Is_empty() || fail) {
             return std::nullopt;
@@ -62,6 +63,7 @@ struct FakeObfuscateSourceProvider final : public IObfuscateSourceProvider {
 
     uint8_t fill = 0xCC; // the source the rasters are built from
     bool fail = false;   // no source can be built
+    size_t requests = 0; // sources asked for
 };
 
 class OpaqueTextLayoutEngine final : public ITextLayoutEngine {
@@ -2788,6 +2790,77 @@ TEST(overlay_controller, UndoAndRedoRebuildObfuscatesFromTheCurrentSource) {
     source_provider.fail = true;
     ASSERT_TRUE(c.Undo());
     EXPECT_TRUE(c.Obfuscate_rebuild_failed());
+}
+
+TEST(overlay_controller, UndoRebuildsOnlyTheObfuscatesItsStepCanChange) {
+    auto c = Make_controller();
+    FakeObfuscateSourceProvider source_provider;
+    c.Set_obfuscate_source_provider(&source_provider);
+    Press(c, {100, 100});
+    Release(c, {300, 300});
+    ASSERT_EQ(c.On_select_annotation_tool(AnnotationToolId::Obfuscate),
+              OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {210, 210}), OverlayAction::Repaint);
+    ASSERT_EQ(Move(c, {230, 230}), OverlayAction::Repaint);
+    ASSERT_EQ(Release(c, {230, 230}), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(Press(c, {260, 260}), OverlayAction::Repaint);
+    ASSERT_EQ(Move(c, {290, 290}), OverlayAction::Repaint);
+    ASSERT_EQ(Release(c, {290, 290}), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(c.On_select_annotation_tool(AnnotationToolId::Obfuscate),
+              OverlayAction::Repaint);
+    // Move the first one a little: the second one is far from it.
+    ASSERT_EQ(Press(c, {220, 220}), OverlayAction::Repaint);
+    ASSERT_EQ(Move(c, {222, 222}), OverlayAction::Repaint);
+    ASSERT_EQ(Release(c, {222, 222}), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(c.Annotations().size(), 2u);
+
+    // The source changes (Ctrl+K), then the move is undone: only the moved
+    // obfuscate came back with a recorded raster.
+    source_provider.fill = 0x33;
+    ASSERT_TRUE(c.Recompute_obfuscates());
+    source_provider.requests = 0;
+    ASSERT_TRUE(c.Undo());
+    EXPECT_FALSE(c.Obfuscate_rebuild_failed());
+    EXPECT_EQ(source_provider.requests, 1u);
+    for (Annotation const &annotation : c.Annotations()) {
+        EXPECT_EQ(
+            std::get<ObfuscateAnnotation>(annotation.data).premultiplied_bgra.front(),
+            0x33);
+    }
+}
+
+TEST(overlay_controller, SelectionStepThatRebuildsEveryObfuscateRebuildsThemOnce) {
+    auto c = Make_controller();
+    FakeObfuscateSourceProvider source_provider;
+    c.Set_obfuscate_source_provider(&source_provider);
+    Press(c, {100, 100});
+    Release(c, {300, 300});
+    ASSERT_EQ(c.On_select_annotation_tool(AnnotationToolId::Obfuscate),
+              OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {210, 210}), OverlayAction::Repaint);
+    ASSERT_EQ(Move(c, {250, 250}), OverlayAction::Repaint);
+    ASSERT_EQ(Release(c, {250, 250}), OverlayAction::InvalidateFrozenCache);
+
+    // As a selection undo that switches the source: the window's restore rebuilds
+    // every obfuscate from inside the step. Pushing it applies the later state (the
+    // source as it is); undoing it switches to other pixels.
+    c.Push_command(std::make_unique<ModificationCommand<int>>(
+        "Switch source",
+        [&c, &source_provider](int const &state) {
+            source_provider.fill = state == 0 ? 0x33 : 0xCC;
+            (void)c.Recompute_obfuscates();
+        },
+        0, 1));
+    ASSERT_EQ(std::get<ObfuscateAnnotation>(c.Annotations()[0].data)
+                  .premultiplied_bgra.front(),
+              0xCC);
+    source_provider.requests = 0;
+    ASSERT_TRUE(c.Undo());
+    EXPECT_FALSE(c.Obfuscate_rebuild_failed());
+    EXPECT_EQ(source_provider.requests, 1u);
+    EXPECT_EQ(std::get<ObfuscateAnnotation>(c.Annotations()[0].data)
+                  .premultiplied_bgra.front(),
+              0x33);
 }
 
 TEST(overlay_controller, NewObfuscateWhoseRasterCannotBeBuiltClosesTheOverlay) {

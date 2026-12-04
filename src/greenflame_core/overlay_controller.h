@@ -231,7 +231,8 @@ class OverlayController final {
     [[nodiscard]] bool Has_annotation_at(PointPx cursor) const noexcept;
     void Set_obfuscate_source_provider(IObfuscateSourceProvider *provider) noexcept;
     // Rebuilds every obfuscate's raster from the current source (after Ctrl+K rebuilt
-    // the capture; Undo and Redo call it too). False, with Obfuscate_rebuild_failed()
+    // the capture, or a window selection became a region; Undo and Redo rebuild only
+    // the obfuscates their step can change). False, with Obfuscate_rebuild_failed()
     // set, when one cannot be rebuilt: close the overlay.
     [[nodiscard]] bool Recompute_obfuscates();
 
