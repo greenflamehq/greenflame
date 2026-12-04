@@ -2455,6 +2455,16 @@ TEST(annotation_controller, ObfuscatesToRebuild_ChangeBelowReachesItAndClosesUpw
               (std::vector<size_t>{0u, 1u}));
 }
 
+TEST(annotation_controller, ObfuscatesToRebuild_ChangeMovedUnderItReachesIt) {
+    // The rectangle comes from away from every obfuscate: only its new bounds touch.
+    constexpr int32_t far_px = 150;
+    std::vector<Annotation> before = Rebuild_scene();
+    before[0] = Make_rectangle(1, Shifted(kRebuildRect, far_px), 2);
+    std::vector<Annotation> const after = Rebuild_scene();
+    EXPECT_EQ(Obfuscates_to_rebuild(before, after, false),
+              (std::vector<size_t>{1u, 2u}));
+}
+
 TEST(annotation_controller, ObfuscatesToRebuild_ChangeAboveDoesNotReachIt) {
     std::vector<Annotation> const before = Rebuild_scene();
     std::vector<Annotation> after = before;

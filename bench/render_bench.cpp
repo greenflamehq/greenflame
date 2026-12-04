@@ -361,8 +361,8 @@ void Print_usage() {
         "window selection becomes a region over the desktop (a selection move), and "
         "every obfuscate is rebuilt from the desktop, as the overlay does\n"
         "  --full-rebuild               move: the release (and --undo) rebuild every "
-        "obfuscate, not only those the change can reach (the controller before "
-        "gf-ojs.10)\n"
+        "obfuscate, not only those the change can reach (as the controller did "
+        "before it narrowed the rebuild)\n"
         "  --undo                       move: after the release, time one more frame "
         "that undoes it (the document back as before the drag, the obfuscates the "
         "step can change rebuilt)\n"
@@ -3384,7 +3384,7 @@ bool Report_probe(std::string_view label, std::vector<ProbeSurface> &surfaces,
 
 // One window and swap chain per monitor, all on one device (--shared-adapter)
 // with one set of desktop-sized caches: each loop is one Paint_d2d_frame over every
-// window's target, the per-monitor overlay's own path (gf-ojs.6, option 3a).
+// window's target, the per-monitor overlay's own path.
 struct SharedProbe final {
     SharedProbe() = default;
     ~SharedProbe() = default;

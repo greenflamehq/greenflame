@@ -247,8 +247,9 @@ virtual desktop, or with `--split-monitors` into one offscreen bitmap per monito
   edit previews and builds the obfuscate preview patches through the same code as the
   overlay (timed with the frame), and the release commits the edit and rebuilds the
   obfuscates it can reach, as the controller does (`Obfuscates_to_rebuild`; the
-  release line says how many). `commit` commits a new selection every frame through a real overlay
-  controller and applies the action it returns to the caches. Options:
+  release line says how many). `commit` commits a new selection every frame through
+  a real overlay controller and applies the action it returns to the caches.
+  Options:
   - `--edit-kind rect|filled-rect|ellipse|filled-ellipse|line|arrow|brush|highlighter|obfuscate|text|bubble`
     (default `rect`): the moved annotation. Text and bubble carry stand-in rasters.
   - `--multi`: also move an ellipse below it, as a multi-selection body move.

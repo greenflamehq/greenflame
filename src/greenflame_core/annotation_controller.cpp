@@ -451,19 +451,22 @@ std::vector<size_t> Obfuscates_to_rebuild(std::span<const Annotation> before,
     }
 
     // The changed annotations, ascending: by index in after (new bounds) and by index
-    // in before (old bounds).
+    // in before (old bounds). Each matched pair is compared once (rasters included).
     std::vector<size_t> changed_after = {};
+    std::vector<bool> changed_at(after.size(), true);
+    std::vector<bool> unchanged_before(before.size(), false);
     for (size_t index = 0; index < after.size(); ++index) {
-        if (!before_indices[index].has_value() ||
-            before[*before_indices[index]] != after[index]) {
+        if (before_indices[index].has_value() &&
+            before[*before_indices[index]] == after[index]) {
+            unchanged_before[*before_indices[index]] = true;
+            changed_at[index] = false;
+        } else {
             changed_after.push_back(index);
         }
     }
     std::vector<size_t> changed_before = {};
     for (size_t index = 0; index < before.size(); ++index) {
-        std::optional<size_t> const after_index =
-            Index_of_annotation_id(after, before[index].id);
-        if (!after_index.has_value() || after[*after_index] != before[index]) {
+        if (!unchanged_before[index]) {
             changed_before.push_back(index);
         }
     }
@@ -475,8 +478,8 @@ std::vector<size_t> Obfuscates_to_rebuild(std::span<const Annotation> before,
         }
         std::optional<size_t> const was = before_indices[index];
         RectPx const bounds = Annotation_visual_bounds(annotation);
-        bool take = !was.has_value() ||
-                    (changed_obfuscates_are_stale && before[*was] != annotation);
+        bool take =
+            !was.has_value() || (changed_obfuscates_are_stale && changed_at[index]);
         // Only what lies below an obfuscate is in its source: a change counts with its
         // new bounds if it is below after, with its old bounds if it was below before.
         for (size_t const changed : changed_after) {
@@ -767,7 +770,7 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
 
     obfuscate_rebuild_failed_ = false;
     if (active_edit_interaction_ != nullptr) {
-        std::vector<Annotation> const annotations_before = document_.annotations;
+        std::vector<Annotation> const edited_annotations = document_.annotations;
         std::vector<AnnotationEditCommandData> commands =
             active_edit_interaction_->Commit_all();
         active_edit_interaction_.reset();
@@ -794,7 +797,7 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
             Annotation annotation_after = command.annotation_after;
             if (std::holds_alternative<ObfuscateAnnotation>(annotation_after.data)) {
                 std::optional<Annotation> const rebuilt = Rebuild_obfuscate_annotation(
-                    annotations_before, command.index, annotation_after);
+                    edited_annotations, command.index, annotation_after);
                 if (!rebuilt.has_value()) {
                     return fail_closed();
                 }
@@ -812,7 +815,7 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
 
         // The document already shows the edit (it is applied live while dragging):
         // the annotations as they were before it come from the commands.
-        std::vector<Annotation> annotations_before_edit = annotations_before;
+        std::vector<Annotation> annotations_before_edit = edited_annotations;
         for (AnnotationEditCommandData const &command : commands) {
             if (command.index < annotations_before_edit.size()) {
                 annotations_before_edit[command.index] = command.annotation_before;
