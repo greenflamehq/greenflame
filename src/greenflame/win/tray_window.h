@@ -54,6 +54,7 @@ class TrayWindow final {
     static LRESULT CALLBACK Static_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                                             LPARAM lparam);
     LRESULT Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam);
+    bool Add_tray_icon(HWND hwnd) const;
     void Show_context_menu();
     void Show_about_dialog();
     void Open_config_file();
