@@ -404,14 +404,16 @@ class OverlayWindow final {
     // Frames of the current press-to-release gesture, for the debug log. QPC ticks.
     struct GestureFrame final {
         int64_t end_qpc = 0;         // the frame's paint ended
-        int64_t input_qpc = 0;       // first input since the previous frame
+        int64_t input_qpc = 0;       // first input since the previous frame that
+                                     // asked for a paint
         int64_t paint_start_qpc = 0; // WM_PAINT began
         int64_t wait_qpc = 0;        // ticks in the frame-latency wait
     };
     static constexpr size_t kGestureFrameCapacity = 4096;
     std::vector<GestureFrame> gesture_frames_ = {};
     bool gesture_frames_active_ = false;
-    int64_t gesture_pending_input_qpc_ = 0; // 0: no input since the last frame
+    // First input since the last frame that asked for a paint; 0: none.
+    int64_t gesture_pending_input_qpc_ = 0;
 #endif
 };
 

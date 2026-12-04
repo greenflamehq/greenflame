@@ -2185,9 +2185,10 @@ OverlayWindow::Refresh_pointer_for_modifier_keys(core::OverlayModifierState mods
     core::PointPx const origin = Desktop_origin_px();
     core::PointPx const screen = stroke_input_.last_consumed.screen;
     core::PointPx const cursor_client = {screen.x - origin.x, screen.y - origin.y};
-    Apply_action(controller_.On_pointer_move(mods, cursor_client, screen, std::nullopt,
-                                             {}, std::nullopt, 0, 0),
-                 /*rebuild_toolbar=*/false); // a pointer move: see above
+    Apply_action(
+        controller_.On_pointer_move(mods, cursor_client, screen, std::nullopt, {},
+                                    std::nullopt, 0, 0),
+        /*rebuild_toolbar=*/false); // see Update_pointer_state_from_current_input
     return cursor_client;
 }
 
@@ -2252,7 +2253,9 @@ core::PointPx OverlayWindow::Feed_stroke_history(core::OverlayModifierState mods
             action = point_action;
         }
     }
-    Apply_action(action, /*rebuild_toolbar=*/false); // a pointer move: see above
+    Apply_action(
+        action,
+        /*rebuild_toolbar=*/false); // see Update_pointer_state_from_current_input
     return {result.newest.screen.x - origin.x, result.newest.screen.y - origin.y};
 }
 
@@ -4051,6 +4054,16 @@ LRESULT OverlayWindow::On_l_button_up() {
         bool const toolbar_hover_changed = Update_toolbar_hover_states(cur);
         for (auto const &btn : toolbar_buttons_) {
             if (btn.button && btn.button->Hit_test(cur)) {
+                // Only the button the press started on fires, and only while it is
+                // still pressed: leaving a button clears its press (On_mouse_leave).
+                // A release on any other button does nothing.
+                if (!btn.button->Is_pressed()) {
+                    if (toolbar_hover_changed) {
+                        Request_repaint();
+                    }
+                    Refresh_cursor();
+                    return 0;
+                }
                 btn.button->On_mouse_up(cur);
                 core::OverlayAction action = core::OverlayAction::None;
                 if (btn.action == ToolbarButtonAction::SelectAnnotationTool &&
@@ -5133,8 +5146,8 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
                 gesture_frames_.size() < kGestureFrameCapacity) {
                 LARGE_INTEGER now{};
                 (void)QueryPerformanceCounter(&now);
-                // A paint with no input since the last frame (a timer, a repaint)
-                // counts from its own start.
+                // A paint with no input since the last frame that asked for a paint
+                // (a timer, a repaint) counts from its own start.
                 int64_t const input_qpc = gesture_pending_input_qpc_ != 0
                                               ? gesture_pending_input_qpc_
                                               : paint_start.QuadPart;

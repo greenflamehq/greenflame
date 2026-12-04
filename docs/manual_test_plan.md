@@ -554,7 +554,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
 ### GF-MAN-UI-004 - Pointer-Driven Visuals Follow The Mouse
 
 - Priority: `P1`
-- Run on: `ENV-A`
+- Run on: `ENV-A`, `ENV-B`
 - Steps:
   1. Before selecting, move the mouse slowly, then quickly, over every monitor. Then
      hold the mouse still near a window edge and press and release `Alt`.
@@ -564,7 +564,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
   4. Make a selection. With no tool armed, move across the selection border, then
      over the toolbar buttons and away.
   5. Press and hold the mouse button on a toolbar button, move within it, then move
-     off and back on before releasing outside it.
+     off and back on before releasing outside it. Then press one tool button (for
+     example Rectangle), slide onto another (Ellipse) and release there. Then press a
+     button, slide off and back onto it, and release on it.
   6. With the pointer resting on a toolbar button so its tooltip shows, press a tool
      hotkey (for example `R`) without moving the mouse.
   7. Arm each of Brush, Highlighter, Line, Arrow, Rectangle, Ellipse, Obfuscate,
@@ -574,8 +576,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
      `tools.highlighter.pause_straighten_ms=0`). Disarm the tool, click the bar to
      select it and hover each end handle.
   10. Create two text annotations. Select one, then hover the body of the other.
-  11. Open the selection wheel (right-click) and the Obfuscate warning, and hover
-      their items.
+  11. Open the selection wheel (right-click) and hover its items. Then, with
+      `tools.obfuscate.risk_acknowledged` unset or `false` (as in `GF-MAN-UI-003`
+      step 1), arm Obfuscate to open its warning and hover its buttons.
 - Expected:
   - The crosshair, coordinate tooltip and magnifier follow the mouse with no lag
     and no frame left behind. Pressing and releasing `Alt` without moving the mouse
@@ -587,6 +590,11 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - The border highlight and the toolbar hover box and tooltip appear and disappear
     as the mouse crosses them, with no flicker while it moves over one button.
   - A held toolbar button keeps its pressed fill while the pointer moves over it.
+    The fill clears when the pointer leaves the button; on return only the hover
+    shows. Releasing outside every button does nothing.
+  - Releasing on a button other than the one pressed does nothing: no tool arms or
+    changes. Releasing on the pressed button after leaving and returning also does
+    nothing, since leaving cleared the press.
   - After the hotkey, the tooltip of the button under the resting pointer still
     shows.
   - Each tool's cursor preview follows the mouse.
