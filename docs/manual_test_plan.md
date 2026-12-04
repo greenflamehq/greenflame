@@ -54,6 +54,12 @@ unless a real end-to-end bug escapes into the Win32 shell:
 
 ## Common Setup
 
+- Confirm the build under test is the one running. Greenflame is single-instance: a second copy
+  exits silently with code `0` (see `GF-MAN-SMOKE-002`), so a tester can run this whole plan
+  against an older installed copy. Exit any running Greenflame, start the build under test, then
+  run `Get-Process greenflame | Select-Object Id, Path, StartTime`. `Path` must be the build
+  under test (for example `<worktree>\build\<preset>\...\greenflame.exe`), not the installed copy.
+  Installer cases (`GF-MAN-INSTALL-*`) are the exception: they run the installed copy.
 - Use a scratch output folder, for example `C:\Temp\greenflame-manual`.
 - Keep Paint or another simple image editor open to verify clipboard image output.
 - Keep File Explorer open to verify saved files and file-drop clipboard behavior.
