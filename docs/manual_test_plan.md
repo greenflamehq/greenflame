@@ -7,7 +7,7 @@ audience:
 status: reference
 owners:
   - core-team
-last_updated: 2026-10-06
+last_updated: 2026-12-04
 tags:
   - testing
   - manual
@@ -54,6 +54,16 @@ unless a real end-to-end bug escapes into the Win32 shell:
 
 ## Common Setup
 
+- Confirm the build under test is the one running. In tray mode Greenflame is single-instance: a
+  second copy exits silently with code `0` (see `GF-MAN-SMOKE-002`), so a tester can run this
+  whole plan against an older installed copy. Exit any running Greenflame, start the build under
+  test, then run `Get-Process greenflame | Select-Object Id, Path, StartTime`. `Path` must be the
+  build under test (`<repo>\build\<preset>\greenflame.exe`), not an installed copy under
+  `%LocalAppData%\Programs\greenflame` or `%ProgramFiles%\greenflame`. Start it by that full path
+  every time, in relaunch steps and CLI cases too: the Start menu shortcut and a bare
+  `greenflame.exe` on `PATH` run the installed copy, and CLI runs skip the single-instance check.
+  Installer cases (`GF-MAN-INSTALL-*`) are the exception: they run the installed copy. Afterwards,
+  exit it and repeat this check.
 - Use a scratch output folder, for example `C:\Temp\greenflame-manual`.
 - Keep Paint or another simple image editor open to verify clipboard image output.
 - Keep File Explorer open to verify saved files and file-drop clipboard behavior.
