@@ -1195,6 +1195,21 @@ bool TrayWindow::Register_window_class(HINSTANCE hinstance) {
     return ToastPopup::Register_window_class(hinstance);
 }
 
+bool TrayWindow::Add_tray_icon(HWND hwnd) const {
+    NOTIFYICONDATAW notify_data{};
+    notify_data.cbSize = sizeof(notify_data);
+    notify_data.hWnd = hwnd;
+    notify_data.uID = kTrayIconId;
+    notify_data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    notify_data.uCallbackMessage = kTrayCallbackMessage;
+    notify_data.hIcon = LoadIconW(hinstance_, MAKEINTRESOURCEW(kAppIconResourceId));
+    {
+        static constexpr std::wstring_view kTip(L"Greenflame");
+        std::copy_n(kTip.data(), kTip.size(), notify_data.szTip);
+    }
+    return Shell_NotifyIconW(NIM_ADD, &notify_data) != FALSE;
+}
+
 bool TrayWindow::Create(HINSTANCE hinstance, bool enable_testing_hotkeys,
                         bool start_with_windows_enabled) {
     if (Is_open()) {
@@ -1203,25 +1218,22 @@ bool TrayWindow::Create(HINSTANCE hinstance, bool enable_testing_hotkeys,
     hinstance_ = hinstance;
     testing_hotkeys_enabled_ = enable_testing_hotkeys;
     start_with_windows_enabled_ = start_with_windows_enabled;
-    HWND const hwnd = CreateWindowExW(0, kTrayWindowClass, L"", 0, 0, 0, 0, 0,
-                                      HWND_MESSAGE, nullptr, hinstance, this);
+    HWND const hwnd = CreateWindowExW(0, kTrayWindowClass, L"", 0, 0, 0, 0, 0, nullptr,
+                                      nullptr, hinstance, this);
     if (!hwnd) {
         hinstance_ = nullptr;
         return false;
     }
 
-    NOTIFYICONDATAW notify_data{};
-    notify_data.cbSize = sizeof(notify_data);
-    notify_data.hWnd = hwnd;
-    notify_data.uID = kTrayIconId;
-    notify_data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    notify_data.uCallbackMessage = kTrayCallbackMessage;
-    notify_data.hIcon = LoadIconW(hinstance, MAKEINTRESOURCEW(kAppIconResourceId));
-    {
-        static constexpr std::wstring_view kTip(L"Greenflame");
-        std::copy_n(kTip.data(), kTip.size(), notify_data.szTip);
+    // Explorer broadcasts TaskbarCreated to top-level windows after it restarts.
+    // An elevated instance (the installer launches one) needs UIPI to let it through.
+    taskbar_created_message_ = RegisterWindowMessageW(L"TaskbarCreated");
+    if (taskbar_created_message_ != 0) {
+        ChangeWindowMessageFilterEx(hwnd, taskbar_created_message_, MSGFLT_ALLOW,
+                                    nullptr);
     }
-    if (!Shell_NotifyIconW(NIM_ADD, &notify_data)) {
+
+    if (!Add_tray_icon(hwnd)) {
         DestroyWindow(hwnd);
         return false;
     }
@@ -1406,6 +1418,10 @@ LRESULT TrayWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
 #endif
         }
         return 0;
+    case WM_CLOSE:
+        // Same path as the menu's Exit; also what the installer sends.
+        if (events_) events_->On_exit_requested();
+        return 0;
     case WM_DESTROY: {
         if (s_foreground_hook) {
             UnhookWinEvent(s_foreground_hook);
@@ -1433,6 +1449,10 @@ LRESULT TrayWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
     case WM_NCDESTROY:
         return DefWindowProcW(hwnd_, msg, wparam, lparam);
     default:
+        if (taskbar_created_message_ != 0 && msg == taskbar_created_message_) {
+            Add_tray_icon(hwnd_);
+            return 0;
+        }
         if (msg == kTrayCallbackMessage) {
             if (LOWORD(lparam) == WM_LBUTTONUP) {
                 Notify_start_capture();

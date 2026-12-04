@@ -54,6 +54,7 @@ class TrayWindow final {
     static LRESULT CALLBACK Static_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
                                             LPARAM lparam);
     LRESULT Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam);
+    bool Add_tray_icon(HWND hwnd) const;
     void Show_context_menu();
     void Show_about_dialog();
     void Open_config_file();
@@ -69,6 +70,7 @@ class TrayWindow final {
     ITrayEvents *events_ = nullptr;
     HWND hwnd_ = nullptr;
     HINSTANCE hinstance_ = nullptr;
+    UINT taskbar_created_message_ = 0;
     bool testing_hotkeys_enabled_ = false;
     bool start_with_windows_enabled_ = false;
     std::unique_ptr<ToastPopup> toast_popup_;
