@@ -517,11 +517,10 @@ class SelectionMoveEditInteraction final : public IAnnotationEditInteraction {
 
 } // namespace
 
-std::optional<AnnotationEditTarget>
-Hit_test_annotation_edit_target(std::span<const uint64_t> selected_annotation_ids,
-                                std::span<const Annotation> annotations,
-                                std::optional<RectPx> selection_bounds,
-                                PointPx cursor) noexcept {
+std::optional<AnnotationEditTarget> Hit_test_selected_annotation_edit_target(
+    std::span<const uint64_t> selected_annotation_ids,
+    std::span<const Annotation> annotations, std::optional<RectPx> selection_bounds,
+    PointPx cursor) noexcept {
     Annotation const *selected_annotation = nullptr;
     if (selected_annotation_ids.size() == 1) {
         std::optional<size_t> const selected_index =
@@ -597,10 +596,25 @@ Hit_test_annotation_edit_target(std::span<const uint64_t> selected_annotation_id
         }
     }
 
-    if (selected_annotation != nullptr &&
-        Annotation_selection_frame_bounds(*selected_annotation).Contains(cursor)) {
+    // With one annotation selected, selection_bounds is its frame bounds.
+    if (selected_annotation != nullptr && selection_bounds.has_value() &&
+        selection_bounds->Contains(cursor)) {
         return AnnotationEditTarget{selected_annotation->id,
                                     AnnotationEditTargetKind::Body};
+    }
+    return std::nullopt;
+}
+
+std::optional<AnnotationEditTarget>
+Hit_test_annotation_edit_target(std::span<const uint64_t> selected_annotation_ids,
+                                std::span<const Annotation> annotations,
+                                std::optional<RectPx> selection_bounds,
+                                PointPx cursor) noexcept {
+    if (std::optional<AnnotationEditTarget> const selected_target =
+            Hit_test_selected_annotation_edit_target(
+                selected_annotation_ids, annotations, selection_bounds, cursor);
+        selected_target.has_value()) {
+        return selected_target;
     }
 
     std::optional<size_t> const index =

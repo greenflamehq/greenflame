@@ -41,10 +41,11 @@ inline constexpr double kFrameSpikeMs = 50.0;
 
 // One painted frame of a gesture, measured from the frame before it.
 struct FrameIntervalParts final {
-    double interval_ms = 0.0;     // previous frame's end to this frame's end
-    double input_to_end_ms = 0.0; // first input since the previous frame, to the end
-    double wait_ms = 0.0;         // frame-latency wait inside the paint
-    double paint_ms = 0.0;        // the rest of the paint
+    double interval_ms = 0.0; // previous frame's end to this frame's end
+    // First input since the previous frame that asked for a paint, to the end.
+    double input_to_end_ms = 0.0;
+    double wait_ms = 0.0;  // frame-latency wait inside the paint
+    double paint_ms = 0.0; // the rest of the paint
 };
 
 // Why a long interval was long.

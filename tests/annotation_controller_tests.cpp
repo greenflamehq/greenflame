@@ -381,6 +381,21 @@ TEST(annotation_controller, SetSpellCheckService_PropagatesIntoTextDraft) {
     EXPECT_EQ(view.spell_errors[0].length_utf16, 4);
 }
 
+TEST(annotation_controller, PointerMove_TextEditReportsOnlySelectionChanges) {
+    AnnotationController controller;
+    FakeTextLayoutEngine engine;
+    controller.Set_text_layout_engine(&engine);
+    ASSERT_TRUE(controller.Toggle_tool(AnnotationToolId::Text));
+    controller.Begin_text_draft({100, 200});
+    ASSERT_TRUE(controller.Has_active_text_edit());
+    controller.Active_text_edit()->On_text_input(L"abcd");
+    controller.Active_text_edit()->On_pointer_press({110, 200});
+
+    EXPECT_FALSE(controller.On_pointer_move({130, 200}, false)); // button up
+    EXPECT_TRUE(controller.On_pointer_move({130, 200}, true));
+    EXPECT_FALSE(controller.On_pointer_move({130, 200}, true)); // same offset
+}
+
 TEST(annotation_controller, ToggleToolByHotkey_ActivatesAndDeactivatesFreehand) {
     AnnotationController controller;
 

@@ -109,6 +109,16 @@ class IAnnotationEditInteraction {
     }
 };
 
+// selection_bounds: the selection's bounds (Annotation_selection_bounds), which for
+// one selected annotation are its frame bounds.
+// The selection only: its handles and body. Does not scan the other annotations, so
+// the cost does not grow with the document (the cursor shape asks on every move).
+[[nodiscard]] std::optional<AnnotationEditTarget>
+Hit_test_selected_annotation_edit_target(
+    std::span<const uint64_t> selected_annotation_ids,
+    std::span<const Annotation> annotations, std::optional<RectPx> selection_bounds,
+    PointPx cursor) noexcept;
+// The selection first, then the topmost annotation under the cursor.
 [[nodiscard]] std::optional<AnnotationEditTarget>
 Hit_test_annotation_edit_target(std::span<const uint64_t> selected_annotation_ids,
                                 std::span<const Annotation> annotations,

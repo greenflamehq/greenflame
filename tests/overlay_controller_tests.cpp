@@ -2929,3 +2929,197 @@ TEST(overlay_controller, ObfuscateFailureFlagDoesNotOutliveItsCapture) {
     c.Reset_for_session(Single_monitor());
     EXPECT_FALSE(c.Obfuscate_rebuild_failed());
 }
+
+// ===========================================================================
+// Pointer moves repaint only when something drawn changed (gf-491)
+// ===========================================================================
+
+namespace {
+
+OverlayController Make_controller_with_selection() {
+    auto c = Make_controller();
+    Press(c, {100, 100});
+    Release(c, {500, 400});
+    return c;
+}
+
+void Add_two_filled_rectangles(OverlayController &c) {
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+    Draw_filled_rectangle(c, {120, 120}, {160, 160});
+    Draw_filled_rectangle(c, {220, 120}, {260, 160});
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+}
+
+void Select_annotation_at(OverlayController &c, PointPx pt) {
+    ASSERT_EQ(Press(c, pt), OverlayAction::Repaint);
+    ASSERT_EQ(Release(c, pt), OverlayAction::None);
+    ASSERT_EQ(c.Selected_annotation_count(), 1u);
+}
+
+} // namespace
+
+TEST(overlay_controller, PointerMove_IdleHoverOverSelectionReturnsNone) {
+    auto c = Make_controller_with_selection();
+    EXPECT_EQ(Move(c, {200, 200}), OverlayAction::None);
+    EXPECT_EQ(Move(c, {201, 203}), OverlayAction::None);
+    EXPECT_EQ(Move(c, {201, 203}), OverlayAction::None);
+}
+
+TEST(overlay_controller, PointerMove_IdleHoverWithSelectedAnnotationReturnsNone) {
+    auto c = Make_controller_with_selection();
+    Add_two_filled_rectangles(c);
+    Select_annotation_at(c, {130, 130});
+
+    EXPECT_EQ(Move(c, {300, 300}), OverlayAction::None);
+    EXPECT_EQ(Move(c, {140, 140}), OverlayAction::None); // over the annotation
+}
+
+TEST(overlay_controller, PointerMove_BeforeSelectionLeavesCursorGuidesToWindow) {
+    auto c = Make_controller();
+    EXPECT_TRUE(c.Cursor_guides_visible());
+    // The crosshair follows the cursor: the window repaints for it, not the
+    // controller.
+    EXPECT_EQ(Move(c, {10, 10}), OverlayAction::None);
+    EXPECT_EQ(Move(c, {20, 30}), OverlayAction::None);
+}
+
+TEST(overlay_controller, CursorGuidesVisible_MatchesPaintRule) {
+    auto c = Make_controller();
+    EXPECT_TRUE(c.Cursor_guides_visible());
+    Press(c, {100, 100});
+    EXPECT_TRUE(c.Cursor_guides_visible()); // magnifier at the dragged corner
+    Release(c, {300, 300});
+    EXPECT_FALSE(c.Cursor_guides_visible());
+
+    auto preview = Make_controller();
+    std::ignore = preview.On_modifier_changed(Shift_only(), {500, 300}, {}, {},
+                                              std::optional<size_t>{0u}, 0, 0);
+    ASSERT_TRUE(preview.State().modifier_preview);
+    EXPECT_FALSE(preview.Cursor_guides_visible());
+}
+
+TEST(overlay_controller, PointerMove_SelectionDragRepaintsOnlyWhenRectChanges) {
+    auto c = Make_controller();
+    Press(c, {100, 100});
+    EXPECT_EQ(Move(c, {300, 300}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {300, 300}), OverlayAction::None);
+    EXPECT_EQ(Move(c, {310, 300}), OverlayAction::Repaint);
+}
+
+TEST(overlay_controller, PointerMove_MoveDragRepaintsOnlyWhenRectChanges) {
+    auto c = Make_controller_with_selection();
+    ASSERT_EQ(Press(c, {300, 250}), OverlayAction::Repaint);
+    ASSERT_TRUE(c.State().move_dragging);
+    EXPECT_EQ(Move(c, {320, 260}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {320, 260}), OverlayAction::None);
+}
+
+TEST(overlay_controller, PointerMove_HandleDragRepaintsOnlyWhenRectChanges) {
+    auto c = Make_controller_with_selection();
+    ASSERT_EQ(Press(c, {100, 100}), OverlayAction::Repaint);
+    ASSERT_TRUE(c.State().handle_dragging);
+    EXPECT_EQ(Move(c, {50, 50}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {50, 50}), OverlayAction::None);
+}
+
+TEST(overlay_controller,
+     PointerMove_AnnotationMarqueeRepaintsPastThresholdAndOnGrowth) {
+    auto c = Make_controller_with_selection();
+    ASSERT_EQ(c.On_primary_press(Ctrl_only(), {200, 200}, {200, 200}, std::nullopt,
+                                 std::nullopt, std::nullopt, {}, Make_snap_edges(c), 0,
+                                 0),
+              OverlayAction::Repaint);
+    // The first move with Ctrl held repaints for the modifier change alone.
+    EXPECT_EQ(Move(c, {200, 200}, Ctrl_only()), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {201, 200}, Ctrl_only()), OverlayAction::None); // below threshold
+    EXPECT_EQ(Move(c, {260, 260}, Ctrl_only()), OverlayAction::Repaint);
+    EXPECT_TRUE(c.State().annotation_selection_dragging);
+    EXPECT_EQ(Move(c, {260, 260}, Ctrl_only()), OverlayAction::None);
+    EXPECT_EQ(Move(c, {280, 260}, Ctrl_only()), OverlayAction::Repaint);
+}
+
+TEST(overlay_controller, PointerMove_ShiftPreviewRepaintsWhenMonitorChanges) {
+    auto c = Make_controller(Dual_same_dpi());
+    auto shift_move = [&c](PointPx pt, size_t monitor) {
+        return c.On_pointer_move(Shift_only(), pt, pt, std::nullopt, {},
+                                 std::optional<size_t>{monitor}, 0, 0);
+    };
+    EXPECT_EQ(shift_move({500, 300}, 0), OverlayAction::Repaint); // Shift pressed
+    EXPECT_TRUE(c.State().modifier_preview);
+    EXPECT_EQ(shift_move({600, 300}, 0), OverlayAction::None);
+    EXPECT_EQ(shift_move({2500, 300}, 1), OverlayAction::Repaint);
+}
+
+TEST(overlay_controller, PointerMove_CtrlPreviewRepaintsWhenWindowRectChanges) {
+    auto c = Make_controller();
+    auto ctrl_move = [&c](PointPx pt, RectPx window) {
+        return c.On_pointer_move(Ctrl_only(), pt, pt, std::optional<RectPx>{window}, {},
+                                 std::nullopt, 0, 0);
+    };
+    RectPx const first = RectPx::From_ltrb(0, 50, 400, 300);
+    RectPx const second = RectPx::From_ltrb(500, 50, 900, 300);
+    EXPECT_EQ(ctrl_move({100, 100}, first), OverlayAction::Repaint);
+    EXPECT_EQ(ctrl_move({120, 110}, first), OverlayAction::None);
+    EXPECT_EQ(ctrl_move({600, 110}, second), OverlayAction::Repaint);
+}
+
+TEST(overlay_controller, PointerMove_ModifierChangeAloneRepaints) {
+    auto c = Make_controller();
+    EXPECT_EQ(Move(c, {300, 300}), OverlayAction::None);
+    // Alt down: paint stops snapping the crosshair, with no state change here.
+    EXPECT_EQ(Move(c, {300, 300}, Alt_only()), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {300, 300}, Alt_only()), OverlayAction::None); // key repeat
+    EXPECT_EQ(Move(c, {300, 300}), OverlayAction::Repaint);          // Alt up
+
+    std::ignore = Move(c, {300, 300}, Alt_only());
+    c.Reset_for_session(Single_monitor());
+    EXPECT_EQ(Move(c, {300, 300}), OverlayAction::None); // stored mods reset
+}
+
+TEST(overlay_controller, PointerMove_RectangleDraftRepaintsOnlyWhenItChanges) {
+    auto c = Make_controller_with_selection();
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R'), OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {150, 150}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {200, 200}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {200, 200}), OverlayAction::None);
+    EXPECT_EQ(Move(c, {210, 200}), OverlayAction::Repaint);
+}
+
+TEST(overlay_controller, PointerMove_FreehandRepaintsOnlyForNewPoints) {
+    auto c = Make_controller_with_selection();
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'B'), OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {150, 150}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {160, 155}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {160, 155}), OverlayAction::None); // duplicate point
+    EXPECT_EQ(Move(c, {170, 158}), OverlayAction::Repaint);
+}
+
+TEST(overlay_controller, PointerMove_AnnotationMoveEditRepaintsOnlyWhenItMoves) {
+    auto c = Make_controller_with_selection();
+    Add_two_filled_rectangles(c);
+    Select_annotation_at(c, {130, 130});
+
+    ASSERT_EQ(Press(c, {130, 130}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {140, 135}), OverlayAction::Repaint);
+    EXPECT_EQ(Move(c, {140, 135}), OverlayAction::None);
+}
+
+TEST(overlay_controller, SelectedAnnotationEditTarget_IgnoresUnselectedAnnotations) {
+    auto c = Make_controller_with_selection();
+    Add_two_filled_rectangles(c);
+
+    // Nothing selected: the full lookup finds the annotation; the cursor-shape
+    // lookup does not scan the document for it.
+    EXPECT_TRUE(c.Annotation_edit_target_at({240, 140}).has_value());
+    EXPECT_FALSE(c.Selected_annotation_edit_target_at({240, 140}).has_value());
+
+    Select_annotation_at(c, {130, 130});
+    uint64_t const selected_id = c.Selected_annotation()->id;
+
+    EXPECT_EQ(c.Selected_annotation_edit_target_at({140, 140}),
+              (std::optional<AnnotationEditTarget>{
+                  AnnotationEditTarget{selected_id, AnnotationEditTargetKind::Body}}));
+    // Over the other, unselected annotation: no target from the selection lookup.
+    EXPECT_FALSE(c.Selected_annotation_edit_target_at({240, 140}).has_value());
+    EXPECT_TRUE(c.Annotation_edit_target_at({240, 140}).has_value());
+}

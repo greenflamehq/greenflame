@@ -84,7 +84,8 @@ class TextEditController final {
     void Undo();
     void Redo();
     void On_pointer_press(PointPx cursor);
-    void On_pointer_move(PointPx cursor, bool primary_down);
+    // True when the drag moved the selection.
+    [[nodiscard]] bool On_pointer_move(PointPx cursor, bool primary_down);
     void On_pointer_release(PointPx cursor);
     [[nodiscard]] TextAnnotation Commit() const;
     void Cancel() noexcept;

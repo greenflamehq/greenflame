@@ -105,7 +105,9 @@ class OverlayWindow final {
                                             LPARAM lparam);
     // hwnd is the window the message is for.
     LRESULT Wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-    void Apply_action(core::OverlayAction action);
+    // rebuild_toolbar=false for pointer moves: they never change what the toolbar
+    // reads (see Update_pointer_state_from_current_input).
+    void Apply_action(core::OverlayAction action, bool rebuild_toolbar = true);
     LRESULT On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam);
     LRESULT On_key_up(HWND hwnd, WPARAM wparam, LPARAM lparam);
     LRESULT On_char(WPARAM wparam);
@@ -193,6 +195,9 @@ class OverlayWindow final {
     [[nodiscard]] bool Handle_tool_size_delta(int32_t delta_steps);
     // True when the brush or the highlighter is the armed tool.
     [[nodiscard]] bool Is_freehand_tool_armed() const;
+    // A press here goes to overlay UI (warning dialog, selection wheel, help, a toolbar
+    // button), not to the selection or the annotations.
+    [[nodiscard]] bool Press_lands_on_overlay_ui(core::PointPx cursor) const;
     // Brush and highlighter strokes take every mouse position Windows recorded, not one
     // per handled WM_MOUSEMOVE (GetMouseMovePointsEx). True while one is drawing.
     [[nodiscard]] bool Is_freehand_stroke_active() const;
@@ -246,6 +251,7 @@ class OverlayWindow final {
     [[nodiscard]] bool Update_toolbar_hover_states(core::PointPx cursor);
     [[nodiscard]] bool Should_show_brush_cursor_preview() const;
     [[nodiscard]] bool Should_show_square_cursor_preview() const;
+    [[nodiscard]] bool Should_show_text_cursor_preview() const;
     [[nodiscard]] bool Should_force_obfuscate_repaint() const;
     [[nodiscard]] bool Is_selection_stable_for_help() const;
     void Show_help_overlay_at_cursor();
@@ -393,19 +399,26 @@ class OverlayWindow final {
     bool caret_blink_visible_ = true;
     bool selected_annotation_marquee_timer_running_ = false;
     bool suppress_next_lbutton_up_ = false;
+    // The last WM_LBUTTONDOWN went to overlay UI.
+    bool last_press_on_overlay_ui_ = false;
     std::optional<core::SelectionHandle> last_hover_handle_;
+    // The raw cursor (client px, before snapping) the last paint drew; nullopt before
+    // the first paint of a session.
+    std::optional<core::PointPx> last_painted_cursor_px_;
 #if defined(GREENFLAME_LOG)
     // Frames of the current press-to-release gesture, for the debug log. QPC ticks.
     struct GestureFrame final {
         int64_t end_qpc = 0;         // the frame's paint ended
-        int64_t input_qpc = 0;       // first input since the previous frame
+        int64_t input_qpc = 0;       // first input since the previous frame that
+                                     // asked for a paint
         int64_t paint_start_qpc = 0; // WM_PAINT began
         int64_t wait_qpc = 0;        // ticks in the frame-latency wait
     };
     static constexpr size_t kGestureFrameCapacity = 4096;
     std::vector<GestureFrame> gesture_frames_ = {};
     bool gesture_frames_active_ = false;
-    int64_t gesture_pending_input_qpc_ = 0; // 0: no input since the last frame
+    // First input since the last frame that asked for a paint; 0: none.
+    int64_t gesture_pending_input_qpc_ = 0;
 #endif
 };
 

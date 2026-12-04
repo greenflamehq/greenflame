@@ -118,7 +118,8 @@ line: the active tool, the mode, the frame count, frame-interval p50/p95/max in 
 the share of frames within 33.3 ms, and why the intervals over 50 ms were long, as
 `kind=count/max` for four kinds:
 
-- `idle`: the frame came within 50 ms of the first input since the frame before it.
+- `idle`: the frame came within 50 ms of the first input since the frame before it
+  that asked for a paint (a mouse move that changes nothing drawn is not counted).
   The interval was a pause of the hand, not a slow frame: a frame is painted only
   when input asks for one.
 - Otherwise, the largest part of the time from that input to the frame's end:
