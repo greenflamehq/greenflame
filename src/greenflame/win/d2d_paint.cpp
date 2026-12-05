@@ -30,9 +30,9 @@ constexpr float kSelectionWheelHubOpacitySwipeLeadingAlpha = 0.9f;
 constexpr float kSelectionWheelHubOpacitySwipeTrailingAlpha = 0.18f;
 constexpr size_t kSelectionWheelHubOpacitySwipeBandCount = 6u;
 constexpr std::wstring_view kOffscreenCaptureNoteText = L"Includes off-screen pixels";
-constexpr D2D1_COLOR_F kSelectionWheelHubInactiveFill = Make_d2d_color(244, 246, 241);
-constexpr D2D1_COLOR_F kSelectionWheelHubActiveFill = Make_d2d_color(220, 239, 216);
-constexpr D2D1_COLOR_F kSelectionWheelHubHoverFill = Make_d2d_color(206, 231, 199);
+constexpr D2D1_COLOR_F kSelectionWheelHubInactiveFill = kBrandPaper;
+constexpr D2D1_COLOR_F kSelectionWheelHubActiveFill = kBrandGreen;
+constexpr D2D1_COLOR_F kSelectionWheelHubHoverFill = kBrandCallout;
 constexpr D2D1_COLOR_F kSelectedAnnotationMarqueeBlack = Make_d2d_color(0, 0, 0);
 constexpr D2D1_COLOR_F kSelectedAnnotationMarqueeGray = Make_d2d_color(187, 187, 187);
 constexpr D2D1_COLOR_F kSelectedAnnotationMarqueeWhite = Make_d2d_color(255, 255, 255);
@@ -2141,7 +2141,7 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             rt->FillRectangle(glyph_rect, res.solid_brush.Get());
         }
         res.solid_brush->SetColor(
-            hub_content_color(bundle.metrics.state, D2D1::ColorF(0.f, 0.f, 0.f)));
+            hub_content_color(bundle.metrics.state, kBrandInk));
         rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.f);
     };
 
@@ -2166,13 +2166,13 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             float const band_left =
                 glyph_rect.left + band_width * static_cast<float>(i);
             float const band_right = band_left + band_width + 1.0f;
-            res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, alpha));
+            res.solid_brush->SetColor(With_alpha(kBrandInk, alpha));
             rt->FillRectangle(
                 D2D1::RectF(band_left, glyph_rect.top, band_right, glyph_rect.bottom),
                 res.solid_brush.Get());
         }
 
-        res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, swipe_opacity));
+        res.solid_brush->SetColor(With_alpha(kBrandInk, swipe_opacity));
         rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.0f);
     };
 
@@ -2256,7 +2256,7 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                             text_h + kSelectionWheelFontPreviewLayoutPaddingPx);
                     if (layout) {
                         res.solid_brush->SetColor(hub_content_color(
-                            right_bundle.metrics.state, D2D1::ColorF(0.f, 0.f, 0.f)));
+                            right_bundle.metrics.state, kBrandInk));
                         rt->DrawTextLayout(
                             D2D1::Point2F(right_bundle.glyph_center_x - text_w / 2.f,
                                           cy - text_h / 2.f),

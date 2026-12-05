@@ -25,10 +25,7 @@ constexpr D2D1_COLOR_F kWarningTitleColor = {
     237.f / greenflame::kOverlayPanelColorChannelMaxF,
     203.f / greenflame::kOverlayPanelColorChannelMaxF,
     24.f / greenflame::kOverlayPanelColorChannelMaxF, 1.f};
-constexpr D2D1_COLOR_F kWarningBodyColor = {
-    240.f / greenflame::kOverlayPanelColorChannelMaxF,
-    240.f / greenflame::kOverlayPanelColorChannelMaxF,
-    240.f / greenflame::kOverlayPanelColorChannelMaxF, 1.f};
+constexpr D2D1_COLOR_F kWarningBodyColor = greenflame::kBrandPaper;
 
 } // namespace
 

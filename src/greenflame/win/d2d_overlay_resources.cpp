@@ -2,6 +2,7 @@
 
 #include "greenflame/win/d2d_draw_helpers.h"
 #include "greenflame_core/overlay_controller.h"
+#include "win/ui_palette.h"
 
 namespace greenflame {
 
@@ -482,11 +483,13 @@ bool D2DOverlayResources::Create_shared_resources() {
     // parity, since both diagonals of the 2x2 cell carry the same opaque pixel.
     {
         constexpr UINT32 stipple_size = 2;
-        // BGRA8 premultiplied: kBorderColor (R=135, G=223, B=0, A=255). Memory
-        // order is B, G, R, A; on little-endian that packs into the UINT32 as
-        // 0xAA RR GG BB = 0xFF 87 DF 00 = 0xFF87DF00. The earlier 0xFF00DF87
-        // value transposed R and B and rendered the crosshair cyan-green.
-        constexpr UINT32 opaque = 0xFF87DF00u;
+        // BGRA8 premultiplied: kBorderColor with A=255. Memory order is B, G, R, A;
+        // on little-endian that packs into the UINT32 as 0xAA RR GG BB. Transposing
+        // R and B once rendered the crosshair cyan-green.
+        constexpr UINT32 opaque = 0xFF000000u |
+                                  (static_cast<UINT32>(kBrandGreenRed) << 16u) |
+                                  (static_cast<UINT32>(kBrandGreenGreen) << 8u) |
+                                  static_cast<UINT32>(kBrandGreenBlue);
         constexpr UINT32 transparent = 0x00000000u;
         std::array<UINT32, static_cast<size_t>(stipple_size) * stipple_size> const
             pixels = {{

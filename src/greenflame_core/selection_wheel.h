@@ -43,7 +43,7 @@ static_assert(kTextWheelHubRingGapPx > kSelectionWheelHubHoverOuterInflationPx);
 }
 
 inline constexpr COLORREF kSelectionWheelRingOuterBorderColor =
-    Make_colorref(0xC0, 0xC0, 0xC0);
+    Make_colorref(0xC0, 0xC0, 0xB2); // brand rule #c0c0b2
 
 inline constexpr AnnotationColorPalette kDefaultAnnotationColorPalette = {
     {Make_colorref(0x00, 0x00, 0x00), Make_colorref(0xFF, 0x00, 0x00),

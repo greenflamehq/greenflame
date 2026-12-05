@@ -3,6 +3,7 @@
 #include "greenflame_core/app_config.h"
 #include "greenflame_core/save_image_policy.h"
 #include "win/save_image.h"
+#include "win/ui_palette.h"
 
 namespace {
 
@@ -15,9 +16,9 @@ constexpr float kMaxScale = 8.f;
 constexpr int kMinOpacityPercent = 20;
 constexpr int kMaxOpacityPercent = 100;
 constexpr int kOpacityStepPercent = 10;
-constexpr BYTE kHaloRed = 135;
-constexpr BYTE kHaloGreen = 223;
-constexpr BYTE kHaloBlue = 0;
+constexpr BYTE kHaloRed = greenflame::kBrandGreenRed;
+constexpr BYTE kHaloGreen = greenflame::kBrandGreenGreen;
+constexpr BYTE kHaloBlue = greenflame::kBrandGreenBlue;
 constexpr BYTE kIdleOuterHaloAlpha = 40;
 constexpr BYTE kIdleMiddleHaloAlpha = 72;
 constexpr BYTE kIdleInnerHaloAlpha = 128;
