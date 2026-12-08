@@ -43,7 +43,7 @@ static_assert(kTextWheelHubRingGapPx > kSelectionWheelHubHoverOuterInflationPx);
 }
 
 inline constexpr COLORREF kSelectionWheelRingOuterBorderColor =
-    Make_colorref(0xC0, 0xC0, 0xC0);
+    Make_colorref(0xC0, 0xC0, 0xB2); // brand rule #c0c0b2
 
 inline constexpr AnnotationColorPalette kDefaultAnnotationColorPalette = {
     {Make_colorref(0x00, 0x00, 0x00), Make_colorref(0xFF, 0x00, 0x00),
@@ -102,6 +102,8 @@ enum class SelectionWheelHubVisualState : uint8_t { Normal, Selected, Hovered };
 
 struct SelectionWheelHubVisualMetrics final {
     SelectionWheelHubVisualState state = SelectionWheelHubVisualState::Normal;
+    // Stays true while the active half is hovered, so the fill can stay active.
+    bool is_active = false;
     float outer_inflation_px = 0.0f;
     float radius_px = 0.0f;
 };

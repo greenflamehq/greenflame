@@ -27,10 +27,7 @@ constexpr float kHelpTwoColGapPxF = 32.f;
 constexpr float kHelpPanelFixedChromeHeightPxF =
     kHelpTitleTopPaddingPxF + kHelpSeparatorOffsetPxF +
     static_cast<float>(kRowsTopPaddingPx) + static_cast<float>(kPanelBottomPaddingPx);
-constexpr D2D1_COLOR_F kHelpTitleColor = {
-    242.f / greenflame::kOverlayPanelColorChannelMaxF,
-    242.f / greenflame::kOverlayPanelColorChannelMaxF,
-    242.f / greenflame::kOverlayPanelColorChannelMaxF, 1.f};
+constexpr D2D1_COLOR_F kHelpTitleColor = greenflame::kBrandPaper;
 constexpr D2D1_COLOR_F kHelpCloseHintColor = {
     208.f / greenflame::kOverlayPanelColorChannelMaxF,
     208.f / greenflame::kOverlayPanelColorChannelMaxF,
@@ -39,14 +36,8 @@ constexpr D2D1_COLOR_F kHelpSeparatorColor = {
     94.f / greenflame::kOverlayPanelColorChannelMaxF,
     94.f / greenflame::kOverlayPanelColorChannelMaxF,
     94.f / greenflame::kOverlayPanelColorChannelMaxF, 1.f};
-constexpr D2D1_COLOR_F kHelpShortcutColor = {
-    244.f / greenflame::kOverlayPanelColorChannelMaxF,
-    220.f / greenflame::kOverlayPanelColorChannelMaxF,
-    111.f / greenflame::kOverlayPanelColorChannelMaxF, 1.f};
-constexpr D2D1_COLOR_F kHelpBodyColor = {
-    240.f / greenflame::kOverlayPanelColorChannelMaxF,
-    240.f / greenflame::kOverlayPanelColorChannelMaxF,
-    240.f / greenflame::kOverlayPanelColorChannelMaxF, 1.f};
+constexpr D2D1_COLOR_F kHelpShortcutColor = greenflame::kBrandGreen;
+constexpr D2D1_COLOR_F kHelpBodyColor = greenflame::kBrandPaper;
 
 [[nodiscard]] float
 Calculate_section_height(greenflame::core::OverlayHelpSection const &section,

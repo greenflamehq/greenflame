@@ -1368,17 +1368,17 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Each hub semi-circle uses the same restyled border language as the ring: a full
     light-gray perimeter border with a full inset black perimeter border, including the
     straight center edge.  The old green structural outline/divider is absent.
-  - Inactive hub halves use a near-neutral light fill; the active hub half uses a
-    clearly stronger mint-tinted fill.  Hovering a hub semi-circle keeps the ring
-    unchanged and gives that hub half the strongest fill plus a larger outward
-    inflation on the curved outer edge only.
+  - Inactive hub halves use a paper fill; the active hub half uses a solid green
+    fill (#77ca00) that stays green while the cursor is over it.  Hovering an
+    inactive hub semi-circle keeps the ring unchanged and gives that half a callout
+    fill plus a larger outward inflation on the curved outer edge only.
   - Ring segments use the same restyled treatment as the non-text wheel: a full
     light-gray perimeter border, a full inset black perimeter border, smaller
     outward-only inflation for the selected segment, and larger inflation for the
     explicitly hovered segment.
   - Color mode (initial): the outer ring shows 8 annotation color segments.  The active
-    hub side (color) stands out via the mint fill and the stronger curved-edge
-    inflation, but it still does not invert to a dark green fill.
+    hub side (color) stands out via the solid green fill and the stronger curved-edge
+    inflation, and its icon is drawn at full strength in soft ink.
   - Clicking the left hub when already in color mode is a no-op; the wheel stays open.
   - After selecting a color segment, the wheel closes and that color is used by the next
     text draft.
@@ -1388,7 +1388,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - The same dimming rule applies to non-text hub content: inactive hue-strip and
     opacity icons look toned down, while the active hub content is full strength.
     The highlighter opacity icon is a generated rectangular strip, like the hue strip,
-    using black bands with varying alpha instead of colored bands or a bitmap.
+    using soft ink bands with varying alpha instead of colored bands or a bitmap.
   - After selecting a font segment, the wheel closes and that font is used by the next
     text draft.  The right-hub `A` updates when the wheel is reopened.
   - `Esc` closes the wheel without changing color or font.
