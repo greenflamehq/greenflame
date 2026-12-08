@@ -19,7 +19,7 @@ inline constexpr D2D1_COLOR_F kBrandGreen =
 inline constexpr D2D1_COLOR_F kBrandPaper = Make_d2d_color(238, 236, 223); // #eeecdf
 inline constexpr D2D1_COLOR_F kBrandInk = Make_d2d_color(26, 27, 23);      // #1a1b17
 inline constexpr D2D1_COLOR_F kBrandCallout = Make_d2d_color(226, 224, 211); // #e2e0d3
-inline constexpr D2D1_COLOR_F kBrandInkSoft = Make_d2d_color(79, 79, 73); // ink 25% toward paper, icon strokes
+inline constexpr D2D1_COLOR_F kBrandInkSoft = Make_d2d_color(96, 96, 89); // ink 1/3 toward paper, icon strokes
 
 // Shared Direct2D overlay palette.
 inline constexpr D2D1_COLOR_F kBorderColor =
