@@ -486,6 +486,10 @@ bool D2DOverlayResources::Create_shared_resources() {
         // BGRA8 premultiplied: kBorderColor with A=255. Memory order is B, G, R, A;
         // on little-endian that packs into the UINT32 as 0xAA RR GG BB. Transposing
         // R and B once rendered the crosshair cyan-green.
+        static_assert(kBorderColor.r == kBrandGreen.r &&
+                          kBorderColor.g == kBrandGreen.g &&
+                          kBorderColor.b == kBrandGreen.b,
+                      "stipple uses kBrandGreen*; keep it equal to kBorderColor");
         constexpr UINT32 opaque = 0xFF000000u |
                                   (static_cast<UINT32>(kBrandGreenRed) << 16u) |
                                   (static_cast<UINT32>(kBrandGreenGreen) << 8u) |

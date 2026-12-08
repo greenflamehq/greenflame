@@ -16,10 +16,23 @@ inline constexpr uint8_t kBrandGreenGreen = 202;
 inline constexpr uint8_t kBrandGreenBlue = 0;
 inline constexpr D2D1_COLOR_F kBrandGreen =
     Make_d2d_color(kBrandGreenRed, kBrandGreenGreen, kBrandGreenBlue);
-inline constexpr D2D1_COLOR_F kBrandPaper = Make_d2d_color(238, 236, 223); // #eeecdf
-inline constexpr D2D1_COLOR_F kBrandInk = Make_d2d_color(26, 27, 23);      // #1a1b17
-inline constexpr D2D1_COLOR_F kBrandCallout = Make_d2d_color(226, 224, 211); // #e2e0d3
-inline constexpr D2D1_COLOR_F kBrandInkSoft = Make_d2d_color(96, 96, 89); // ink 1/3 toward paper, icon strokes
+inline constexpr D2D1_COLOR_F kBrandPaper = Make_d2d_color(238, 236, 223);    // #eeecdf
+inline constexpr D2D1_COLOR_F kBrandInk = Make_d2d_color(26, 27, 23);         // #1a1b17
+inline constexpr D2D1_COLOR_F kBrandCallout = Make_d2d_color(226, 224, 211);  // #e2e0d3
+inline constexpr D2D1_COLOR_F kBrandRule = Make_d2d_color(192, 192, 178);     // #c0c0b2
+inline constexpr D2D1_COLOR_F kBrandBackdrop = Make_d2d_color(220, 218, 207); // #dcdacf
+// Ink one third toward paper, for icon strokes.
+inline constexpr D2D1_COLOR_F kBrandInkSoft = Make_d2d_color(96, 96, 89);
+
+// Back to 8-bit channels, for the GDI palette and the crosshair stipple.
+[[nodiscard]] constexpr uint8_t Channel_to_byte(float channel) noexcept {
+    return static_cast<uint8_t>(channel * 255.f + 0.5f);
+}
+
+[[nodiscard]] constexpr COLORREF Brand_colorref(D2D1_COLOR_F color) noexcept {
+    return RGB(Channel_to_byte(color.r), Channel_to_byte(color.g),
+               Channel_to_byte(color.b));
+}
 
 // Shared Direct2D overlay palette.
 inline constexpr D2D1_COLOR_F kBorderColor =
@@ -33,12 +46,12 @@ inline constexpr D2D1_COLOR_F kMagnifierCheckerDark = Make_d2d_color(168, 168, 1
 inline constexpr D2D1_COLOR_F kMagnifierCheckerLight = Make_d2d_color(224, 224, 224);
 
 // GDI/GDI+ toast palette.
-inline constexpr COLORREF kToastBackground = RGB(238, 236, 223);   // paper
-inline constexpr COLORREF kToastTitleText = RGB(26, 27, 23);       // ink
-inline constexpr COLORREF kToastBodyText = RGB(26, 27, 23);        // ink
-inline constexpr COLORREF kToastBorder = RGB(192, 192, 178);       // rule #c0c0b2
-inline constexpr COLORREF kToastCloseHover = RGB(226, 224, 211);   // callout
-inline constexpr COLORREF kToastClosePressed = RGB(220, 218, 207); // backdrop #dcdacf
+inline constexpr COLORREF kToastBackground = Brand_colorref(kBrandPaper);
+inline constexpr COLORREF kToastTitleText = Brand_colorref(kBrandInk);
+inline constexpr COLORREF kToastBodyText = Brand_colorref(kBrandInk);
+inline constexpr COLORREF kToastBorder = Brand_colorref(kBrandRule);
+inline constexpr COLORREF kToastCloseHover = Brand_colorref(kBrandCallout);
+inline constexpr COLORREF kToastClosePressed = Brand_colorref(kBrandBackdrop);
 inline constexpr COLORREF kToastAccentInfo =
     RGB(kBrandGreenRed, kBrandGreenGreen, kBrandGreenBlue);
 inline constexpr COLORREF kToastAccentWarning = RGB(240, 173, 78);

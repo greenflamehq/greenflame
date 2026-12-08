@@ -232,14 +232,12 @@ bool OverlayWarningDialog::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwri
     auto draw_button_label = [&](OverlayRectButton const &button,
                                  std::wstring_view text) {
         core::RectPx const bounds = button.Bounds();
-        ButtonVisualColors const colors =
-            Resolve_button_visual_colors(false, button.Is_pressed(), button_context);
         draw_text(dwrite_button_.Get(), text,
                   D2D1::RectF(static_cast<float>(bounds.left + 8),
                               static_cast<float>(bounds.top + 8),
                               static_cast<float>(bounds.right - 8),
                               static_cast<float>(bounds.bottom - 8)),
-                  colors.content_color, DWRITE_TEXT_ALIGNMENT_CENTER,
+                  kBrandInk, DWRITE_TEXT_ALIGNMENT_CENTER,
                   DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     };
     draw_button_label(accept_button_, core::kObfuscateRiskAcceptLabel);

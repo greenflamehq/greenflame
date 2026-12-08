@@ -2,6 +2,7 @@
 
 #include "greenflame_core/monitor_rules.h"
 #include "greenflame_core/rect_px.h"
+#include "win/ui_palette.h"
 
 namespace greenflame {
 
@@ -17,8 +18,7 @@ inline constexpr float kOverlayPanelFillAlphaF =
 inline constexpr D2D1_COLOR_F kOverlayPanelBackdropColor = {
     0.f, 0.f, 0.f, kOverlayPanelBackdropAlphaF};
 inline constexpr D2D1_COLOR_F kOverlayPanelFillColor = {
-    26.f / kOverlayPanelColorChannelMaxF, 27.f / kOverlayPanelColorChannelMaxF,
-    23.f / kOverlayPanelColorChannelMaxF, kOverlayPanelFillAlphaF}; // ink
+    kBrandInk.r, kBrandInk.g, kBrandInk.b, kOverlayPanelFillAlphaF};
 inline constexpr D2D1_COLOR_F kOverlayPanelBorderColor = {
     115.f / kOverlayPanelColorChannelMaxF, 118.f / kOverlayPanelColorChannelMaxF,
     106.f / kOverlayPanelColorChannelMaxF, 1.f}; // #73766a
