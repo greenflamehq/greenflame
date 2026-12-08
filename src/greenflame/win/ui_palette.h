@@ -24,7 +24,7 @@ inline constexpr D2D1_COLOR_F kBrandBackdrop = Make_d2d_color(220, 218, 207); //
 // Ink one third toward paper, for icon strokes.
 inline constexpr D2D1_COLOR_F kBrandInkSoft = Make_d2d_color(96, 96, 89);
 
-// Back to 8-bit channels, for the GDI palette and the crosshair stipple.
+// Back to 8-bit channels, for the GDI palette.
 [[nodiscard]] constexpr uint8_t Channel_to_byte(float channel) noexcept {
     return static_cast<uint8_t>(channel * 255.f + 0.5f);
 }
