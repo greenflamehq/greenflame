@@ -2051,23 +2051,27 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         float glyph_center_x = 0.0f;
     };
 
-    auto hub_fill_color = [](core::SelectionWheelHubVisualState state) noexcept {
-        switch (state) {
-        case core::SelectionWheelHubVisualState::Normal:
+    auto hub_fill_color =
+        [](core::SelectionWheelHubVisualMetrics const &metrics) noexcept {
+            if (metrics.is_active) {
+                return kSelectionWheelHubActiveFill;
+            }
+            switch (metrics.state) {
+            case core::SelectionWheelHubVisualState::Normal:
+                return kSelectionWheelHubInactiveFill;
+            case core::SelectionWheelHubVisualState::Selected:
+                return kSelectionWheelHubActiveFill;
+            case core::SelectionWheelHubVisualState::Hovered:
+                return kSelectionWheelHubHoverFill;
+            }
             return kSelectionWheelHubInactiveFill;
-        case core::SelectionWheelHubVisualState::Selected:
-            return kSelectionWheelHubActiveFill;
-        case core::SelectionWheelHubVisualState::Hovered:
-            return kSelectionWheelHubHoverFill;
-        }
-        return kSelectionWheelHubInactiveFill;
-    };
+        };
 
-    auto hub_content_color = [&](core::SelectionWheelHubVisualState state,
+    auto hub_content_color = [&](core::SelectionWheelHubVisualMetrics const &metrics,
                                  D2D1_COLOR_F active_color) noexcept {
-        switch (state) {
+        switch (metrics.state) {
         case core::SelectionWheelHubVisualState::Normal:
-            return Blend_colors(active_color, hub_fill_color(state),
+            return Blend_colors(active_color, hub_fill_color(metrics),
                                 kSelectionWheelHubContentDimBlendAlpha);
         case core::SelectionWheelHubVisualState::Selected:
         case core::SelectionWheelHubVisualState::Hovered:
@@ -2136,12 +2140,11 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         rt->FillRectangle(glyph_rect, res.text_wheel_hue_brush.Get());
         if (bundle.metrics.state == core::SelectionWheelHubVisualState::Normal) {
             res.solid_brush->SetColor(
-                With_alpha(hub_fill_color(bundle.metrics.state),
+                With_alpha(hub_fill_color(bundle.metrics),
                            kSelectionWheelHubContentDimBlendAlpha));
             rt->FillRectangle(glyph_rect, res.solid_brush.Get());
         }
-        res.solid_brush->SetColor(
-            hub_content_color(bundle.metrics.state, kBrandInkSoft));
+        res.solid_brush->SetColor(hub_content_color(bundle.metrics, kBrandInkSoft));
         rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.f);
     };
 
@@ -2188,7 +2191,7 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                 ? static_cast<ID2D1Geometry *>(bundle.gray_inner_path.Get())
                 : static_cast<ID2D1Geometry *>(bundle.outer_path.Get());
 
-        res.solid_brush->SetColor(hub_fill_color(bundle.metrics.state));
+        res.solid_brush->SetColor(hub_fill_color(bundle.metrics));
         rt->FillGeometry(fill_geometry, res.solid_brush.Get());
 
         if (!core::kTextWheelHubDrawBorder) {
@@ -2255,8 +2258,8 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                             text_w + kSelectionWheelFontPreviewLayoutPaddingPx,
                             text_h + kSelectionWheelFontPreviewLayoutPaddingPx);
                     if (layout) {
-                        res.solid_brush->SetColor(hub_content_color(
-                            right_bundle.metrics.state, kBrandInkSoft));
+                        res.solid_brush->SetColor(
+                            hub_content_color(right_bundle.metrics, kBrandInkSoft));
                         rt->DrawTextLayout(
                             D2D1::Point2F(right_bundle.glyph_center_x - text_w / 2.f,
                                           cy - text_h / 2.f),

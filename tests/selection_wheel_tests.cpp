@@ -192,6 +192,12 @@ TEST(selection_wheel, HubVisualMetrics_SelectedUsesSelectionInflation) {
                     Hub_r_px() + kSelectionWheelHubSelectedOuterInflationPx);
 }
 
+TEST(selection_wheel, HubVisualMetrics_ActiveStaysActiveWhileHovered) {
+    EXPECT_TRUE(Get_selection_wheel_hub_visual_metrics(true, true).is_active);
+    EXPECT_TRUE(Get_selection_wheel_hub_visual_metrics(true, false).is_active);
+    EXPECT_FALSE(Get_selection_wheel_hub_visual_metrics(false, true).is_active);
+}
+
 TEST(selection_wheel, HubVisualMetrics_HoverWinsOverSelection) {
     SelectionWheelHubVisualMetrics const metrics =
         Get_selection_wheel_hub_visual_metrics(true, true);

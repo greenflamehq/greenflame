@@ -102,6 +102,8 @@ enum class SelectionWheelHubVisualState : uint8_t { Normal, Selected, Hovered };
 
 struct SelectionWheelHubVisualMetrics final {
     SelectionWheelHubVisualState state = SelectionWheelHubVisualState::Normal;
+    // Stays true while the active half is hovered, so the fill can stay active.
+    bool is_active = false;
     float outer_inflation_px = 0.0f;
     float radius_px = 0.0f;
 };

@@ -147,6 +147,7 @@ SelectionWheelHubVisualMetrics
 Get_selection_wheel_hub_visual_metrics(bool is_active, bool is_hovered) noexcept {
     SelectionWheelHubVisualMetrics metrics{};
     metrics.state = Resolve_hub_visual_state(is_active, is_hovered);
+    metrics.is_active = is_active;
 
     switch (metrics.state) {
     case SelectionWheelHubVisualState::Normal:

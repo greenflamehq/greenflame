@@ -126,7 +126,7 @@ Current interaction rules:
 Current visuals:
 
 - left hub glyph is a hue strip
-- right hub glyph is a generated opacity strip using black alpha bands
+- right hub glyph is a generated opacity strip using soft ink alpha bands
 - active and hovered hub states use the same shared hub visual metrics as the
   text and bubble style wheels
 

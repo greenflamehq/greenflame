@@ -164,7 +164,7 @@ void Draw_info_icon(HDC hdc, int x, int y, int size, COLORREF color) {
     g.FillEllipse(&fill, fx, fy, fs, fs);
 
     auto const stroke = static_cast<Gdiplus::REAL>(std::max(2, size / 8));
-    Gdiplus::Pen pen(Gdiplus_color(greenflame::kToastIconGlyphLight), stroke);
+    Gdiplus::Pen pen(Gdiplus_color(greenflame::kToastIconGlyphInfo), stroke);
     pen.SetStartCap(Gdiplus::LineCapRound);
     pen.SetEndCap(Gdiplus::LineCapRound);
     pen.SetLineJoin(Gdiplus::LineJoinRound);
