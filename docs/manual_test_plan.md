@@ -541,6 +541,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
   1. Create selections near each screen edge and corner.
   2. Hover each toolbar button.
   3. Toggle a few tools on and off.
+  4. Repeat steps 1-3 with the display at 150% and at 200% scaling.
 - Expected:
   - The toolbar stays attached to the selection and remains visible on-screen.
   - The toolbar layout is `[annotation tools][spacer][cursor][pin][spacer][help]`.
@@ -551,6 +552,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - The captured-cursor button uses a stable cursor glyph in both states, with
     tooltip text that reflects the action (`Show...` or `Hide...`).
   - The pin button uses a stable pin glyph with tooltip text `Pin to desktop (Ctrl+P)`.
+  - At 100%, 150% and 200% display scaling the buttons keep the same physical size
+    and every glyph is crisp (drawn 1:1, 20 px in a 36 px button): no blur, no
+    doubled edges, in both the normal and the active (inverted) state.
   - The help button tooltip includes the help hotkey in parentheses.
   - Hovering any visible toolbar button shows the standard pointer cursor.
   - Button state tracks the active tool correctly.

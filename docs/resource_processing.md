@@ -5,7 +5,7 @@ audience: contributors
 status: reference
 owners:
   - core-team
-last_updated: 2026-03-09
+last_updated: 2026-12-09
 tags:
   - resources
   - icons
@@ -49,74 +49,39 @@ The resource compiler explicitly depends on the ICO. When changing the icon,
 verify that an incremental build recompiles `greenflame.rc` and relinks the app;
 compare the embedded icon frames with the new ICO, not just the source images.
 
-## Alpha-mask toolbar glyph workflow
+## Toolbar glyphs
 
-Use this when an icon should be treated purely as transparency and tinted at draw
-time by the application.
+Toolbar glyphs are monochrome alpha masks, tinted at draw time by the button
+(`FillOpacityMask`). The shape is the design; colour stays with the button.
 
-Current convention:
+- Source: `resources/<name>.svg`, a `viewBox="0 0 20 20"` drawing filled or
+  stroked in black (stroke 2 on the 20-unit grid; the bubble uses 1.3). Partial
+  opacity carries into the mask: obfuscate's `opacity="0.35"` cells become alpha 89.
+- Embedded: `resources/<name>-mask.png`, 20 × 20, 8-bit gray+alpha, gray all
+  white, alpha = the SVG's coverage.
+- Size: a mask is drawn 1:1, never resampled. The overlay draws in physical
+  pixels at every DPI, and the glyph box is `kToolbarButtonSizePx` (36) minus
+  2 × `kButtonGlyphInsetD2D` (8) = 20 px. If either constant changes, the masks
+  must be regenerated at the new size.
 
-- black pixels become opaque
-- white pixels become transparent
-- gray pixels become intermediate alpha
+To regenerate the masks with Node.js and ImageMagick 7 (librsvg delegate):
 
-Examples of source files:
-
-- `resources/brush.png`
-- `resources/highlighter.png`
-- `resources/line.png`
-- `resources/arrow.png`
-- `resources/rectangle.png`
-- `resources/filled_rectangle.png`
-- `resources/ellipse.png`
-- `resources/filled_ellipse.png`
-- `resources/help.png`
-- `resources/bubble.png`
-
-Derived embedded assets follow the same naming pattern:
-
-- `resources/brush-mask.png`
-- `resources/highlighter-mask.png`
-- `resources/line-mask.png`
-- `resources/arrow-mask.png`
-- `resources/rectangle-mask.png`
-- `resources/filled_rectangle-mask.png`
-- `resources/ellipse-mask.png`
-- `resources/filled_ellipse-mask.png`
-- `resources/help-mask.png`
-- `resources/bubble-mask.png`
-
-Generate the derived asset once with ImageMagick:
-
-```bat
-magick resources\brush.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\brush-mask.png
+```powershell
+node scripts/generate_toolbar_glyphs.mjs
+node scripts/generate_toolbar_glyphs.mjs --check
 ```
 
-For example:
+The generator reads each SVG as `RSVG:resources/<name>.svg`, pinning librsvg:
+ImageMagick's own `MSVG` renderer gives different coverage, and a build without
+librsvg fails rather than switching renderers. `--check` verifies size, format and
+that every mask matches its SVG. It is not part of normal builds.
 
-```bat
-magick resources\highlighter.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\highlighter-mask.png
-```
+`ctest` runs `greenflame_toolbar_glyph_assets`, which needs no tools: 14 masks,
+each 20 × 20 gray+alpha with its SVG source.
 
-And:
-
-```bat
-magick resources\arrow.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\arrow-mask.png
-magick resources\rectangle.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\rectangle-mask.png
-magick resources\filled_rectangle.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\filled_rectangle-mask.png
-magick resources\ellipse.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\ellipse-mask.png
-magick resources\filled_ellipse.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\filled_ellipse-mask.png
-magick resources\help.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\help-mask.png
-magick resources\bubble.png -colorspace Gray -negate -alpha copy -fill white -colorize 100 -strip resources\bubble-mask.png
-```
-
-What this does:
-
-- converts the source to grayscale
-- inverts it so dark source pixels map to strong alpha
-- copies that grayscale into the alpha channel
-- forces RGB to solid white so the asset is effectively alpha-only for tinting
-- strips metadata from the derived asset
+The resource compiler explicitly depends on every mask (`OBJECT_DEPENDS` on
+`greenflame.rc` in `CMakeLists.txt`): Ninja's RC dependency scan does not see
+`RCDATA` files, so without it an incremental build embeds stale glyphs.
 
 ## Embedding rule
 
@@ -126,10 +91,13 @@ What this does:
 
 ## Future icons
 
-For future toolbar glyphs or similar monochrome assets, follow the same pattern:
+Adding a toolbar glyph touches:
 
-1. Add the editable source artwork under `resources/`.
-2. Generate a derived alpha-mask asset once with ImageMagick.
-3. Check in both the source and the derived asset.
-4. Embed the derived asset into the EXE.
-5. Render it as a tintable alpha mask at runtime.
+1. `resources/<name>.svg`: the source, on the 20-unit grid.
+2. `scripts/generate_toolbar_glyphs.mjs`: add the name, run it, then `--check`.
+3. `scripts/check_toolbar_glyphs.cmake`: raise the expected mask count.
+4. `resources/greenflame.rc.in`: a new `IDR_..._TOOL_GLYPH` `RCDATA` id.
+5. `CMakeLists.txt`: the `GREENFLAME_..._TOOL_GLYPH_PATH` variable and its entry
+   in the `greenflame.rc` `OBJECT_DEPENDS`.
+6. `src/greenflame/win/`: the `OverlayToolbarGlyphId` value, its resource id constant
+   in `overlay_window.cpp` and its `kToolbarGlyphResourceSpecs` entry.
