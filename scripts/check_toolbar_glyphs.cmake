@@ -33,6 +33,10 @@ foreach(mask IN LISTS masks)
     # PNG signature (8 bytes), then the IHDR chunk: length, type, width, height,
     # bit depth, colour type.
     file(READ "${mask}" header OFFSET 0 LIMIT 26 HEX)
+    string(LENGTH "${header}" header_length)
+    if(header_length LESS 52)
+        message(FATAL_ERROR "${file_name} is not a PNG")
+    endif()
     string(SUBSTRING "${header}" 0 16 signature)
     string(SUBSTRING "${header}" 24 8 chunk_type)
     string(SUBSTRING "${header}" 32 8 width)

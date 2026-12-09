@@ -55,7 +55,8 @@ Toolbar glyphs are monochrome alpha masks, tinted at draw time by the button
 (`FillOpacityMask`). The shape is the design; colour stays with the button.
 
 - Source: `resources/<name>.svg`, a `viewBox="0 0 20 20"` drawing filled or
-  stroked in black (stroke 2 on the 20-unit grid; the bubble ring uses 1.3).
+  stroked in black (stroke 2 on the 20-unit grid; the bubble uses 1.3). Partial
+  opacity carries into the mask: obfuscate's `opacity="0.35"` cells become alpha 89.
 - Embedded: `resources/<name>-mask.png`, 20 × 20, 8-bit gray+alpha, gray all
   white, alpha = the SVG's coverage.
 - Size: a mask is drawn 1:1, never resampled. The overlay draws in physical

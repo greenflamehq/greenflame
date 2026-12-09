@@ -541,6 +541,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
   1. Create selections near each screen edge and corner.
   2. Hover each toolbar button.
   3. Toggle a few tools on and off.
+  4. Repeat steps 1-3 with the display at 150% and at 200% scaling.
 - Expected:
   - The toolbar stays attached to the selection and remains visible on-screen.
   - The toolbar layout is `[annotation tools][spacer][cursor][pin][spacer][help]`.
