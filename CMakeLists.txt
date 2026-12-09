@@ -185,8 +185,25 @@ configure_file(
     "${CMAKE_CURRENT_BINARY_DIR}/greenflame.rc"
     @ONLY
 )
+# Ninja's RC dependency scan sees #include only, not ICON/CURSOR/RCDATA files.
 set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/greenflame.rc" APPEND PROPERTY
-    OBJECT_DEPENDS "${GREENFLAME_ICON_PATH}")
+    OBJECT_DEPENDS
+        "${GREENFLAME_ICON_PATH}"
+        "${GREENFLAME_FREEHAND_CURSOR_PATH}"
+        "${GREENFLAME_BRUSH_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_HIGHLIGHTER_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_LINE_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_ARROW_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_RECTANGLE_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_FILLED_RECTANGLE_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_ELLIPSE_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_FILLED_ELLIPSE_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_OBFUSCATE_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_TEXT_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_HELP_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_BUBBLE_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_CURSOR_TOOL_GLYPH_PATH}"
+        "${GREENFLAME_PIN_TOOL_GLYPH_PATH}")
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/version_string.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/version_string.h"
@@ -404,6 +421,14 @@ if(BUILD_TESTING)
             "-DGREENFLAME_PATH_HELPER_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/installer/update_path.ps1"
             -P
             "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_installer_contract.cmake"
+    )
+    add_test(
+        NAME greenflame_toolbar_glyph_assets
+        COMMAND
+            "${CMAKE_COMMAND}"
+            "-DGREENFLAME_RESOURCES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/resources"
+            -P
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_toolbar_glyphs.cmake"
     )
     add_subdirectory(tests)
 endif()
