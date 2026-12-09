@@ -2,9 +2,11 @@
 
 namespace greenflame {
 
+inline constexpr float kByteMax = 255.f; // Largest 8-bit channel value.
+
 [[nodiscard]] constexpr D2D1_COLOR_F
 Make_d2d_color(uint8_t red, uint8_t green, uint8_t blue, float alpha = 1.f) noexcept {
-    constexpr float d2d_color_scale = 1.f / 255.f;
+    constexpr float d2d_color_scale = 1.f / kByteMax;
     return {static_cast<float>(red) * d2d_color_scale,
             static_cast<float>(green) * d2d_color_scale,
             static_cast<float>(blue) * d2d_color_scale, alpha};
@@ -26,7 +28,7 @@ inline constexpr D2D1_COLOR_F kBrandInkSoft = Make_d2d_color(96, 96, 89);
 
 // Back to 8-bit channels, for the GDI palette.
 [[nodiscard]] constexpr uint8_t Channel_to_byte(float channel) noexcept {
-    return static_cast<uint8_t>(channel * 255.f + 0.5f);
+    return static_cast<uint8_t>(channel * kByteMax + 0.5f);
 }
 
 [[nodiscard]] constexpr COLORREF Brand_colorref(D2D1_COLOR_F color) noexcept {
