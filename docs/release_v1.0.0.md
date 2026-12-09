@@ -17,7 +17,7 @@ Greenflame v1.0.0 is the first stable release. Since v1.0.0-rc9 it moves the cap
 
 - **Save, Copy and Pin failures**: If an annotation cannot be drawn (for example when memory runs out), Save, Copy and Pin now fail instead of silently leaving it out. This includes an obfuscate that would otherwise have been saved unblurred.
 - **Failure messages**: The overlay shows a warning when Copy or a Save shortcut fails, instead of closing silently. The tray copy hotkeys (window, monitor, desktop, last window, last region) show a warning balloon when the clipboard copy fails, even with balloons off. When a save works but its file path cannot be copied, a warning balloon says so. "Last region" no longer shows the wrong "No previously captured region." message on a copy failure.
-- **Safer saves**: Saves (overlay, pinned image and command line) write to a temporary file and moves it into place only once the whole image is encoded, so a failed save no longer leaves an empty or partial file or destroys the file it overwrites. An overwritten file takes the folder's default permissions and attributes. When the folder path is too long for a temporary file, the image is written directly.
+- **Safer saves**: Saves (overlay, pinned image and command line) write to a temporary file and move it into place only once the whole image is encoded, so a failed save no longer leaves an empty or partial file or destroys the file it overwrites. An overwritten file takes the folder's default permissions and attributes. When the folder path is too long for a temporary file, the image is written directly.
 - **Obfuscates and the capture source**: Undo, redo, Ctrl+K, and switching between a window and a region rebuild existing obfuscates from the current capture, so the screen and Save agree and an earlier capture does not come back (for example showing the cursor again after Ctrl+K).
 - **Capture cancelled safely**: When the display layout changes, an overlay window moves, mouse input is taken away mid-press, the graphics device is lost, frames stall repeatedly, or an obfuscate cannot be built or drawn, the overlay cancels the capture and shows a "Capture cancelled" balloon. Failing to open the overlay also shows a balloon.
 - **Tray icon after Explorer restarts**: Greenflame re-adds its tray icon when Explorer restarts, so it can still be exited from the tray and no longer keeps a newly installed version from starting.
@@ -25,7 +25,7 @@ Greenflame v1.0.0 is the first stable release. Since v1.0.0-rc9 it moves the cap
 - **Toolbar clicks**: A toolbar button fires only when released on the button that was pressed, and a fast second click on a toolbar button is no longer lost. With a tool armed, a fast second click starts a new stroke or shape instead of being lost as a double-click.
 - **Highlighter over a lifted window**: A highlighter over a Ctrl-click window capture now tints the window rather than whatever covered it on screen.
 - **Highlighter strokes**: The highlighter reads every mouse position, starts at the press point and ends at the release point, like the brush, and a one-point highlighter multiplies instead of drawing a flat color.
-- **Brush strokes**: Brush strokes smooth from every mouse position, with a flat frame cost, and changes are blocked mid-gesture.
+- **Brush strokes**: Brush strokes smooth from every mouse position, with a flat frame cost.
 
 ### Performance
 
