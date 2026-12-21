@@ -5034,14 +5034,17 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             GREENFLAME_PROFILE_SCOPE("D2DPaint::Paint_d2d_frame::End_draw");
             hr = res.hwnd_rt->EndDraw();
         }
-        if (plan.freehand_draft) {
-            res.Clear_effect_inputs();
-        }
         if (hr == D2DERR_RECREATE_TARGET) {
+            if (plan.freehand_draft) {
+                res.Clear_effect_inputs();
+            }
             res.last_frame_snapshot = {};
             return D2DFrameStatus::DeviceLost;
         }
         if (FAILED(hr)) {
+            if (plan.freehand_draft) {
+                res.Clear_effect_inputs();
+            }
             res.obfuscate_draw_failed = false;
             res.Invalidate_annotations();
             res.Clear_annotation_bitmap_caches();
@@ -5050,6 +5053,9 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
         }
         if (res.obfuscate_draw_failed) {
             // A draft obfuscate this target drew failed: do not present it.
+            if (plan.freehand_draft) {
+                res.Clear_effect_inputs();
+            }
             res.obfuscate_draw_failed = false;
             res.Invalidate_annotations();
             res.Clear_annotation_bitmap_caches();
@@ -5064,15 +5070,25 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             HRESULT const present_hr = target.swap_chain->Present(1, 0);
             if (present_hr == DXGI_ERROR_DEVICE_REMOVED ||
                 present_hr == DXGI_ERROR_DEVICE_RESET) {
+                if (plan.freehand_draft) {
+                    res.Clear_effect_inputs();
+                }
                 res.last_frame_snapshot = {};
                 return D2DFrameStatus::DeviceLost;
             }
             if (FAILED(present_hr)) {
+                if (plan.freehand_draft) {
+                    res.Clear_effect_inputs();
+                }
                 res.last_frame_snapshot = {};
                 return D2DFrameStatus::DrawFailed;
             }
         }
         target.presented_once = true;
+    }
+
+    if (plan.freehand_draft) {
+        res.Clear_effect_inputs();
     }
 
     if (track_dirty_targets) {
