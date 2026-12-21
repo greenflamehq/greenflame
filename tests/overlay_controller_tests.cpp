@@ -142,14 +142,14 @@ class OpaqueTextLayoutEngine final : public ITextLayoutEngine {
         annotation.bitmap_width_px = std::max(0, annotation.visual_bounds.Width());
         annotation.bitmap_height_px = std::max(0, annotation.visual_bounds.Height());
         annotation.bitmap_row_bytes = annotation.bitmap_width_px * 4;
-        annotation.premultiplied_bgra.assign(
+        std::vector<uint8_t> pixels(
             static_cast<size_t>(annotation.bitmap_row_bytes) *
                 static_cast<size_t>(annotation.bitmap_height_px),
             0);
-        for (size_t index = 3; index < annotation.premultiplied_bgra.size();
-             index += 4u) {
-            annotation.premultiplied_bgra[index] = 255u;
+        for (size_t index = 3; index < pixels.size(); index += 4u) {
+            pixels[index] = 255u;
         }
+        annotation.premultiplied_bgra.Assign(std::move(pixels));
     }
 
     void Rasterize_bubble(BubbleAnnotation &annotation) override {
@@ -157,7 +157,7 @@ class OpaqueTextLayoutEngine final : public ITextLayoutEngine {
         annotation.bitmap_width_px = diameter;
         annotation.bitmap_height_px = diameter;
         annotation.bitmap_row_bytes = diameter * 4;
-        annotation.premultiplied_bgra.assign(
+        annotation.premultiplied_bgra.Assign(
             static_cast<size_t>(diameter) * static_cast<size_t>(diameter) * 4u, 0);
     }
 };
@@ -2770,7 +2770,7 @@ TEST(overlay_controller, UndoAndRedoRebuildObfuscatesFromTheCurrentSource) {
 
     auto const first_pixel = [&c] {
         return std::get<ObfuscateAnnotation>(c.Annotations()[0].data)
-            .premultiplied_bgra.front();
+            .premultiplied_bgra.Front();
     };
     ASSERT_EQ(first_pixel(), 0xCC);
 
@@ -2822,7 +2822,7 @@ TEST(overlay_controller, UndoRebuildsOnlyTheObfuscatesItsStepCanChange) {
     EXPECT_EQ(source_provider.requests, 1u);
     for (Annotation const &annotation : c.Annotations()) {
         EXPECT_EQ(
-            std::get<ObfuscateAnnotation>(annotation.data).premultiplied_bgra.front(),
+            std::get<ObfuscateAnnotation>(annotation.data).premultiplied_bgra.Front(),
             0x33);
     }
 }
@@ -2850,14 +2850,14 @@ TEST(overlay_controller, SelectionStepThatRebuildsEveryObfuscateRebuildsThemOnce
         },
         0, 1));
     ASSERT_EQ(std::get<ObfuscateAnnotation>(c.Annotations()[0].data)
-                  .premultiplied_bgra.front(),
+                  .premultiplied_bgra.Front(),
               0xCC);
     source_provider.requests = 0;
     ASSERT_TRUE(c.Undo());
     EXPECT_FALSE(c.Obfuscate_rebuild_failed());
     EXPECT_EQ(source_provider.requests, 1u);
     EXPECT_EQ(std::get<ObfuscateAnnotation>(c.Annotations()[0].data)
-                  .premultiplied_bgra.front(),
+                  .premultiplied_bgra.Front(),
               0x33);
 }
 
@@ -3127,4 +3127,34 @@ TEST(overlay_controller, SelectedAnnotationEditTarget_IgnoresUnselectedAnnotatio
     // Over the other, unselected annotation: no target from the selection lookup.
     EXPECT_FALSE(c.Selected_annotation_edit_target_at({240, 140}).has_value());
     EXPECT_TRUE(c.Annotation_edit_target_at({240, 140}).has_value());
+}
+
+TEST(overlay_controller, UndoStack_CapsHistoryAtDefaultLimitAndHandlesEmptySteps) {
+    auto c = Make_controller();
+    EXPECT_FALSE(c.Can_undo());
+    EXPECT_FALSE(c.Can_redo());
+    EXPECT_TRUE(c.Undo());
+    EXPECT_TRUE(c.Redo());
+    EXPECT_FALSE(c.Last_history_step_changed_annotations());
+
+    int value = 0;
+    constexpr int push_count = 128;
+    for (int i = 0; i < push_count; ++i) {
+        int const before = i;
+        int const after = i + 1;
+        c.Push_command(std::make_unique<ModificationCommand<int>>(
+            "Step", [&value](int next) { value = next; }, before, after));
+    }
+    value = push_count;
+
+    size_t undo_steps = 0;
+    while (c.Can_undo()) {
+        ASSERT_TRUE(c.Undo());
+        EXPECT_FALSE(c.Last_history_step_changed_annotations());
+        ++undo_steps;
+    }
+    EXPECT_EQ(undo_steps, 100u);
+    EXPECT_EQ(value, push_count - 100);
+    EXPECT_FALSE(c.Can_undo());
+    EXPECT_TRUE(c.Can_redo());
 }

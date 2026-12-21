@@ -43,4 +43,11 @@ void Multiply_premultiplied_layer_onto_opaque_pixels(
     std::span<const uint8_t> layer_pixels, int layer_row_bytes,
     RectPx layer_bounds) noexcept;
 
+// Applies multiply blending from a premultiplied BGRA bitmap covering layer_bounds
+// (not a full-canvas buffer) onto an opaque BGRA destination.
+void Multiply_premultiplied_bitmap_onto_opaque_pixels(
+    std::span<uint8_t> pixels, int width, int height, int row_bytes,
+    std::span<const uint8_t> layer_pixels, int layer_width, int layer_height,
+    int layer_row_bytes, RectPx layer_bounds) noexcept;
+
 } // namespace greenflame::core

@@ -10,7 +10,7 @@ namespace {
 
 [[nodiscard]] bool Is_obfuscate_without_raster(Annotation const &annotation) noexcept {
     auto const *const obfuscate = std::get_if<ObfuscateAnnotation>(&annotation.data);
-    return obfuscate != nullptr && obfuscate->premultiplied_bgra.empty();
+    return obfuscate != nullptr && obfuscate->premultiplied_bgra.Empty();
 }
 
 } // namespace

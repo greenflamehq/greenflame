@@ -5,8 +5,14 @@
 
 namespace greenflame {
 
-using D2DAnnotationBitmapMap =
-    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1Bitmap>>;
+// An uploaded text or bubble bitmap keyed by SharedPixelBuffer::Id() so cached
+// bitmaps survive Invalidate_annotations() when an annotation is unchanged while
+// still re-uploading whenever its raster changes.
+struct D2DCachedBitmap final {
+    uint64_t buffer_id = 0;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+};
+using D2DAnnotationBitmapMap = std::unordered_map<uint64_t, D2DCachedBitmap>;
 
 // An uploaded obfuscate raster and the raster it was made from. Drawn again only while
 // the annotation's raster has the same identity (address, size and content hash).

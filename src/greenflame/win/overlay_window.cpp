@@ -75,6 +75,9 @@ constexpr DWORD kFrameWaitTimeoutMs = 1000;
 constexpr int kFrameWaitTimeoutStreak = 3;
 // Posted to the primary window to close the overlay after a failure.
 constexpr UINT kOverlayFailCloseMessage = WM_APP + 1;
+// Posted by the background WGC preview worker when a Ctrl-hover capture finishes.
+constexpr UINT kOverlayWgcPreviewReadyMessage = WM_APP + 2;
+constexpr int64_t kWgcPreviewDebounceMs = 40;
 constexpr int32_t kSelectedAnnotationMarqueePhaseStepPx = 1;
 constexpr int64_t kMillisecondsPerSecond = 1000;
 
@@ -650,9 +653,14 @@ struct CoInitGuard {
     CoInitGuard &operator=(CoInitGuard const &) = delete;
 };
 
-[[nodiscard]] std::shared_ptr<greenflame::OverlayButtonGlyph>
-Load_png_resource_alpha_mask(HINSTANCE hinstance, int resource_id) {
-    if (hinstance == nullptr) {
+using ToolbarGlyphArray =
+    std::array<std::shared_ptr<greenflame::OverlayButtonGlyph const>,
+               static_cast<size_t>(greenflame::OverlayToolbarGlyphId::Count)>;
+
+[[nodiscard]] std::shared_ptr<greenflame::OverlayButtonGlyph const>
+Decode_png_resource_alpha_mask(IWICImagingFactory *factory, HINSTANCE hinstance,
+                               int resource_id) {
+    if (factory == nullptr || hinstance == nullptr) {
         return {};
     }
 
@@ -674,24 +682,8 @@ Load_png_resource_alpha_mask(HINSTANCE hinstance, int resource_id) {
         return {};
     }
 
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    bool coinit = SUCCEEDED(hr);
-    if (hr == RPC_E_CHANGED_MODE) {
-        coinit = false;
-    } else if (FAILED(hr)) {
-        return {};
-    }
-    CoInitGuard const co_guard(coinit);
-
-    ComPtr<IWICImagingFactory> factory;
-    hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                          IID_PPV_ARGS(&factory));
-    if (FAILED(hr) || !factory) {
-        return {};
-    }
-
     ComPtr<IWICStream> stream;
-    hr = factory->CreateStream(&stream);
+    HRESULT hr = factory->CreateStream(&stream);
     if (FAILED(hr) || !stream) {
         return {};
     }
@@ -758,6 +750,46 @@ Load_png_resource_alpha_mask(HINSTANCE hinstance, int resource_id) {
     return glyph;
 }
 
+// Decodes the embedded static toolbar PNG alpha masks once per process using a
+// single COM + WIC factory instead of re-decoding 14 PNGs on every overlay open.
+[[nodiscard]] ToolbarGlyphArray const &Get_cached_toolbar_glyphs(HINSTANCE hinstance) {
+    static std::mutex cache_mutex;
+    static HINSTANCE cached_instance = nullptr;
+    // Intentional process-lifetime cache: holds only decoded alpha masks (no OS
+    // handles), so heap-allocating avoids exit-time destructor ordering issues.
+    static auto *const kCachedGlyphs = new ToolbarGlyphArray{};
+
+    std::lock_guard<std::mutex> const lock(cache_mutex);
+    if (hinstance == nullptr || cached_instance == hinstance) {
+        return *kCachedGlyphs;
+    }
+
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool coinit = SUCCEEDED(hr);
+    if (hr == RPC_E_CHANGED_MODE) {
+        coinit = false;
+    } else if (FAILED(hr)) {
+        return *kCachedGlyphs;
+    }
+    CoInitGuard const co_guard(coinit);
+
+    ComPtr<IWICImagingFactory> factory;
+    hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                          IID_PPV_ARGS(&factory));
+    if (FAILED(hr) || !factory) {
+        return *kCachedGlyphs;
+    }
+
+    ToolbarGlyphArray loaded = {};
+    for (ToolbarGlyphResourceSpec const &spec : kToolbarGlyphResourceSpecs) {
+        loaded[greenflame::Overlay_toolbar_glyph_index(spec.glyph)] =
+            Decode_png_resource_alpha_mask(factory.p, hinstance, spec.resource_id);
+    }
+    *kCachedGlyphs = std::move(loaded);
+    cached_instance = hinstance;
+    return *kCachedGlyphs;
+}
+
 } // namespace
 
 namespace greenflame {
@@ -771,6 +803,10 @@ struct OverlayWindow::OverlayResources {
         core::RectPx visible_rect_screen = {};
         core::PointPx visible_offset_px = {};
         bool has_full_capture = false;
+
+        [[nodiscard]] GdiCaptureResult const &Active_display_capture() const noexcept {
+            return display_capture.Is_valid() ? display_capture : base_capture;
+        }
 
         void Reset() noexcept {
             window = nullptr;
@@ -788,12 +824,12 @@ struct OverlayWindow::OverlayResources {
     std::optional<CapturedCursorSnapshot> captured_cursor = std::nullopt;
     core::PointPx capture_origin_px = {};
     WindowCaptureState window_capture = {};
+    WgcDeviceCache sync_wgc_device_cache = {};
+    core::SnapEdges cached_snap_edges = {};
     // Bumped whenever display_capture or window_capture is rebuilt: obfuscate preview
     // patches built from the old pixels must not be kept.
     uint64_t capture_generation = 0;
-    std::array<std::shared_ptr<OverlayButtonGlyph const>,
-               static_cast<size_t>(OverlayToolbarGlyphId::Count)>
-        toolbar_glyphs = {};
+    ToolbarGlyphArray toolbar_glyphs = {};
 
     OverlayResources() = default;
     ~OverlayResources() { Reset(); }
@@ -801,14 +837,15 @@ struct OverlayWindow::OverlayResources {
     OverlayResources(OverlayResources const &) = delete;
     OverlayResources &operator=(OverlayResources const &) = delete;
 
+    [[nodiscard]] GdiCaptureResult const &Active_display_capture() const noexcept {
+        return display_capture.Is_valid() ? display_capture : base_capture;
+    }
+
     [[nodiscard]] bool Initialize_for_capture(HINSTANCE hinstance) {
-        if (!base_capture.Is_valid() || !display_capture.Is_valid()) {
+        if (!base_capture.Is_valid()) {
             return false;
         }
-        for (ToolbarGlyphResourceSpec const &spec : kToolbarGlyphResourceSpecs) {
-            toolbar_glyphs[Overlay_toolbar_glyph_index(spec.glyph)] =
-                Load_png_resource_alpha_mask(hinstance, spec.resource_id);
-        }
+        toolbar_glyphs = Get_cached_toolbar_glyphs(hinstance);
         return true;
     }
 
@@ -831,10 +868,218 @@ struct OverlayWindow::OverlayResources {
         captured_cursor.reset();
         capture_origin_px = {};
         window_capture.Reset();
+        sync_wgc_device_cache.Reset();
+        cached_snap_edges = {};
         for (auto &glyph : toolbar_glyphs) {
             glyph.reset();
         }
     }
+};
+
+// Runs Ctrl-hover WGC window captures on a single lazily-started background thread
+// with debounce, cancellation, and a persistent D3D11/WinRT device cache so pointer
+// movement on the UI thread never blocks inside WGC capture setup or frame waits.
+struct OverlayWindow::AsyncWgcPreviewWorker final {
+    struct CompletedCapture final {
+        GdiCaptureResult capture = {};
+        std::wstring error_message = {};
+        HWND window = nullptr;
+        uint64_t seq = 0;
+        core::RectPx capture_rect_screen = {};
+        core::CaptureSaveStatus status = core::CaptureSaveStatus::BackendFailed;
+    };
+
+    AsyncWgcPreviewWorker() {
+        cancel_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    ~AsyncWgcPreviewWorker() { Shutdown(); }
+
+    AsyncWgcPreviewWorker(AsyncWgcPreviewWorker const &) = delete;
+    AsyncWgcPreviewWorker &operator=(AsyncWgcPreviewWorker const &) = delete;
+
+    [[nodiscard]] uint64_t Request(HWND notify_hwnd, HWND target_window,
+                                   core::RectPx capture_rect_screen) {
+        std::lock_guard<std::mutex> const lock(mutex_);
+        if (shutdown_) {
+            return 0;
+        }
+        if ((has_request_ || in_flight_) && active_window_ == target_window &&
+            active_rect_ == capture_rect_screen && notify_hwnd_ == notify_hwnd) {
+            return request_seq_;
+        }
+        ++request_seq_;
+        notify_hwnd_ = notify_hwnd;
+        active_window_ = target_window;
+        active_rect_ = capture_rect_screen;
+        ready_at_ = std::chrono::steady_clock::now() +
+                    std::chrono::milliseconds(kWgcPreviewDebounceMs);
+        has_request_ = true;
+        if (completed_.has_value()) {
+            completed_->capture.Free();
+            completed_.reset();
+        }
+        if (cancel_event_ != nullptr) {
+            (void)SetEvent(cancel_event_);
+        }
+        if (!thread_.joinable()) {
+            thread_ = std::thread([this]() { Run(); });
+        }
+        cv_.notify_one();
+        return request_seq_;
+    }
+
+    void Cancel() noexcept {
+        std::lock_guard<std::mutex> const lock(mutex_);
+        ++request_seq_;
+        has_request_ = false;
+        active_window_ = nullptr;
+        active_rect_ = {};
+        if (completed_.has_value()) {
+            completed_->capture.Free();
+            completed_.reset();
+        }
+        if (cancel_event_ != nullptr) {
+            (void)SetEvent(cancel_event_);
+        }
+        cv_.notify_one();
+    }
+
+    [[nodiscard]] std::optional<CompletedCapture>
+    Take_completed(uint64_t expected_seq) {
+        std::lock_guard<std::mutex> const lock(mutex_);
+        if (!completed_.has_value()) {
+            return std::nullopt;
+        }
+        if (completed_->seq != expected_seq) {
+            completed_->capture.Free();
+            completed_.reset();
+            return std::nullopt;
+        }
+        std::optional<CompletedCapture> out = std::move(completed_);
+        completed_.reset();
+        return out;
+    }
+
+    void Shutdown() noexcept {
+        {
+            std::lock_guard<std::mutex> const lock(mutex_);
+            shutdown_ = true;
+            has_request_ = false;
+            ++request_seq_;
+            if (completed_.has_value()) {
+                completed_->capture.Free();
+                completed_.reset();
+            }
+            if (cancel_event_ != nullptr) {
+                (void)SetEvent(cancel_event_);
+            }
+        }
+        cv_.notify_one();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+        if (cancel_event_ != nullptr) {
+            CloseHandle(cancel_event_);
+            cancel_event_ = nullptr;
+        }
+    }
+
+  private:
+    void Run() {
+        bool apartment_initialized = false;
+        try {
+            winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            apartment_initialized = true;
+        } catch (...) {
+            apartment_initialized = false;
+        }
+
+        WgcDeviceCache device_cache{};
+        for (;;) {
+            uint64_t seq = 0;
+            HWND notify_hwnd = nullptr;
+            HWND target_window = nullptr;
+            core::RectPx capture_rect{};
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                cv_.wait(lock, [this]() { return shutdown_ || has_request_; });
+                if (shutdown_) {
+                    break;
+                }
+                while (!shutdown_ && has_request_) {
+                    auto const now = std::chrono::steady_clock::now();
+                    if (now >= ready_at_) {
+                        break;
+                    }
+                    cv_.wait_until(lock, ready_at_);
+                }
+                if (shutdown_) {
+                    break;
+                }
+                if (!has_request_) {
+                    continue;
+                }
+                seq = request_seq_;
+                notify_hwnd = notify_hwnd_;
+                target_window = active_window_;
+                capture_rect = active_rect_;
+                has_request_ = false;
+                in_flight_ = true;
+                if (cancel_event_ != nullptr) {
+                    (void)ResetEvent(cancel_event_);
+                }
+            }
+
+            GdiCaptureResult captured{};
+            core::CaptureSaveResult const result = Capture_window_with_wgc(
+                target_window, capture_rect, captured, &device_cache, cancel_event_);
+
+            bool should_notify = false;
+            {
+                std::lock_guard<std::mutex> const lock(mutex_);
+                in_flight_ = false;
+                if (!shutdown_ && seq == request_seq_) {
+                    if (completed_.has_value()) {
+                        completed_->capture.Free();
+                    }
+                    completed_ = CompletedCapture{
+                        .capture = captured,
+                        .error_message = result.error_message,
+                        .window = target_window,
+                        .seq = seq,
+                        .capture_rect_screen = capture_rect,
+                        .status = result.status,
+                    };
+                    should_notify = notify_hwnd != nullptr;
+                } else {
+                    captured.Free();
+                }
+            }
+            if (should_notify) {
+                (void)PostMessageW(notify_hwnd, kOverlayWgcPreviewReadyMessage,
+                                   static_cast<WPARAM>(seq), 0);
+            }
+        }
+
+        device_cache.Reset();
+        if (apartment_initialized) {
+            winrt::uninit_apartment();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::thread thread_;
+    std::optional<CompletedCapture> completed_;
+    std::chrono::steady_clock::time_point ready_at_ = {};
+    HANDLE cancel_event_ = nullptr;
+    HWND notify_hwnd_ = nullptr;
+    HWND active_window_ = nullptr;
+    uint64_t request_seq_ = 0;
+    core::RectPx active_rect_ = {};
+    bool shutdown_ = false;
+    bool has_request_ = false;
+    bool in_flight_ = false;
 };
 
 // The commit path and the preview patches both build sources here. It keeps one
@@ -895,17 +1140,20 @@ struct OverlayWindow::ObfuscateSourceProvider final
             return {};
         }
         auto const &state = owner_->controller_.State();
-        if (state.selection_uses_full_window_capture &&
-            owner_->resources_->window_capture.display_capture.Is_valid() &&
+        GdiCaptureResult const &active_desktop =
+            owner_->resources_->Active_display_capture();
+        GdiCaptureResult const &active_window =
+            owner_->resources_->window_capture.Active_display_capture();
+        if (state.selection_uses_full_window_capture && active_window.Is_valid() &&
             !state.selection_capture_rect_screen.Is_empty()) {
             core::PointPx const origin = owner_->Desktop_origin_px();
-            return {&owner_->resources_->window_capture.display_capture,
+            return {&active_window,
                     core::Screen_rect_to_client_rect(
                         state.selection_capture_rect_screen, origin.x, origin.y),
-                    &owner_->resources_->display_capture};
+                    &active_desktop};
         }
-        if (owner_->resources_->display_capture.Is_valid()) {
-            return {&owner_->resources_->display_capture, {}};
+        if (active_desktop.Is_valid()) {
+            return {&active_desktop, {}};
         }
         return {};
     }
@@ -965,6 +1213,7 @@ OverlayWindow::OverlayWindow(IOverlayEvents *events, core::AppConfig *config,
       obfuscate_source_provider_(std::make_unique<ObfuscateSourceProvider>(this)) {}
 
 OverlayWindow::~OverlayWindow() {
+    Shutdown_wgc_preview_worker();
     Destroy();
     if (!Is_open()) {
         return;
@@ -1039,9 +1288,16 @@ bool OverlayWindow::Rebuild_display_capture() {
         return false;
     }
     ++resources_->capture_generation;
+    bool const composite_cursor =
+        Is_captured_cursor_visible() && Current_capture_has_captured_cursor();
+    if (!composite_cursor) {
+        resources_->display_capture.Free();
+        resources_->window_capture.display_capture.Free();
+        return true;
+    }
+
     if (!Rebuild_capture_display(resources_->base_capture, resources_->captured_cursor,
-                                 Is_captured_cursor_visible(),
-                                 resources_->capture_origin_px,
+                                 true, resources_->capture_origin_px,
                                  resources_->display_capture)) {
         return false;
     }
@@ -1049,8 +1305,7 @@ bool OverlayWindow::Rebuild_display_capture() {
     if (resources_->window_capture.base_capture.Is_valid()) {
         if (!Rebuild_capture_display(
                 resources_->window_capture.base_capture, resources_->captured_cursor,
-                Is_captured_cursor_visible(),
-                resources_->window_capture.capture_rect_screen.Top_left(),
+                true, resources_->window_capture.capture_rect_screen.Top_left(),
                 resources_->window_capture.display_capture)) {
             resources_->window_capture.Reset();
         }
@@ -1068,7 +1323,7 @@ core::RectPx OverlayWindow::Desktop_rect_screen() const noexcept {
         return {};
     }
     return Capture_bounds_screen(resources_->capture_origin_px,
-                                 resources_->display_capture);
+                                 resources_->Active_display_capture());
 }
 
 core::PointPx OverlayWindow::Cursor_client_px() const {
@@ -1113,6 +1368,7 @@ std::optional<HWND> OverlayWindow::Resolve_ctrl_preview_window(
 
     if (controller_.State().modifier_preview &&
         resources_->window_capture.window != nullptr &&
+        resources_->window_capture.has_full_capture &&
         resources_->window_capture.visible_rect_screen.Contains(cursor_screen)) {
         window_rect_screen = resources_->window_capture.capture_rect_screen;
         return resources_->window_capture.window;
@@ -1129,6 +1385,179 @@ std::optional<HWND> OverlayWindow::Resolve_ctrl_preview_window(
         return std::nullopt;
     }
     return window;
+}
+
+bool OverlayWindow::Adopt_ctrl_window_capture(HWND window,
+                                              core::RectPx capture_rect_screen,
+                                              GdiCaptureResult &captured_base) {
+    if (resources_ == nullptr || !captured_base.Is_valid()) {
+        captured_base.Free();
+        return false;
+    }
+
+    core::RectPx const normalized_capture_rect = capture_rect_screen.Normalized();
+    core::RectPx const visible_rect_screen =
+        Visible_window_rect_screen(normalized_capture_rect);
+    core::PointPx const visible_offset_px = {
+        visible_rect_screen.left - normalized_capture_rect.left,
+        visible_rect_screen.top - normalized_capture_rect.top};
+
+    auto &window_capture = resources_->window_capture;
+    window_capture.Reset();
+    ++resources_->capture_generation;
+    window_capture.window = window;
+    window_capture.capture_rect_screen = normalized_capture_rect;
+    window_capture.visible_rect_screen = visible_rect_screen;
+    window_capture.visible_offset_px = visible_offset_px;
+    window_capture.base_capture = captured_base;
+    captured_base = {};
+
+    bool const composite_cursor =
+        Is_captured_cursor_visible() && Current_capture_has_captured_cursor();
+    if (composite_cursor) {
+        window_capture.has_full_capture = Rebuild_capture_display(
+            window_capture.base_capture, resources_->captured_cursor, true,
+            normalized_capture_rect.Top_left(), window_capture.display_capture);
+    } else {
+        window_capture.display_capture.Free();
+        window_capture.has_full_capture = window_capture.base_capture.Is_valid();
+    }
+
+    GdiCaptureResult const &active_window = window_capture.Active_display_capture();
+    if (!window_capture.has_full_capture) {
+        GREENFLAME_LOG_WRITE(
+            L"overlay", std::wstring(L"Ctrl preview display rebuild failed hwnd=") +
+                            Format_hwnd_for_debug_log(window));
+        window_capture.base_capture.Free();
+        window_capture.display_capture.Free();
+        if (d2d_resources_ != nullptr) {
+            d2d_resources_->Clear_lifted_window_capture();
+        }
+    } else if (d2d_resources_ != nullptr &&
+               !d2d_resources_->Upload_lifted_window_capture(active_window)) {
+        GREENFLAME_LOG_WRITE(
+            L"overlay",
+            std::wstring(L"Ctrl preview lifted bitmap upload failed hwnd=") +
+                Format_hwnd_for_debug_log(window) + L" capture_size=" +
+                std::to_wstring(active_window.width) + L"x" +
+                std::to_wstring(active_window.height));
+        window_capture.base_capture.Free();
+        window_capture.display_capture.Free();
+        window_capture.has_full_capture = false;
+        d2d_resources_->Clear_lifted_window_capture();
+    } else {
+        GREENFLAME_LOG_WRITE(L"overlay",
+                             std::wstring(L"Ctrl preview capture ready hwnd=") +
+                                 Format_hwnd_for_debug_log(window) + L" capture_size=" +
+                                 std::to_wstring(active_window.width) + L"x" +
+                                 std::to_wstring(active_window.height));
+    }
+
+    return window_capture.has_full_capture;
+}
+
+void OverlayWindow::Request_ctrl_window_preview_async(
+    HWND window, core::RectPx capture_rect_screen) {
+    if (resources_ == nullptr || primary_hwnd_ == nullptr) {
+        return;
+    }
+
+    core::RectPx const normalized_capture_rect = capture_rect_screen.Normalized();
+    core::RectPx const visible_rect_screen =
+        Visible_window_rect_screen(normalized_capture_rect);
+    core::PointPx const visible_offset_px = {
+        visible_rect_screen.left - normalized_capture_rect.left,
+        visible_rect_screen.top - normalized_capture_rect.top};
+
+    auto &window_capture = resources_->window_capture;
+    if (window_capture.window == window &&
+        window_capture.capture_rect_screen == normalized_capture_rect) {
+        window_capture.visible_rect_screen = visible_rect_screen;
+        window_capture.visible_offset_px = visible_offset_px;
+        return;
+    }
+
+    GREENFLAME_LOG_WRITE(L"overlay",
+                         std::wstring(L"Ctrl preview async request hwnd=") +
+                             Format_hwnd_for_debug_log(window) + L" capture_rect=" +
+                             Format_rect_for_debug_log(normalized_capture_rect) +
+                             L" visible_rect=" +
+                             Format_rect_for_debug_log(visible_rect_screen));
+
+    window_capture.Reset();
+    ++resources_->capture_generation;
+    window_capture.window = window;
+    window_capture.capture_rect_screen = normalized_capture_rect;
+    window_capture.visible_rect_screen = visible_rect_screen;
+    window_capture.visible_offset_px = visible_offset_px;
+    if (d2d_resources_ != nullptr) {
+        d2d_resources_->Clear_lifted_window_capture();
+    }
+
+    if (!wgc_preview_worker_) {
+        wgc_preview_worker_ = std::make_unique<AsyncWgcPreviewWorker>();
+    }
+    pending_wgc_preview_seq_ =
+        wgc_preview_worker_->Request(primary_hwnd_, window, normalized_capture_rect);
+}
+
+void OverlayWindow::Clear_ctrl_window_preview_if_uncommitted() {
+    if (controller_.State().selection_uses_full_window_capture) {
+        return;
+    }
+    if (wgc_preview_worker_) {
+        wgc_preview_worker_->Cancel();
+    }
+    pending_wgc_preview_seq_ = 0;
+    if (resources_ != nullptr && (resources_->window_capture.window != nullptr ||
+                                  resources_->window_capture.has_full_capture ||
+                                  resources_->window_capture.base_capture.Is_valid())) {
+        resources_->window_capture.Reset();
+        ++resources_->capture_generation;
+    }
+    if (d2d_resources_ != nullptr && d2d_resources_->lifted_window_capture) {
+        d2d_resources_->Clear_lifted_window_capture();
+    }
+}
+
+void OverlayWindow::On_wgc_preview_ready_message(uint64_t seq) {
+    if (!wgc_preview_worker_) {
+        return;
+    }
+    std::optional<AsyncWgcPreviewWorker::CompletedCapture> completed =
+        wgc_preview_worker_->Take_completed(seq);
+    if (!completed.has_value()) {
+        return;
+    }
+    if (closing_ || !Is_open() || resources_ == nullptr ||
+        !controller_.State().modifier_preview ||
+        controller_.State().selection_uses_full_window_capture ||
+        seq != pending_wgc_preview_seq_ ||
+        resources_->window_capture.window != completed->window ||
+        resources_->window_capture.capture_rect_screen !=
+            completed->capture_rect_screen) {
+        completed->capture.Free();
+        return;
+    }
+
+    if (completed->status != core::CaptureSaveStatus::Success ||
+        !completed->capture.Is_valid()) {
+        GREENFLAME_LOG_WRITE(
+            L"overlay", std::wstring(L"Ctrl preview async WGC capture failed hwnd=") +
+                            Format_hwnd_for_debug_log(completed->window) + L" status=" +
+                            std::to_wstring(static_cast<int>(completed->status)) +
+                            L" message=" + completed->error_message);
+        completed->capture.Free();
+        if (d2d_resources_ != nullptr) {
+            d2d_resources_->Clear_lifted_window_capture();
+        }
+        return;
+    }
+
+    if (Adopt_ctrl_window_capture(completed->window, completed->capture_rect_screen,
+                                  completed->capture)) {
+        Request_repaint();
+    }
 }
 
 bool OverlayWindow::Update_ctrl_window_preview(HWND window,
@@ -1148,80 +1577,83 @@ bool OverlayWindow::Update_ctrl_window_preview(HWND window,
 
     auto &window_capture = resources_->window_capture;
     if (window_capture.window == window &&
-        window_capture.capture_rect_screen == normalized_capture_rect) {
+        window_capture.capture_rect_screen == normalized_capture_rect &&
+        window_capture.has_full_capture) {
         window_capture.visible_rect_screen = visible_rect_screen;
         window_capture.visible_offset_px = visible_offset_px;
-        return window_capture.has_full_capture;
+        return true;
     }
 
     GREENFLAME_LOG_WRITE(L"overlay",
-                         std::wstring(L"Ctrl preview capture request hwnd=") +
+                         std::wstring(L"Ctrl preview sync capture request hwnd=") +
                              Format_hwnd_for_debug_log(window) + L" capture_rect=" +
                              Format_rect_for_debug_log(normalized_capture_rect) +
                              L" visible_rect=" +
                              Format_rect_for_debug_log(visible_rect_screen));
 
-    window_capture.Reset();
-    ++resources_->capture_generation;
-    window_capture.window = window;
-    window_capture.capture_rect_screen = normalized_capture_rect;
-    window_capture.visible_rect_screen = visible_rect_screen;
-    window_capture.visible_offset_px = visible_offset_px;
-
-    core::CaptureSaveResult const capture_result = Capture_window_with_wgc(
-        window, normalized_capture_rect, window_capture.base_capture);
+    GdiCaptureResult captured_base{};
+    core::CaptureSaveResult const capture_result =
+        Capture_window_with_wgc(window, normalized_capture_rect, captured_base,
+                                &resources_->sync_wgc_device_cache);
     if (capture_result.status != core::CaptureSaveStatus::Success ||
-        !window_capture.base_capture.Is_valid()) {
+        !captured_base.Is_valid()) {
         GREENFLAME_LOG_WRITE(
             L"overlay", std::wstring(L"Ctrl preview WGC capture failed hwnd=") +
                             Format_hwnd_for_debug_log(window) + L" status=" +
                             std::to_wstring(static_cast<int>(capture_result.status)) +
                             L" message=" + capture_result.error_message);
-        window_capture.base_capture.Free();
-        window_capture.display_capture.Free();
-        window_capture.has_full_capture = false;
+        captured_base.Free();
+        window_capture.Reset();
+        ++resources_->capture_generation;
+        window_capture.window = window;
+        window_capture.capture_rect_screen = normalized_capture_rect;
+        window_capture.visible_rect_screen = visible_rect_screen;
+        window_capture.visible_offset_px = visible_offset_px;
         if (d2d_resources_ != nullptr) {
             d2d_resources_->Clear_lifted_window_capture();
         }
         return false;
     }
 
-    window_capture.has_full_capture = Rebuild_capture_display(
-        window_capture.base_capture, resources_->captured_cursor,
-        Is_captured_cursor_visible(), normalized_capture_rect.Top_left(),
-        window_capture.display_capture);
-    if (!window_capture.has_full_capture) {
-        GREENFLAME_LOG_WRITE(
-            L"overlay", std::wstring(L"Ctrl preview display rebuild failed hwnd=") +
-                            Format_hwnd_for_debug_log(window));
-        window_capture.base_capture.Free();
-        window_capture.display_capture.Free();
-        if (d2d_resources_ != nullptr) {
-            d2d_resources_->Clear_lifted_window_capture();
-        }
-    } else if (d2d_resources_ != nullptr &&
-               !d2d_resources_->Upload_lifted_window_capture(
-                   window_capture.display_capture)) {
-        GREENFLAME_LOG_WRITE(
-            L"overlay",
-            std::wstring(L"Ctrl preview lifted bitmap upload failed hwnd=") +
-                Format_hwnd_for_debug_log(window) + L" capture_size=" +
-                std::to_wstring(window_capture.display_capture.width) + L"x" +
-                std::to_wstring(window_capture.display_capture.height));
-        window_capture.base_capture.Free();
-        window_capture.display_capture.Free();
-        window_capture.has_full_capture = false;
-        d2d_resources_->Clear_lifted_window_capture();
-    } else {
-        GREENFLAME_LOG_WRITE(
-            L"overlay", std::wstring(L"Ctrl preview capture ready hwnd=") +
-                            Format_hwnd_for_debug_log(window) + L" capture_size=" +
-                            std::to_wstring(window_capture.display_capture.width) +
-                            L"x" +
-                            std::to_wstring(window_capture.display_capture.height));
-    }
+    return Adopt_ctrl_window_capture(window, normalized_capture_rect, captured_base);
+}
 
-    return window_capture.has_full_capture;
+bool OverlayWindow::Ensure_ctrl_window_preview_ready(HWND window,
+                                                     core::RectPx capture_rect_screen) {
+    if (resources_ == nullptr) {
+        return false;
+    }
+    core::RectPx const normalized_capture_rect = capture_rect_screen.Normalized();
+    if (resources_->window_capture.window == window &&
+        resources_->window_capture.capture_rect_screen == normalized_capture_rect &&
+        resources_->window_capture.has_full_capture) {
+        return true;
+    }
+    if (wgc_preview_worker_ && pending_wgc_preview_seq_ != 0) {
+        std::optional<AsyncWgcPreviewWorker::CompletedCapture> completed =
+            wgc_preview_worker_->Take_completed(pending_wgc_preview_seq_);
+        if (completed.has_value()) {
+            if (completed->status == core::CaptureSaveStatus::Success &&
+                completed->window == window &&
+                completed->capture_rect_screen == normalized_capture_rect &&
+                Adopt_ctrl_window_capture(window, normalized_capture_rect,
+                                          completed->capture)) {
+                return true;
+            }
+            completed->capture.Free();
+        }
+        wgc_preview_worker_->Cancel();
+        pending_wgc_preview_seq_ = 0;
+    }
+    return Update_ctrl_window_preview(window, normalized_capture_rect);
+}
+
+void OverlayWindow::Shutdown_wgc_preview_worker() noexcept {
+    pending_wgc_preview_seq_ = 0;
+    if (wgc_preview_worker_) {
+        wgc_preview_worker_->Shutdown();
+        wgc_preview_worker_.reset();
+    }
 }
 
 core::PointPx OverlayWindow::Update_pointer_state_from_current_input(
@@ -1253,8 +1685,12 @@ core::PointPx OverlayWindow::Update_pointer_state_from_current_input(
             std::optional<HWND> const preview_window =
                 Resolve_ctrl_preview_window(cursor_screen, win_rect);
             if (preview_window.has_value() && win_rect.has_value()) {
-                (void)Update_ctrl_window_preview(*preview_window, *win_rect);
+                Request_ctrl_window_preview_async(*preview_window, *win_rect);
+            } else {
+                Clear_ctrl_window_preview_if_uncommitted();
             }
+        } else {
+            Clear_ctrl_window_preview_if_uncommitted();
         }
         if (mods.shift && mods.ctrl) {
             vdesk = Get_virtual_desktop_bounds_px();
@@ -1263,6 +1699,8 @@ core::PointPx OverlayWindow::Update_pointer_state_from_current_input(
             (mods.shift && !mods.ctrl)
                 ? core::Index_of_monitor_containing(cursor_screen, s.cached_monitors)
                 : std::nullopt;
+    } else {
+        Clear_ctrl_window_preview_if_uncommitted();
     }
 
     core::OverlayAction action = core::OverlayAction::None;
@@ -1306,14 +1744,11 @@ void OverlayWindow::Refresh_pointer_visual_overlays(core::PointPx cursor_client)
         Request_repaint();
     }
 
-    // Obfuscate drafts and edit previews need no forced paint here: the controller
-    // already asked for one, and a forced paint per mouse move makes frames come at
-    // input rate, unthrottled.
+    // Let WM_PAINT coalesce cursor preview repaints instead of forcing synchronous
+    // RedrawWindow inside WM_MOUSEMOVE.
     if (Should_show_brush_cursor_preview() || Should_show_square_cursor_preview() ||
         Should_show_text_cursor_preview()) {
-        GREENFLAME_PROFILE_SCOPE(
-            "OverlayWindow::Refresh_pointer_visual_overlays::Forced_redraw");
-        Repaint_now();
+        Request_repaint();
     }
 }
 
@@ -1324,9 +1759,9 @@ void OverlayWindow::Restore_selection_state(core::OverlaySelectionState const &s
     }
     if (d2d_resources_ != nullptr) {
         if (state.selection_uses_full_window_capture && resources_ != nullptr &&
-            resources_->window_capture.display_capture.Is_valid()) {
+            resources_->window_capture.Active_display_capture().Is_valid()) {
             (void)d2d_resources_->Upload_lifted_window_capture(
-                resources_->window_capture.display_capture);
+                resources_->window_capture.Active_display_capture());
         }
         // Annotations do not depend on the selection: the frozen frame is keyed by it,
         // and a changed lifted window invalidates through Set_lifted_view. Restoring
@@ -1360,13 +1795,13 @@ void OverlayWindow::Toggle_captured_cursor_visibility() {
     }
     Rebuild_toolbar_buttons();
     if (d2d_resources_ != nullptr) {
-        if (!d2d_resources_->Upload_screenshot(resources_->display_capture)) {
+        if (!d2d_resources_->Upload_screenshot(resources_->Active_display_capture())) {
             Post_fail_close(L"the graphics device was lost.");
             return;
         }
-        if (resources_->window_capture.display_capture.Is_valid()) {
+        if (resources_->window_capture.Active_display_capture().Is_valid()) {
             if (!d2d_resources_->Upload_lifted_window_capture(
-                    resources_->window_capture.display_capture)) {
+                    resources_->window_capture.Active_display_capture())) {
                 Post_fail_close(L"the graphics device was lost.");
                 return;
             }
@@ -1392,6 +1827,7 @@ void OverlayWindow::Show_help_overlay_at_cursor() {
     core::RectPx const overlay_screen_rect = Desktop_rect_screen();
     hotkey_help_overlay_.Show_at_cursor(
         Get_cursor_pos_px(), controller_.State().cached_monitors, overlay_screen_rect);
+    Update_selected_annotation_marquee_timer();
     (void)Clear_toolbar_hover_states();
     Refresh_cursor();
     Request_repaint();
@@ -1403,6 +1839,7 @@ void OverlayWindow::Hide_help_overlay(bool suppress_next_lbutton_up) {
     }
 
     hotkey_help_overlay_.Hide();
+    Update_selected_annotation_marquee_timer();
     if (suppress_next_lbutton_up) {
         suppress_next_lbutton_up_ = true;
     }
@@ -1416,6 +1853,7 @@ void OverlayWindow::Show_obfuscate_warning_at_cursor() {
     core::RectPx const overlay_screen_rect = Desktop_rect_screen();
     obfuscate_warning_dialog_.Show_at_cursor(
         Get_cursor_pos_px(), controller_.State().cached_monitors, overlay_screen_rect);
+    Update_selected_annotation_marquee_timer();
     (void)Clear_toolbar_hover_states();
     selection_wheel_.mouse_hovered_segment = std::nullopt;
     selection_wheel_.hovered_hub = std::nullopt;
@@ -1429,6 +1867,7 @@ void OverlayWindow::Hide_obfuscate_warning() {
     }
 
     obfuscate_warning_dialog_.Hide();
+    Update_selected_annotation_marquee_timer();
     (void)Refresh_hover_handle();
     (void)Update_toolbar_hover_states(Cursor_client_px());
     Refresh_cursor();
@@ -1754,14 +2193,18 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
                 d2d_resources_->factory.Get(), d2d_resources_->dwrite_factory.Get());
             text_layout_engine_->Set_font_families(Resolve_text_font_families(config_));
         }
-        Rebuild_spell_check_service();
+        // Defer COM spell-check initialization until the Text tool is entered or a
+        // text annotation is edited.
+        spell_check_ready_ = false;
+        spell_check_service_.reset();
     }
 
     controller_.Reset_for_session(monitors);
     controller_.Set_text_layout_engine(text_layout_engine_.get());
-    controller_.Set_spell_check_service(spell_check_service_.get());
+    controller_.Set_spell_check_service(nullptr);
     controller_.Set_obfuscate_source_provider(obfuscate_source_provider_.get());
-    controller_.Refresh_snap_edges(Collect_visible_snap_edges(), bounds.left,
+    resources_->cached_snap_edges = Collect_visible_snap_edges();
+    controller_.Refresh_snap_edges(resources_->cached_snap_edges, bounds.left,
                                    bounds.top);
     auto const tool_step = [&](core::AnnotationToolId tool, int32_t step) {
         controller_.Set_tool_size_step(tool, step);
@@ -1907,16 +2350,17 @@ bool OverlayWindow::Create_surfaces(core::OverlayLayout const &layout,
         }
 #endif
     }
-    int const width = resources_->display_capture.width;
-    int const height = resources_->display_capture.height;
-    if (!d2d_resources_->Upload_screenshot(resources_->display_capture) ||
+    GdiCaptureResult const &active_desktop = resources_->Active_display_capture();
+    int const width = active_desktop.width;
+    int const height = active_desktop.height;
+    if (!d2d_resources_->Upload_screenshot(active_desktop) ||
         !d2d_resources_->Create_shared_resources() ||
         !d2d_resources_->Create_cache_targets(width, height)) {
         return fail(L"no caches");
     }
-    if (resources_->window_capture.display_capture.Is_valid()) {
+    if (resources_->window_capture.Active_display_capture().Is_valid()) {
         (void)d2d_resources_->Upload_lifted_window_capture(
-            resources_->window_capture.display_capture);
+            resources_->window_capture.Active_display_capture());
     } else {
         d2d_resources_->Clear_lifted_window_capture();
     }
@@ -2227,6 +2671,14 @@ void OverlayWindow::Rebuild_spell_check_service() {
     controller_.Set_spell_check_service(spell_check_service_.get());
 }
 
+void OverlayWindow::Ensure_spell_check_service() {
+    if (spell_check_ready_) {
+        return;
+    }
+    spell_check_ready_ = true;
+    Rebuild_spell_check_service();
+}
+
 void OverlayWindow::On_config_updated() {
     // Always rebuild so we can validate language support and warn immediately,
     // regardless of whether the overlay is currently open.
@@ -2249,9 +2701,13 @@ void OverlayWindow::On_config_updated() {
     }
 
     if (!Is_open()) {
-        // Overlay is closed; discard the service — it will be rebuilt on next Open().
+        // Overlay is closed; discard the service — it will be lazily initialized when
+        // text editing is used in a future session.
+        spell_check_ready_ = false;
         spell_check_service_.reset();
         controller_.Set_spell_check_service(nullptr);
+    } else {
+        spell_check_ready_ = true;
     }
 }
 
@@ -2732,9 +3188,11 @@ void OverlayWindow::Update_selected_annotation_marquee_timer() noexcept {
         return;
     }
 
-    bool const needs_marquee_timer = controller_.Has_selected_annotations() ||
-                                     controller_.State().annotation_selection_dragging;
-    if (needs_marquee_timer) {
+    bool const has_marquee = controller_.Has_selected_annotations() ||
+                             controller_.State().annotation_selection_dragging;
+    bool const paused_by_top_layer =
+        hotkey_help_overlay_.Is_visible() || obfuscate_warning_dialog_.Is_visible();
+    if (has_marquee && !paused_by_top_layer) {
         // Do not re-arm the timer on every input event; that can indefinitely delay
         // the next tick while the pointer is moving, freezing the marquee during drag.
         if (!selected_annotation_marquee_timer_running_) {
@@ -2746,7 +3204,9 @@ void OverlayWindow::Update_selected_annotation_marquee_timer() noexcept {
         return;
     }
 
-    selected_annotation_marquee_phase_px_ = 0;
+    if (!has_marquee) {
+        selected_annotation_marquee_phase_px_ = 0;
+    }
     if (selected_annotation_marquee_timer_running_) {
         (void)KillTimer(primary_hwnd_, kSelectedAnnotationMarqueeTimerId);
         selected_annotation_marquee_timer_running_ = false;
@@ -3644,10 +4104,6 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     if (eff_ctrl && wparam == L'Z') {
-        // A selection undo leaves the annotations alone: rebuild them only when the
-        // undone or redone command changed them.
-        std::vector<core::Annotation> const annotations_before(
-            controller_.Annotations().begin(), controller_.Annotations().end());
         bool const applied = eff_shift ? controller_.Redo() : controller_.Undo();
         if (!applied) {
             return 0;
@@ -3656,8 +4112,7 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             Post_fail_close(L"an obfuscation could not be rebuilt.");
             return 0;
         }
-        if (d2d_resources_ &&
-            !std::ranges::equal(annotations_before, controller_.Annotations())) {
+        if (d2d_resources_ && controller_.Last_history_step_changed_annotations()) {
             d2d_resources_->Invalidate_annotations();
         }
         Rebuild_toolbar_buttons();
@@ -3691,6 +4146,9 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         core::OverlayAction const action = controller_.On_annotation_tool_hotkey(
             static_cast<wchar_t>(wparam), eff_shift);
         if (action != core::OverlayAction::None) {
+            if (controller_.Active_annotation_tool() == core::AnnotationToolId::Text) {
+                Ensure_spell_check_service();
+            }
             Clear_transient_center_label(false);
             Apply_action(action);
             (void)Maybe_show_obfuscate_warning();
@@ -3773,7 +4231,7 @@ LRESULT OverlayWindow::On_char(WPARAM wparam) {
 }
 
 LRESULT OverlayWindow::On_l_button_down() {
-    if (resources_ == nullptr || !resources_->display_capture.Is_valid()) {
+    if (resources_ == nullptr || !resources_->Active_display_capture().Is_valid()) {
         return 0;
     }
     bool const had_text_edit = controller_.Has_active_text_edit();
@@ -3931,7 +4389,7 @@ LRESULT OverlayWindow::On_l_button_down() {
         win_handle = Resolve_ctrl_preview_window(cursor_screen, win_rect);
         if (win_handle.has_value() && win_rect.has_value()) {
             window_full_capture_available =
-                Update_ctrl_window_preview(*win_handle, *win_rect);
+                Ensure_ctrl_window_preview_ready(*win_handle, *win_rect);
         }
     }
     if (shift && !ctrl && in_preview) {
@@ -3942,9 +4400,12 @@ LRESULT OverlayWindow::On_l_button_down() {
         vdesk = Get_virtual_desktop_bounds_px();
     }
 
+    if (controller_.Active_annotation_tool() == core::AnnotationToolId::Text) {
+        Ensure_spell_check_service();
+    }
     Apply_action(controller_.On_primary_press(mods, cursor_client, cursor_screen,
                                               win_handle, monitor_idx, win_rect, vdesk,
-                                              Collect_visible_snap_edges(), origin.x,
+                                              resources_->cached_snap_edges, origin.x,
                                               origin.y, window_full_capture_available));
     if (Is_freehand_stroke_active()) {
         stroke_input_ = StrokeInput{.last_consumed = press_message};
@@ -4113,6 +4574,7 @@ LRESULT OverlayWindow::On_l_button_dbl_clk() {
         return On_l_button_down();
     }
     core::PointPx const cursor_client = Cursor_client_px();
+    Ensure_spell_check_service();
     Apply_action(controller_.On_primary_double_press(cursor_client));
     if (controller_.Has_active_text_edit()) {
         Reset_caret_blink();
@@ -4165,6 +4627,9 @@ LRESULT OverlayWindow::On_l_button_up() {
                 core::OverlayAction action = core::OverlayAction::None;
                 if (btn.action == ToolbarButtonAction::SelectAnnotationTool &&
                     btn.tool_id.has_value()) {
+                    if (*btn.tool_id == core::AnnotationToolId::Text) {
+                        Ensure_spell_check_service();
+                    }
                     action = controller_.On_select_annotation_tool(*btn.tool_id);
                     Clear_transient_center_label(false);
                     Apply_action(action);
@@ -4264,7 +4729,7 @@ LRESULT OverlayWindow::On_l_button_up() {
 }
 
 LRESULT OverlayWindow::On_r_button_down() {
-    if (resources_ == nullptr || !resources_->display_capture.Is_valid()) {
+    if (resources_ == nullptr || !resources_->Active_display_capture().Is_valid()) {
         return 0;
     }
     if (obfuscate_warning_dialog_.Is_visible()) {
@@ -4406,6 +4871,9 @@ LRESULT OverlayWindow::Wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     case kOverlayFailCloseMessage:
         On_fail_close_message();
+        return 0;
+    case kOverlayWgcPreviewReadyMessage:
+        On_wgc_preview_ready_message(static_cast<uint64_t>(wparam));
         return 0;
     case WM_WTSSESSION_CHANGE:
         if (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_UNLOCK) {
@@ -4727,12 +5195,13 @@ bool OverlayWindow::Build_selection_capture(GdiCaptureResult &out) const {
 
     auto const &state = controller_.State();
     if (state.selection_uses_full_window_capture) {
-        if (!resources_->window_capture.display_capture.Is_valid()) {
+        GdiCaptureResult const &active_window =
+            resources_->window_capture.Active_display_capture();
+        if (!active_window.Is_valid()) {
             return false;
         }
-        return Crop_capture(resources_->window_capture.display_capture, 0, 0,
-                            resources_->window_capture.display_capture.width,
-                            resources_->window_capture.display_capture.height, out);
+        return Crop_capture(active_window, 0, 0, active_window.width,
+                            active_window.height, out);
     }
 
     if (!Crop_capture(resources_->base_capture, selection.left, selection.top,
@@ -4867,7 +5336,11 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
 
     auto const &s = controller_.State();
 
+    bool const help_was_visible = hotkey_help_overlay_.Is_visible();
     hotkey_help_overlay_.Hide_if_selection_unstable(Is_selection_stable_for_help());
+    if (help_was_visible != hotkey_help_overlay_.Is_visible()) {
+        Update_selected_annotation_marquee_timer();
+    }
 
     std::vector<core::RectPx> const monitor_client_rects =
         core::Monitor_rects_in_client(s.cached_monitors, Desktop_origin_px());
@@ -4945,17 +5418,17 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
             Rebuild_annotations_bitmap(*d2d_resources_, controller_.Annotations(), {},
                                        controller_.Editing_annotation_id());
         }
+        GdiCaptureResult const &active_desktop = resources_->Active_display_capture();
         if (!d2d_resources_->frozen_valid) {
             GREENFLAME_PROFILE_SCOPE("OverlayWindow::On_paint::Rebuild_frozen_cache");
             Rebuild_frozen_bitmap(*d2d_resources_, s.final_selection,
-                                  resources_->display_capture.width,
-                                  resources_->display_capture.height);
+                                  active_desktop.width, active_desktop.height);
         }
 
         D2DPaintInput input{};
         std::optional<core::TextDraftView> draft_text_view = std::nullopt;
         std::optional<core::Annotation> draft_obfuscate_preview = std::nullopt;
-        std::vector<core::AnnotationEditPreview> const edit_previews =
+        std::span<const core::AnnotationEditPreview> const edit_previews =
             controller_.Active_annotation_edit_previews();
         input.draft_freehand_points = controller_.Draft_freehand_points();
         input.draft_freehand_style = controller_.Draft_freehand_style();
@@ -5217,10 +5690,9 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         D2DFrameStatus status = D2DFrameStatus::Ok;
         {
             GREENFLAME_PROFILE_SCOPE("OverlayWindow::On_paint::Paint_d2d_frame");
-            status = Paint_d2d_frame(*d2d_resources_, input,
-                                     resources_->display_capture.width,
-                                     resources_->display_capture.height,
-                                     Active_top_layer(), kFrameWaitTimeoutMs);
+            status = Paint_d2d_frame(*d2d_resources_, input, active_desktop.width,
+                                     active_desktop.height, Active_top_layer(),
+                                     kFrameWaitTimeoutMs);
         }
         EndPaint(hwnd, &paint);
 #if defined(DEBUG) || defined(GREENFLAME_LOG)
@@ -5286,6 +5758,7 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
 }
 
 LRESULT OverlayWindow::On_destroy() {
+    Shutdown_wgc_preview_worker();
     Clear_transient_center_label(false);
     Stop_caret_blink();
     selected_annotation_marquee_phase_px_ = 0;
@@ -5294,6 +5767,7 @@ LRESULT OverlayWindow::On_destroy() {
     Cancel_highlighter_straighten_pending();
     mouse_wheel_delta_remainder_ = 0;
     suppress_next_lbutton_up_ = false;
+    spell_check_ready_ = false;
     selection_wheel_ = {};
     toolbar_buttons_.clear();
     controller_.Set_text_layout_engine(nullptr);

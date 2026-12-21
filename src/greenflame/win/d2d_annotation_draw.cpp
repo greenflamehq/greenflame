@@ -17,7 +17,7 @@ template <typename T>
     }
     size_t const required_size = static_cast<size_t>(annotation.bitmap_row_bytes) *
                                  static_cast<size_t>(annotation.bitmap_height_px);
-    return annotation.premultiplied_bgra.size() >= required_size;
+    return annotation.premultiplied_bgra.Size() >= required_size;
 }
 
 [[nodiscard]] bool Draw_line(ID2D1RenderTarget *render_target,
@@ -165,7 +165,7 @@ template <typename T>
                              core::TextAnnotation const &annotation) {
     // Rasterize leaves the buffer empty both for text that draws nothing and for a
     // raster that failed: only the first is fine. A raster that is present is drawn.
-    if (annotation.premultiplied_bgra.empty() &&
+    if (annotation.premultiplied_bgra.Empty() &&
         (annotation.visual_bounds.Is_empty() ||
          !core::Text_annotation_has_text(annotation))) {
         return true;
@@ -175,8 +175,10 @@ template <typename T>
         return false;
     }
 
+    uint64_t const buffer_id = annotation.premultiplied_bgra.Id();
     auto it = context.text_bitmaps->find(annotation_id);
-    if (it == context.text_bitmaps->end()) {
+    if (it == context.text_bitmaps->end() || buffer_id == 0 ||
+        it->second.buffer_id != buffer_id) {
         D2D1_BITMAP_PROPERTIES props{};
         props.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                                               D2D1_ALPHA_MODE_PREMULTIPLIED);
@@ -188,17 +190,20 @@ template <typename T>
         HRESULT const hr = render_target->CreateBitmap(
             D2D1::SizeU(static_cast<UINT32>(annotation.bitmap_width_px),
                         static_cast<UINT32>(annotation.bitmap_height_px)),
-            annotation.premultiplied_bgra.data(),
+            annotation.premultiplied_bgra.Data(),
             static_cast<UINT32>(annotation.bitmap_row_bytes), props,
             bitmap.GetAddressOf());
         if (FAILED(hr) || !bitmap) {
             return false;
         }
-        it = context.text_bitmaps->emplace(annotation_id, std::move(bitmap)).first;
+        it = context.text_bitmaps
+                 ->insert_or_assign(annotation_id,
+                                    D2DCachedBitmap{buffer_id, std::move(bitmap)})
+                 .first;
     }
 
-    render_target->DrawBitmap(it->second.Get(), Rect(annotation.visual_bounds), 1.f,
-                              D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    render_target->DrawBitmap(it->second.bitmap.Get(), Rect(annotation.visual_bounds),
+                              1.f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     return true;
 }
 
@@ -207,7 +212,7 @@ template <typename T>
                                   uint64_t annotation_id,
                                   core::ObfuscateAnnotation const &annotation) {
     // A dynamic obfuscate has no raster here: the capture path builds its layer itself.
-    if (annotation.premultiplied_bgra.empty()) {
+    if (annotation.premultiplied_bgra.Empty()) {
         return true;
     }
     if (render_target == nullptr || context.obfuscate_bitmaps == nullptr ||
@@ -236,7 +241,7 @@ template <typename T>
         HRESULT const hr = render_target->CreateBitmap(
             D2D1::SizeU(static_cast<UINT32>(annotation.bitmap_width_px),
                         static_cast<UINT32>(annotation.bitmap_height_px)),
-            annotation.premultiplied_bgra.data(),
+            annotation.premultiplied_bgra.Data(),
             static_cast<UINT32>(annotation.bitmap_row_bytes), props,
             bitmap.GetAddressOf());
         if (FAILED(hr) || !bitmap) {
@@ -247,7 +252,7 @@ template <typename T>
         }
         if (context.obfuscate_uploads != nullptr) {
             ++context.obfuscate_uploads->count;
-            context.obfuscate_uploads->bytes += annotation.premultiplied_bgra.size();
+            context.obfuscate_uploads->bytes += annotation.premultiplied_bgra.Size();
         }
         it = context.obfuscate_bitmaps
                  ->insert_or_assign(annotation_id,
@@ -263,7 +268,7 @@ template <typename T>
 [[nodiscard]] bool Draw_bubble(ID2D1RenderTarget *render_target,
                                D2DAnnotationDrawContext context, uint64_t annotation_id,
                                core::BubbleAnnotation const &annotation) {
-    if (annotation.premultiplied_bgra.empty() && annotation.diameter_px <= 0) {
+    if (annotation.premultiplied_bgra.Empty() && annotation.diameter_px <= 0) {
         return true; // nothing to draw
     }
     if (render_target == nullptr || context.bubble_bitmaps == nullptr ||
@@ -277,8 +282,10 @@ template <typename T>
         annotation.center.x - radius + annotation.diameter_px,
         annotation.center.y - radius + annotation.diameter_px);
 
+    uint64_t const buffer_id = annotation.premultiplied_bgra.Id();
     auto it = context.bubble_bitmaps->find(annotation_id);
-    if (it == context.bubble_bitmaps->end()) {
+    if (it == context.bubble_bitmaps->end() || buffer_id == 0 ||
+        it->second.buffer_id != buffer_id) {
         D2D1_BITMAP_PROPERTIES props{};
         props.pixelFormat = D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                                               D2D1_ALPHA_MODE_PREMULTIPLIED);
@@ -290,16 +297,19 @@ template <typename T>
         HRESULT const hr = render_target->CreateBitmap(
             D2D1::SizeU(static_cast<UINT32>(annotation.bitmap_width_px),
                         static_cast<UINT32>(annotation.bitmap_height_px)),
-            annotation.premultiplied_bgra.data(),
+            annotation.premultiplied_bgra.Data(),
             static_cast<UINT32>(annotation.bitmap_row_bytes), props,
             bitmap.GetAddressOf());
         if (FAILED(hr) || !bitmap) {
             return false;
         }
-        it = context.bubble_bitmaps->emplace(annotation_id, std::move(bitmap)).first;
+        it = context.bubble_bitmaps
+                 ->insert_or_assign(annotation_id,
+                                    D2DCachedBitmap{buffer_id, std::move(bitmap)})
+                 .first;
     }
 
-    render_target->DrawBitmap(it->second.Get(), Rect(bounds), 1.f,
+    render_target->DrawBitmap(it->second.bitmap.Get(), Rect(bounds), 1.f,
                               D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     return true;
 }

@@ -193,7 +193,10 @@ AnnotationCaptureRenderer::AnnotationCaptureRenderer() {
 }
 
 AnnotationCaptureRenderer::~AnnotationCaptureRenderer() {
-    // The factories are COM objects: release them before the COM reference.
+    // Release COM resources before releasing the COM apartment reference.
+    annotation_resources_.reset();
+    scratch_rt_.Reset();
+    scratch_bitmap_.Reset();
     wic_factory_.Reset();
     d2d_factory_.Reset();
     if (com_owned_) {
@@ -201,13 +204,50 @@ AnnotationCaptureRenderer::~AnnotationCaptureRenderer() {
     }
 }
 
-bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
-                                       std::span<const core::Annotation> annotations,
-                                       core::RectPx target_bounds) {
-    if (!capture.Is_valid() || annotations.empty()) {
+bool AnnotationCaptureRenderer::Ensure_scratch_target(int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    constexpr int64_t shrink_threshold_pixels = 512ll * 512ll;
+    int64_t const current_area =
+        static_cast<int64_t>(scratch_width_) * static_cast<int64_t>(scratch_height_);
+    int64_t const requested_area =
+        static_cast<int64_t>(width) * static_cast<int64_t>(height);
+    bool const oversized =
+        current_area > shrink_threshold_pixels && current_area > requested_area * 4;
+    if (scratch_rt_ && scratch_bitmap_ && annotation_resources_ &&
+        scratch_width_ >= width && scratch_height_ >= height && !oversized) {
         return true;
     }
-    if (!com_ok_) {
+
+    annotation_resources_.reset();
+    scratch_rt_.Reset();
+    scratch_bitmap_.Reset();
+    scratch_width_ = 0;
+    scratch_height_ = 0;
+
+    if (!Create_scratch_render_target(wic_factory_.Get(), d2d_factory_.Get(), width,
+                                      height, scratch_bitmap_, scratch_rt_)) {
+        scratch_rt_.Reset();
+        scratch_bitmap_.Reset();
+        return false;
+    }
+    auto resources = std::make_unique<D2DAnnotationRenderResources>();
+    if (!resources->Initialize(d2d_factory_.Get(), scratch_rt_.Get())) {
+        scratch_rt_.Reset();
+        scratch_bitmap_.Reset();
+        return false;
+    }
+    annotation_resources_ = std::move(resources);
+    scratch_width_ = width;
+    scratch_height_ = height;
+    return true;
+}
+
+bool AnnotationCaptureRenderer::Render_to_pixels(
+    GdiCaptureResult const &capture, std::span<const core::Annotation> annotations,
+    core::RectPx target_bounds, std::vector<uint8_t> &pixels_out) {
+    if (!capture.Is_valid()) {
         return false;
     }
 
@@ -228,50 +268,72 @@ bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
     size_t const buffer_size = row_bytes_size * height_size;
 
     try {
-        std::vector<uint8_t> pixels(buffer_size);
-        if (!Read_capture_pixels(capture, pixels)) {
+        pixels_out.resize(buffer_size);
+        if (!Read_capture_pixels(capture, pixels_out)) {
             return false;
         }
+        if (annotations.empty()) {
+            return true;
+        }
 
-        HRESULT hr = S_OK;
-        if (!d2d_factory_) {
-            hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                                   d2d_factory_.ReleaseAndGetAddressOf());
-            if (FAILED(hr) || !d2d_factory_) {
-                d2d_factory_.Reset();
-                return false;
+        // Skip COM/D2D/WIC initialization if no annotation intersects this capture.
+        bool any_d2d_annotation = false;
+        bool any_intersecting = false;
+        for (core::Annotation const &annotation : annotations) {
+            core::ObfuscateAnnotation const *const obfuscate =
+                std::get_if<core::ObfuscateAnnotation>(&annotation.data);
+            bool const dynamic_obfuscate =
+                obfuscate != nullptr && obfuscate->premultiplied_bgra.Empty();
+            core::RectPx const screen_bounds =
+                dynamic_obfuscate ? obfuscate->bounds
+                                  : core::Annotation_visual_bounds(annotation);
+            if (!Clip_screen_bounds_to_local(screen_bounds, target_bounds,
+                                             capture.width, capture.height)
+                     .has_value()) {
+                continue;
+            }
+            any_intersecting = true;
+            if (!dynamic_obfuscate) {
+                any_d2d_annotation = true;
+                break;
             }
         }
-        if (!wic_factory_) {
-            hr =
-                CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                 IID_PPV_ARGS(wic_factory_.ReleaseAndGetAddressOf()));
-            if (FAILED(hr) || !wic_factory_) {
-                wic_factory_.Reset();
-                return false;
-            }
-        }
-        ID2D1Factory1 *const d2d_factory = d2d_factory_.Get();
-        IWICImagingFactory *const wic_factory = wic_factory_.Get();
-
-        Microsoft::WRL::ComPtr<IWICBitmap> scratch_bitmap;
-        Microsoft::WRL::ComPtr<ID2D1RenderTarget> scratch_rt;
-        if (!Create_scratch_render_target(wic_factory, d2d_factory, capture.width,
-                                          capture.height, scratch_bitmap, scratch_rt)) {
-            return false;
+        if (!any_intersecting) {
+            return true;
         }
 
-        D2DAnnotationRenderResources annotation_resources{};
-        if (!annotation_resources.Initialize(d2d_factory, scratch_rt.Get())) {
-            return false;
-        }
         bool obfuscate_draw_failed = false;
-        D2DAnnotationDrawContext annotation_context =
-            annotation_resources.Build_context(d2d_factory);
-        annotation_context.obfuscate_draw_failed = &obfuscate_draw_failed;
+        D2DAnnotationDrawContext annotation_context = {};
+        if (any_d2d_annotation) {
+            if (!com_ok_) {
+                return false;
+            }
+            HRESULT hr = S_OK;
+            if (!d2d_factory_) {
+                hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                                       d2d_factory_.ReleaseAndGetAddressOf());
+                if (FAILED(hr) || !d2d_factory_) {
+                    d2d_factory_.Reset();
+                    return false;
+                }
+            }
+            if (!wic_factory_) {
+                hr = CoCreateInstance(
+                    CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                    IID_PPV_ARGS(wic_factory_.ReleaseAndGetAddressOf()));
+                if (FAILED(hr) || !wic_factory_) {
+                    wic_factory_.Reset();
+                    return false;
+                }
+            }
+            if (!Ensure_scratch_target(capture.width, capture.height)) {
+                return false;
+            }
+            annotation_context =
+                annotation_resources_->Build_context(d2d_factory_.Get());
+            annotation_context.obfuscate_draw_failed = &obfuscate_draw_failed;
+        }
 
-        std::vector<uint8_t> layer_pixels(buffer_size);
-        WICRect const copy_rect = {0, 0, capture.width, capture.height};
         D2D1_MATRIX_3X2_F const annotation_transform =
             D2D1::Matrix3x2F::Translation(-static_cast<float>(target_bounds.left),
                                           -static_cast<float>(target_bounds.top));
@@ -281,7 +343,7 @@ bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
             core::ObfuscateAnnotation const *const obfuscate =
                 std::get_if<core::ObfuscateAnnotation>(&annotation.data);
             bool const dynamic_obfuscate =
-                obfuscate != nullptr && obfuscate->premultiplied_bgra.empty();
+                obfuscate != nullptr && obfuscate->premultiplied_bgra.Empty();
             // Each layer is composited only inside these bounds (the dynamic layer is
             // cut to them, the blends clip to them), so a layer that misses the
             // capture writes nothing: skip drawing it.
@@ -297,28 +359,53 @@ bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
             core::RectPx const layer_bounds = *clipped_layer_bounds;
             if (dynamic_obfuscate) {
                 std::optional<DynamicObfuscateLayer> const layer =
-                    Build_dynamic_obfuscate_layer(pixels, capture.width, capture.height,
-                                                  row_bytes, *obfuscate, target_bounds);
+                    Build_dynamic_obfuscate_layer(pixels_out, capture.width,
+                                                  capture.height, row_bytes, *obfuscate,
+                                                  target_bounds);
                 if (!layer.has_value()) {
                     // The region would be saved unblurred.
                     return false;
                 }
 
                 core::Blend_premultiplied_bitmap_onto_opaque_pixels(
-                    pixels, capture.width, capture.height, row_bytes,
+                    pixels_out, capture.width, capture.height, row_bytes,
                     layer->bitmap.premultiplied_bgra, layer->bitmap.width_px,
                     layer->bitmap.height_px, layer->bitmap.row_bytes, layer->bounds);
                 continue;
             }
 
-            scratch_rt->BeginDraw();
-            scratch_rt->SetTransform(identity_transform);
-            scratch_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
-            scratch_rt->SetTransform(annotation_transform);
+            int32_t const layer_width = layer_bounds.Width();
+            int32_t const layer_height = layer_bounds.Height();
+            int const layer_row_bytes = Row_bytes32(layer_width);
+            if (layer_row_bytes <= 0 || layer_height <= 0) {
+                return false;
+            }
+            size_t const layer_row_bytes_size = static_cast<size_t>(layer_row_bytes);
+            size_t const layer_height_size = static_cast<size_t>(layer_height);
+            if (layer_height_size >
+                std::numeric_limits<size_t>::max() / layer_row_bytes_size) {
+                return false;
+            }
+            size_t const layer_bytes = layer_row_bytes_size * layer_height_size;
+            if (layer_pixels_.size() < layer_bytes) {
+                layer_pixels_.resize(layer_bytes);
+            }
+
+            D2D1_RECT_F const clip_rect =
+                D2D1::RectF(static_cast<float>(layer_bounds.left),
+                            static_cast<float>(layer_bounds.top),
+                            static_cast<float>(layer_bounds.right),
+                            static_cast<float>(layer_bounds.bottom));
+            scratch_rt_->BeginDraw();
+            scratch_rt_->SetTransform(identity_transform);
+            scratch_rt_->PushAxisAlignedClip(clip_rect, D2D1_ANTIALIAS_MODE_ALIASED);
+            scratch_rt_->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
+            scratch_rt_->SetTransform(annotation_transform);
             bool const drawn =
-                Draw_d2d_annotation(scratch_rt.Get(), annotation_context, annotation);
-            scratch_rt->SetTransform(identity_transform);
-            hr = scratch_rt->EndDraw();
+                Draw_d2d_annotation(scratch_rt_.Get(), annotation_context, annotation);
+            scratch_rt_->SetTransform(identity_transform);
+            scratch_rt_->PopAxisAlignedClip();
+            HRESULT hr = scratch_rt_->EndDraw();
             if (FAILED(hr) || obfuscate_draw_failed || !drawn) {
                 // An obfuscate missing from the output would leave its pixels clear,
                 // and no annotation that could not be drawn may vanish from Save and
@@ -326,25 +413,29 @@ bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
                 return false;
             }
 
-            hr = scratch_bitmap->CopyPixels(&copy_rect, static_cast<UINT>(row_bytes),
-                                            static_cast<UINT>(layer_pixels.size()),
-                                            layer_pixels.data());
+            WICRect const copy_rect = {layer_bounds.left, layer_bounds.top, layer_width,
+                                       layer_height};
+            hr = scratch_bitmap_->CopyPixels(
+                &copy_rect, static_cast<UINT>(layer_row_bytes),
+                static_cast<UINT>(layer_bytes), layer_pixels_.data());
             if (FAILED(hr)) {
                 return false;
             }
 
+            std::span<const uint8_t> const sub_pixels =
+                std::span<const uint8_t>(layer_pixels_).first(layer_bytes);
             if (Is_highlighter_annotation(annotation)) {
-                core::Multiply_premultiplied_layer_onto_opaque_pixels(
-                    pixels, capture.width, capture.height, row_bytes, layer_pixels,
-                    row_bytes, layer_bounds);
+                core::Multiply_premultiplied_bitmap_onto_opaque_pixels(
+                    pixels_out, capture.width, capture.height, row_bytes, sub_pixels,
+                    layer_width, layer_height, layer_row_bytes, layer_bounds);
             } else {
-                core::Blend_premultiplied_layer_onto_opaque_pixels(
-                    pixels, capture.width, capture.height, row_bytes, layer_pixels,
-                    row_bytes, layer_bounds);
+                core::Blend_premultiplied_bitmap_onto_opaque_pixels(
+                    pixels_out, capture.width, capture.height, row_bytes, sub_pixels,
+                    layer_width, layer_height, layer_row_bytes, layer_bounds);
             }
         }
 
-        return Write_capture_pixels(capture, pixels);
+        return true;
     } catch (std::bad_alloc const &) {
         LOG_ANNOTATION_CAPTURE_MESSAGE(L"Render_annotations_into_capture bad_alloc "
                                        L"while allocating capture buffers");
@@ -358,6 +449,18 @@ bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
             L"Render_annotations_into_capture unexpected exception");
         return false;
     }
+}
+
+bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
+                                       std::span<const core::Annotation> annotations,
+                                       core::RectPx target_bounds) {
+    if (!capture.Is_valid() || annotations.empty()) {
+        return true;
+    }
+    if (!Render_to_pixels(capture, annotations, target_bounds, render_pixels_)) {
+        return false;
+    }
+    return Write_capture_pixels(capture, render_pixels_);
 }
 
 bool Render_annotations_into_capture(GdiCaptureResult &capture,

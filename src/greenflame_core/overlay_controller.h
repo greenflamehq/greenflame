@@ -86,7 +86,7 @@ struct OverlaySessionData {
 
 class OverlayController final {
   public:
-    OverlayController() = default;
+    OverlayController();
     explicit OverlayController(std::vector<MonitorWithBounds> monitors);
     OverlayController(OverlayController const &) = delete;
     OverlayController &operator=(OverlayController const &) = delete;
@@ -159,9 +159,15 @@ class OverlayController final {
     void Restore_selection_state(OverlaySelectionState const &state);
 
     void Push_command(std::unique_ptr<ICommand> cmd);
-    // Undo and redo do nothing (return false) while a manipulation is in progress.
+    // Undo and redo do nothing (return false) while a manipulation is in progress
+    // or when the stack has nothing to undo/redo.
     // They rebuild obfuscate rasters when the step changed the annotations; on a
     // failed rebuild Obfuscate_rebuild_failed() turns true: close the overlay.
+    [[nodiscard]] bool Can_undo() const noexcept { return undo_stack_.Can_undo(); }
+    [[nodiscard]] bool Can_redo() const noexcept { return undo_stack_.Can_redo(); }
+    [[nodiscard]] bool Last_history_step_changed_annotations() const noexcept {
+        return last_history_step_changed_annotations_;
+    }
     bool Undo();
     bool Redo();
 
@@ -214,8 +220,8 @@ class OverlayController final {
     Active_annotation_edit_handle() const noexcept;
     [[nodiscard]] std::vector<size_t> Active_obfuscate_preview_indices() const;
     // The annotations the active edit changes, with their state at the edit's start.
-    [[nodiscard]] std::vector<AnnotationEditPreview>
-    Active_annotation_edit_previews() const;
+    [[nodiscard]] std::span<const AnnotationEditPreview>
+    Active_annotation_edit_previews() const noexcept;
     [[nodiscard]] COLORREF Annotation_color() const noexcept;
     [[nodiscard]] COLORREF Brush_annotation_color() const noexcept;
     [[nodiscard]] COLORREF Highlighter_color() const noexcept;
@@ -277,6 +283,7 @@ class OverlayController final {
     UndoStack undo_stack_;
     AnnotationController annotation_controller_;
     OverlayModifierState last_pointer_mods_ = {};
+    bool last_history_step_changed_annotations_ = false;
 };
 
 } // namespace greenflame::core

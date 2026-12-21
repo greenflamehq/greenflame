@@ -456,7 +456,7 @@ Point_inside_ellipse_outline(float px, float py,
     }
     size_t const required_size = static_cast<size_t>(annotation.bitmap_row_bytes) *
                                  static_cast<size_t>(annotation.bitmap_height_px);
-    return annotation.premultiplied_bgra.size() >= required_size;
+    return annotation.premultiplied_bgra.Size() >= required_size;
 }
 
 [[nodiscard]] std::optional<size_t>
@@ -476,7 +476,7 @@ Text_bitmap_pixel_offset(TextAnnotation const &annotation, PointPx point) noexce
     size_t const offset =
         static_cast<size_t>(rel_y) * static_cast<size_t>(annotation.bitmap_row_bytes) +
         static_cast<size_t>(rel_x) * 4u;
-    if (offset + 3u >= annotation.premultiplied_bgra.size()) {
+    if (offset + 3u >= annotation.premultiplied_bgra.Size()) {
         return std::nullopt;
     }
     return offset;

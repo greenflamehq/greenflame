@@ -27,15 +27,7 @@ Build_obfuscate_source(GdiCaptureResult const &capture, core::RectPx capture_bou
         core::RectPx::Intersect(normalized_bounds, capture_rect);
     if (!inside.has_value() || *inside != normalized_bounds) {
         int const row_bytes = Row_bytes32(normalized_bounds.Width());
-        core::BgraBitmap bitmap{
-            .width_px = normalized_bounds.Width(),
-            .height_px = normalized_bounds.Height(),
-            .row_bytes = row_bytes,
-            .premultiplied_bgra = std::vector<uint8_t>(
-                static_cast<size_t>(row_bytes) *
-                    static_cast<size_t>(normalized_bounds.Height()),
-                0),
-        };
+        core::BgraBitmap bitmap{};
         if (outer != nullptr && outer->Is_valid()) {
             std::optional<core::BgraBitmap> around = Build_obfuscate_source(
                 *outer, outer_bounds, normalized_bounds, lower_annotations, renderer);
@@ -43,6 +35,16 @@ Build_obfuscate_source(GdiCaptureResult const &capture, core::RectPx capture_bou
                 return std::nullopt;
             }
             bitmap = std::move(*around);
+        } else {
+            bitmap = core::BgraBitmap{
+                .width_px = normalized_bounds.Width(),
+                .height_px = normalized_bounds.Height(),
+                .row_bytes = row_bytes,
+                .premultiplied_bgra = std::vector<uint8_t>(
+                    static_cast<size_t>(row_bytes) *
+                        static_cast<size_t>(normalized_bounds.Height()),
+                    0),
+            };
         }
         if (!inside.has_value()) {
             return bitmap;
@@ -58,7 +60,7 @@ Build_obfuscate_source(GdiCaptureResult const &capture, core::RectPx capture_bou
                 static_cast<size_t>(row) * static_cast<size_t>(part->row_bytes);
             size_t const to =
                 static_cast<size_t>(inside->top - normalized_bounds.top + row) *
-                    static_cast<size_t>(row_bytes) +
+                    static_cast<size_t>(bitmap.row_bytes) +
                 static_cast<size_t>(inside->left - normalized_bounds.left) * 4u;
             std::copy_n(
                 part->premultiplied_bgra.begin() + static_cast<std::ptrdiff_t>(from),
@@ -76,12 +78,6 @@ Build_obfuscate_source(GdiCaptureResult const &capture, core::RectPx capture_bou
         return std::nullopt;
     }
 
-    if (!lower_annotations.empty() &&
-        !renderer.Render(cropped, lower_annotations, normalized_bounds)) {
-        cropped.Free();
-        return std::nullopt;
-    }
-
     int const row_bytes = Row_bytes32(cropped.width);
     size_t const buffer_size =
         static_cast<size_t>(row_bytes) * static_cast<size_t>(cropped.height);
@@ -89,11 +85,18 @@ Build_obfuscate_source(GdiCaptureResult const &capture, core::RectPx capture_bou
         .width_px = cropped.width,
         .height_px = cropped.height,
         .row_bytes = row_bytes,
-        .premultiplied_bgra = std::vector<uint8_t>(buffer_size),
+        .premultiplied_bgra = {},
     };
-    bool const read_ok = Read_capture_pixels(cropped, bitmap.premultiplied_bgra);
+    bool ok = false;
+    if (!lower_annotations.empty()) {
+        ok = renderer.Render_to_pixels(cropped, lower_annotations, normalized_bounds,
+                                       bitmap.premultiplied_bgra);
+    } else {
+        bitmap.premultiplied_bgra.resize(buffer_size);
+        ok = Read_capture_pixels(cropped, bitmap.premultiplied_bgra);
+    }
     cropped.Free();
-    if (!read_ok) {
+    if (!ok) {
         return std::nullopt;
     }
 

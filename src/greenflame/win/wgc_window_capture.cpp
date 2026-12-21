@@ -616,7 +616,9 @@ namespace greenflame {
 
 core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
                                                 core::RectPx window_rect_screen,
-                                                GdiCaptureResult &capture_out) {
+                                                GdiCaptureResult &capture_out,
+                                                WgcDeviceCache *device_cache,
+                                                HANDLE cancel_event) {
     capture_out.Free();
     core::RectPx const normalized_window_rect = window_rect_screen.Normalized();
 #if defined(GREENFLAME_LOG)
@@ -663,20 +665,37 @@ core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
 
         Microsoft::WRL::ComPtr<ID3D11Device> d3d_device;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3d_context;
-        error_message.clear();
-        LOG_WGC_MESSAGE(log_context + L" creating_d3d_device");
-        if (!Try_create_d3d11_device(d3d_device, d3d_context, error_message)) {
-            return log_and_fail(error_message);
-        }
-        LOG_WGC_MESSAGE(log_context + L" d3d_device_ready");
-
         IDirect3DDevice winrt_device{nullptr};
-        LOG_WGC_MESSAGE(log_context + L" creating_winrt_device");
-        if (!Try_create_winrt_d3d_device(d3d_device.Get(), winrt_device,
-                                         error_message)) {
-            return log_and_fail(error_message);
+        if (device_cache != nullptr && device_cache->d3d_device &&
+            device_cache->d3d_context && device_cache->winrt_device &&
+            SUCCEEDED(device_cache->d3d_device->GetDeviceRemovedReason())) {
+            d3d_device = device_cache->d3d_device;
+            d3d_context = device_cache->d3d_context;
+            winrt_device = device_cache->winrt_device;
+        } else {
+            if (device_cache != nullptr) {
+                device_cache->Reset();
+            }
+            error_message.clear();
+            LOG_WGC_MESSAGE(log_context + L" creating_d3d_device");
+            if (!Try_create_d3d11_device(d3d_device, d3d_context, error_message)) {
+                return log_and_fail(error_message);
+            }
+            LOG_WGC_MESSAGE(log_context + L" d3d_device_ready");
+
+            LOG_WGC_MESSAGE(log_context + L" creating_winrt_device");
+            if (!Try_create_winrt_d3d_device(d3d_device.Get(), winrt_device,
+                                             error_message)) {
+                return log_and_fail(error_message);
+            }
+            LOG_WGC_MESSAGE(log_context + L" winrt_device_ready");
+
+            if (device_cache != nullptr) {
+                device_cache->d3d_device = d3d_device;
+                device_cache->d3d_context = d3d_context;
+                device_cache->winrt_device = winrt_device;
+            }
         }
-        LOG_WGC_MESSAGE(log_context + L" winrt_device_ready");
 
         GraphicsCaptureItem item{nullptr};
         LOG_WGC_MESSAGE(log_context + L" creating_capture_item");
@@ -752,6 +771,25 @@ core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
                 }
             });
 
+        [[maybe_unused]] auto item_closed_revoker = item.Closed(
+            winrt::auto_revoke, [frame_state, log_context](
+                                    GraphicsCaptureItem const &,
+                                    winrt::Windows::Foundation::IInspectable const &) {
+                {
+                    std::lock_guard<std::mutex> const lock(frame_state->frame_mutex);
+                    if (!frame_state->frame_ready && !frame_state->frame_failed) {
+                        frame_state->frame_failed = true;
+                        frame_state->frame_error_message =
+                            L"Error: WGC capture target window closed.";
+                        LOG_WGC_MESSAGE(log_context + L" GraphicsCaptureItem closed");
+                    }
+                }
+                if (frame_state->frame_arrived_event != nullptr &&
+                    frame_state->frame_arrived_event != INVALID_HANDLE_VALUE) {
+                    (void)SetEvent(frame_state->frame_arrived_event);
+                }
+            });
+
         failure_context = L"creating the WGC capture session";
         GraphicsCaptureSession session = frame_pool.CreateCaptureSession(item);
         failure_context = L"disabling WGC cursor capture";
@@ -774,6 +812,7 @@ core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
         };
 
         auto stop_session = [&]() noexcept {
+            item_closed_revoker.revoke();
             frame_arrived_revoker.revoke();
             try {
                 session.Close();
@@ -796,10 +835,22 @@ core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
             decltype(close_frame_pool) &close_fn;
         } const frame_pool_guard(close_frame_pool);
 
-        DWORD const wait_result =
-            WaitForSingleObject(frame_state->frame_arrived_event, kWgcFrameTimeoutMs);
+        DWORD wait_result = WAIT_FAILED;
+        if (cancel_event != nullptr && cancel_event != INVALID_HANDLE_VALUE) {
+            std::array<HANDLE, 2> const wait_handles = {
+                frame_state->frame_arrived_event, cancel_event};
+            wait_result =
+                WaitForMultipleObjects(static_cast<DWORD>(wait_handles.size()),
+                                       wait_handles.data(), FALSE, kWgcFrameTimeoutMs);
+        } else {
+            wait_result = WaitForSingleObject(frame_state->frame_arrived_event,
+                                              kWgcFrameTimeoutMs);
+        }
         stop_session();
         LOG_WGC_MESSAGE(log_context + L" wait_result=" + std::to_wstring(wait_result));
+        if (wait_result == WAIT_OBJECT_0 + 1u) {
+            return log_and_fail(L"Error: WGC window capture was canceled.");
+        }
         if (wait_result == WAIT_TIMEOUT) {
             return log_and_fail(
                 L"Error: WGC window capture timed out waiting for the first frame.");

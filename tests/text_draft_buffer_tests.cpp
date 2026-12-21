@@ -153,7 +153,7 @@ class FakeTextLayoutEngine final : public ITextLayoutEngine {
         annotation.bitmap_width_px = std::max(0, annotation.visual_bounds.Width());
         annotation.bitmap_height_px = std::max(0, annotation.visual_bounds.Height());
         annotation.bitmap_row_bytes = annotation.bitmap_width_px * 4;
-        annotation.premultiplied_bgra.assign(
+        annotation.premultiplied_bgra.Assign(
             static_cast<size_t>(annotation.bitmap_row_bytes) *
                 static_cast<size_t>(annotation.bitmap_height_px),
             0);
@@ -168,7 +168,7 @@ class FakeTextLayoutEngine final : public ITextLayoutEngine {
         annotation.bitmap_width_px = d;
         annotation.bitmap_height_px = d;
         annotation.bitmap_row_bytes = d * 4;
-        annotation.premultiplied_bgra.assign(
+        annotation.premultiplied_bgra.Assign(
             static_cast<size_t>(d) * static_cast<size_t>(d) * 4u, 0);
     }
 };
@@ -561,4 +561,72 @@ TEST(text_draft_buffer, PointerMove_ReportsChangeOnlyWhenSelectionMoves) {
     EXPECT_FALSE(controller.On_pointer_move({130, 200}, false)); // button up
     EXPECT_TRUE(controller.On_pointer_move({130, 200}, true));
     EXPECT_FALSE(controller.On_pointer_move({130, 200}, true)); // same offset
+}
+
+namespace {
+
+class CountingSpellCheckService final : public ISpellCheckService {
+  public:
+    [[nodiscard]] std::vector<SpellError> Check(std::wstring_view text) const override {
+        ++check_calls;
+        last_checked_text.assign(text);
+        return {};
+    }
+
+    mutable size_t check_calls = 0;
+    mutable std::wstring last_checked_text = {};
+};
+
+} // namespace
+
+TEST(text_draft_buffer, SpellCheck_SkipsRecheckWhenOnlyCaretOrSelectionMoves) {
+    FakeTextLayoutEngine engine;
+    CountingSpellCheckService spell_checker;
+    TextEditController controller({100, 200}, TextAnnotationBaseStyle{}, &engine,
+                                  &spell_checker);
+
+    controller.On_text_input(L"hello world");
+    EXPECT_EQ(spell_checker.check_calls, 1u);
+    EXPECT_EQ(spell_checker.last_checked_text, L"hello world");
+
+    controller.On_navigation(TextNavigationAction::Left, false);
+    controller.On_navigation(TextNavigationAction::Left, true);
+    controller.On_navigation(TextNavigationAction::Home, false);
+    controller.On_select_all();
+    controller.On_pointer_press({110, 200});
+    (void)controller.On_pointer_move({140, 200}, true);
+    controller.On_pointer_release({140, 200});
+    EXPECT_EQ(spell_checker.check_calls, 1u);
+
+    controller.On_text_input(L"!");
+    EXPECT_EQ(spell_checker.check_calls, 2u);
+}
+
+TEST(text_draft_buffer, PastePlainText_LargeInsertAndOverwriteProduceExactText) {
+    FakeTextLayoutEngine engine;
+    TextEditController controller = Make_controller(engine);
+
+    constexpr size_t large_len = 4096;
+    std::wstring const payload(large_len, L'x');
+    controller.On_text_input(L"ab");
+    controller.On_navigation(TextNavigationAction::Left, false);
+    controller.Paste_text(payload);
+
+    std::wstring expected = L"a";
+    expected += payload;
+    expected += L"b";
+    ASSERT_NE(controller.Build_view().annotation, nullptr);
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs), expected);
+
+    // Overwrite mode at start replaces leading characters in linear time.
+    controller.On_navigation(TextNavigationAction::DocHome, false);
+    controller.Toggle_insert_mode();
+    constexpr size_t overwrite_len = 512;
+    std::wstring const overwrite_payload(overwrite_len, L'z');
+    controller.On_text_input(overwrite_payload);
+
+    std::wstring expected_overwritten = expected;
+    expected_overwritten.replace(0, overwrite_len, overwrite_payload);
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs),
+              expected_overwritten);
 }

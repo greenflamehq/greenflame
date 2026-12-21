@@ -367,16 +367,17 @@ AnnotationController::Active_annotation_edit_preview() const noexcept {
     if (active_edit_interaction_ == nullptr) {
         return std::nullopt;
     }
-    std::vector<AnnotationEditPreview> const previews =
+    std::span<const AnnotationEditPreview> const previews =
         active_edit_interaction_->Previews();
     return previews.size() == 1 ? std::optional<AnnotationEditPreview>{previews.front()}
                                 : std::nullopt;
 }
 
-std::vector<AnnotationEditPreview>
-AnnotationController::Active_annotation_edit_previews() const {
-    return active_edit_interaction_ == nullptr ? std::vector<AnnotationEditPreview>{}
-                                               : active_edit_interaction_->Previews();
+std::span<const AnnotationEditPreview>
+AnnotationController::Active_annotation_edit_previews() const noexcept {
+    return active_edit_interaction_ == nullptr
+               ? std::span<const AnnotationEditPreview>{}
+               : active_edit_interaction_->Previews();
 }
 
 std::vector<size_t> AnnotationController::Active_obfuscate_preview_indices() const {
@@ -682,21 +683,30 @@ void AnnotationController::Commit_text_edit_annotation(UndoStack &undo_stack,
     annotation_after.data = std::move(annotation);
 
     // Obfuscates above the text pixelate it: rebuild them from the new text.
-    std::vector<Annotation> after_annotations = document_.annotations;
-    after_annotations[*index] = annotation_after;
     AnnotationSelection const selection = {editing_id};
-    std::optional<std::vector<std::unique_ptr<ICommand>>> reactive_commands =
-        Build_reactive_obfuscate_update_commands(
-            document_.annotations, std::move(after_annotations), selection, selection);
-    if (!reactive_commands.has_value()) {
-        // The text stays as it was and the overlay closes.
-        obfuscate_rebuild_failed_ = true;
-        return;
+    bool const has_obfuscates =
+        std::ranges::any_of(document_.annotations, [](Annotation const &entry) {
+            return Is_obfuscate_annotation(entry);
+        });
+    std::vector<std::unique_ptr<ICommand>> reactive_commands = {};
+    if (has_obfuscates) {
+        std::vector<Annotation> after_annotations = document_.annotations;
+        after_annotations[*index] = annotation_after;
+        std::optional<std::vector<std::unique_ptr<ICommand>>> rebuilt =
+            Build_reactive_obfuscate_update_commands(document_.annotations,
+                                                     std::move(after_annotations),
+                                                     selection, selection);
+        if (!rebuilt.has_value()) {
+            // The text stays as it was and the overlay closes.
+            obfuscate_rebuild_failed_ = true;
+            return;
+        }
+        reactive_commands = std::move(*rebuilt);
     }
     auto cmd = std::make_unique<UpdateAnnotationCommand>(
         this, *index, std::move(annotation_before), std::move(annotation_after),
         selection, selection, "Edit text annotation");
-    Push_annotation_command(undo_stack, std::move(cmd), std::move(*reactive_commands));
+    Push_annotation_command(undo_stack, std::move(cmd), std::move(reactive_commands));
 }
 
 int32_t AnnotationController::Text_point_size() const noexcept {
@@ -777,7 +787,6 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
 
     obfuscate_rebuild_failed_ = false;
     if (active_edit_interaction_ != nullptr) {
-        std::vector<Annotation> const edited_annotations = document_.annotations;
         std::vector<AnnotationEditCommandData> commands =
             active_edit_interaction_->Commit_all();
         active_edit_interaction_.reset();
@@ -785,58 +794,67 @@ bool AnnotationController::On_primary_release(UndoStack &undo_stack) {
             return false;
         }
 
-        // An obfuscate the edit changes could not be rebuilt: put the document back as
-        // it was before the edit and push nothing. The overlay closes.
-        auto const fail_closed = [&]() {
+        bool const has_obfuscates =
+            std::ranges::any_of(document_.annotations, [](Annotation const &entry) {
+                return Is_obfuscate_annotation(entry);
+            });
+        std::vector<std::unique_ptr<ICommand>> reactive_commands = {};
+        if (has_obfuscates) {
+            // The document already shows the edit (it is applied live while dragging):
+            // the annotations as they were before it come from the commands.
+            std::vector<Annotation> annotations_before_edit = document_.annotations;
             for (AnnotationEditCommandData const &command : commands) {
-                if (command.index < document_.annotations.size()) {
-                    document_.annotations[command.index] = command.annotation_before;
+                if (command.index < annotations_before_edit.size()) {
+                    annotations_before_edit[command.index] = command.annotation_before;
                 }
             }
-            document_.selected_annotation_ids = commands.front().selection_before;
-            obfuscate_rebuild_failed_ = true;
-            return false;
-        };
+
+            // Rebuild every edited obfuscate and every obfuscate above a changed
+            // annotation in a single ascending z-order pass, so stacked obfuscates
+            // are never rebuilt twice or stored with stale intermediate rasters.
+            std::vector<size_t> const rebuild_indices =
+                Obfuscates_to_rebuild(annotations_before_edit, document_.annotations,
+                                      /*changed_obfuscates_are_stale=*/true);
+            for (size_t const index : rebuild_indices) {
+                std::optional<Annotation> const rebuilt = Rebuild_obfuscate_annotation(
+                    document_.annotations, index, document_.annotations[index]);
+                if (!rebuilt.has_value()) {
+                    document_.annotations = std::move(annotations_before_edit);
+                    document_.selected_annotation_ids =
+                        commands.front().selection_before;
+                    obfuscate_rebuild_failed_ = true;
+                    return false;
+                }
+                document_.annotations[index] = *rebuilt;
+                auto const command_it = std::ranges::find_if(
+                    commands, [index](AnnotationEditCommandData const &command) {
+                        return command.index == index;
+                    });
+                if (command_it != commands.end()) {
+                    command_it->annotation_after = *rebuilt;
+                } else if (annotations_before_edit[index] != *rebuilt) {
+                    reactive_commands.push_back(
+                        std::make_unique<UpdateAnnotationCommand>(
+                            this, index, annotations_before_edit[index], *rebuilt,
+                            document_.selected_annotation_ids,
+                            document_.selected_annotation_ids,
+                            "Recompute obfuscate annotation"));
+                }
+            }
+        }
 
         std::vector<std::unique_ptr<ICommand>> primary_commands = {};
         primary_commands.reserve(commands.size());
         for (AnnotationEditCommandData &command : commands) {
-            Annotation annotation_after = command.annotation_after;
-            if (std::holds_alternative<ObfuscateAnnotation>(annotation_after.data)) {
-                std::optional<Annotation> const rebuilt = Rebuild_obfuscate_annotation(
-                    edited_annotations, command.index, annotation_after);
-                if (!rebuilt.has_value()) {
-                    return fail_closed();
-                }
-                annotation_after = *rebuilt;
-                if (command.index < document_.annotations.size()) {
-                    document_.annotations[command.index] = annotation_after;
-                }
-                command.annotation_after = annotation_after;
-            }
             primary_commands.push_back(std::make_unique<UpdateAnnotationCommand>(
-                this, command.index, command.annotation_before,
-                command.annotation_after, command.selection_before,
-                command.selection_after, command.description));
+                this, command.index, std::move(command.annotation_before),
+                std::move(command.annotation_after),
+                std::move(command.selection_before), std::move(command.selection_after),
+                command.description));
         }
 
-        // The document already shows the edit (it is applied live while dragging):
-        // the annotations as they were before it come from the commands.
-        std::vector<Annotation> annotations_before_edit = edited_annotations;
-        for (AnnotationEditCommandData const &command : commands) {
-            if (command.index < annotations_before_edit.size()) {
-                annotations_before_edit[command.index] = command.annotation_before;
-            }
-        }
-        std::optional<std::vector<std::unique_ptr<ICommand>>> reactive_commands =
-            Build_reactive_obfuscate_update_commands(
-                annotations_before_edit, document_.annotations,
-                document_.selected_annotation_ids, document_.selected_annotation_ids);
-        if (!reactive_commands.has_value()) {
-            return fail_closed();
-        }
         Push_annotation_commands(
-            undo_stack, std::move(primary_commands), std::move(*reactive_commands),
+            undo_stack, std::move(primary_commands), std::move(reactive_commands),
             commands.size() > 1 ? "Move annotations" : "Compound annotation change");
         return true;
     }
@@ -875,13 +893,11 @@ bool AnnotationController::Delete_selected_annotation(UndoStack &undo_stack) {
         return false;
     }
     AnnotationSelection const selection_before = document_.selected_annotation_ids;
-    std::vector<Annotation> const annotations_before = document_.annotations;
-    std::vector<Annotation> annotations_after = document_.annotations;
     std::vector<size_t> selected_indices = {};
     selected_indices.reserve(selection_before.size());
-    for (size_t index = 0; index < annotations_after.size(); ++index) {
+    for (size_t index = 0; index < document_.annotations.size(); ++index) {
         if (Selection_contains_annotation_id(selection_before,
-                                             annotations_after[index].id)) {
+                                             document_.annotations[index].id)) {
             selected_indices.push_back(index);
         }
     }
@@ -890,28 +906,46 @@ bool AnnotationController::Delete_selected_annotation(UndoStack &undo_stack) {
         return true;
     }
 
+    bool const has_obfuscates =
+        std::ranges::any_of(document_.annotations, [](Annotation const &entry) {
+            return Is_obfuscate_annotation(entry);
+        });
     std::vector<std::unique_ptr<ICommand>> primary_commands = {};
     primary_commands.reserve(selected_indices.size());
-    for (size_t i = selected_indices.size(); i > 0; --i) {
-        size_t const index = selected_indices[i - 1];
-        Annotation const deleted_annotation = annotations_after[index];
-        annotations_after.erase(annotations_after.begin() +
-                                static_cast<std::ptrdiff_t>(index));
-        primary_commands.push_back(std::make_unique<DeleteAnnotationCommand>(
-            this, index, deleted_annotation, selection_before, AnnotationSelection{}));
-    }
+    std::vector<std::unique_ptr<ICommand>> reactive_commands = {};
+    if (has_obfuscates) {
+        std::vector<Annotation> annotations_after = document_.annotations;
+        for (size_t i = selected_indices.size(); i > 0; --i) {
+            size_t const index = selected_indices[i - 1];
+            Annotation deleted_annotation = std::move(annotations_after[index]);
+            annotations_after.erase(annotations_after.begin() +
+                                    static_cast<std::ptrdiff_t>(index));
+            primary_commands.push_back(std::make_unique<DeleteAnnotationCommand>(
+                this, index, std::move(deleted_annotation), selection_before,
+                AnnotationSelection{}));
+        }
 
-    std::optional<std::vector<std::unique_ptr<ICommand>>> reactive_commands =
-        Build_reactive_obfuscate_update_commands(annotations_before, annotations_after,
-                                                 selection_before,
-                                                 AnnotationSelection{});
-    if (!reactive_commands.has_value()) {
-        // Nothing was applied yet: the document stays as it was. The overlay closes.
-        obfuscate_rebuild_failed_ = true;
-        return false;
+        std::optional<std::vector<std::unique_ptr<ICommand>>> rebuilt =
+            Build_reactive_obfuscate_update_commands(
+                document_.annotations, std::move(annotations_after), selection_before,
+                AnnotationSelection{});
+        if (!rebuilt.has_value()) {
+            // Nothing was applied yet: the document stays as it was. The overlay
+            // closes.
+            obfuscate_rebuild_failed_ = true;
+            return false;
+        }
+        reactive_commands = std::move(*rebuilt);
+    } else {
+        for (size_t i = selected_indices.size(); i > 0; --i) {
+            size_t const index = selected_indices[i - 1];
+            primary_commands.push_back(std::make_unique<DeleteAnnotationCommand>(
+                this, index, document_.annotations[index], selection_before,
+                AnnotationSelection{}));
+        }
     }
     Push_annotation_commands(undo_stack, std::move(primary_commands),
-                             std::move(*reactive_commands), "Delete annotations");
+                             std::move(reactive_commands), "Delete annotations");
     return true;
 }
 
@@ -1294,6 +1328,22 @@ void AnnotationController::Update_annotation_at(
     document_.selected_annotation_ids = std::move(selection);
     document_.next_annotation_id =
         std::max(document_.next_annotation_id, document_.annotations[index].id + 1);
+}
+
+void AnnotationController::Update_annotations_batch(
+    std::span<const AnnotationBatchUpdate> updates,
+    std::span<const uint64_t> selected_annotation_ids) {
+    for (AnnotationBatchUpdate const &update : updates) {
+        if (update.index >= document_.annotations.size()) {
+            continue;
+        }
+        document_.annotations[update.index] = update.annotation;
+        document_.next_annotation_id = std::max(
+            document_.next_annotation_id, document_.annotations[update.index].id + 1);
+    }
+    document_.selected_annotation_ids =
+        active_tool_.has_value() ? AnnotationSelection{}
+                                 : Normalized_selection(selected_annotation_ids);
 }
 
 void AnnotationController::Update_annotation_at(

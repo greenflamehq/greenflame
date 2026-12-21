@@ -5,6 +5,9 @@
 #include "greenflame/win/overlay_button.h"
 #include "greenflame_core/annotation_types.h"
 #include "greenflame_core/freehand_smoothing.h"
+#include "greenflame_core/selection_handles.h"
+#include "greenflame_core/selection_wheel.h"
+#include "greenflame_core/spell_check_service.h"
 #include "greenflame_core/text_annotation_types.h"
 
 namespace greenflame::core {
@@ -43,6 +46,8 @@ struct D2DSurfaceTarget final {
     // Frame-latency waitable (swap chain only). Waited on before drawing so frames
     // are never built faster than DWM consumes them.
     HANDLE frame_latency_waitable = nullptr;
+    // True once this target has presented at least one frame.
+    bool presented_once = false;
 };
 
 // Holds all Direct2D and DirectWrite resources for the overlay render pipeline.
@@ -149,6 +154,16 @@ struct D2DOverlayResources final {
     // dashes per frame. A 2x2 wrapping bitmap brush samples to the same
     // 1-on/1-off pixel pattern with zero tessellation.
     Microsoft::WRL::ComPtr<ID2D1BitmapBrush> crosshair_stipple_brush;
+    // 8x1 / 1x8 wrapping nearest-neighbor bitmap brushes for the selected-annotation
+    // marquee border. The 8-pixel pattern is palindromic, so each marquee edge draws
+    // in a single FillRectangle regardless of direction.
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> marquee_h_brush;
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> marquee_v_brush;
+    // 32x32 wrapping nearest-neighbor checkerboard brush for the magnifier backdrop.
+    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> magnifier_checker_brush;
+    // Device-independent circular clip geometry for the magnifier, centered at
+    // (radius, radius) and translated per frame via the layer maskTransform.
+    Microsoft::WRL::ComPtr<ID2D1EllipseGeometry> magnifier_clip_geometry;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> text_dim;    // 12pt Segoe UI
     Microsoft::WRL::ComPtr<IDWriteTextFormat> text_center; // 36pt Segoe UI Black
     Microsoft::WRL::ComPtr<IDWriteTextFormat> text_hint;   // 16pt Segoe UI
@@ -180,8 +195,8 @@ struct D2DOverlayResources final {
     D2DObfuscateBitmapMap obfuscate_bitmaps;
     // Obfuscate uploads since the bench last reset it.
     D2DUploadStats obfuscate_uploads = {};
-    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1Bitmap>> text_bitmaps;
-    std::unordered_map<uint64_t, Microsoft::WRL::ComPtr<ID2D1Bitmap>> bubble_bitmaps;
+    D2DAnnotationBitmapMap text_bitmaps;
+    D2DAnnotationBitmapMap bubble_bitmaps;
 
     // Cached glyph outline geometry for the text cursor preview ("A").
     // Device-independent (path geometry from factory); cleared only in Release_all().
@@ -195,6 +210,73 @@ struct D2DOverlayResources final {
     };
     std::optional<TextCursorPreviewCache> text_cursor_preview_cache;
 
+    // Cached geometry for the arrow cursor preview, built at origin (0,0) and
+    // translated to the cursor at draw time. Device-independent; cleared in
+    // Release_all.
+    struct ArrowCursorPreviewCache final {
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
+        int32_t width_px = 0;
+    };
+    ArrowCursorPreviewCache arrow_cursor_preview_cache = {};
+
+    // Cached geometries and font previews for the selection wheel, built at origin
+    // (0,0) and drawn under a translation to the wheel center.
+    struct SelectionWheelCache final {
+        struct CachedSegment final {
+            Microsoft::WRL::ComPtr<ID2D1Geometry> fill_geometry;
+            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> gray_band;
+            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> black_band;
+            size_t seg = 0;
+            D2D1_POINT_2F label_center = {};
+        };
+        struct CachedHub final {
+            Microsoft::WRL::ComPtr<ID2D1Geometry> fill_geometry;
+            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> gray_band;
+            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> black_band;
+            float radius_px = 0.f;
+            float glyph_center_x = 0.f;
+            bool is_left = false;
+            bool valid = false;
+        };
+        struct CachedFontPreview final {
+            std::wstring family = {};
+            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+            float width = 0.f;
+            float height = 0.f;
+        };
+
+        std::vector<CachedSegment> segments = {};
+        std::vector<CachedFontPreview> font_previews = {};
+        std::optional<size_t> selected_segment = std::nullopt;
+        std::optional<size_t> hovered_segment = std::nullopt;
+        size_t segment_count = 0;
+        CachedHub left_hub = {};
+        CachedHub right_hub = {};
+        float ring_angle_offset = 0.f;
+        bool clamp_nav = false;
+        bool segments_valid = false;
+    };
+    SelectionWheelCache selection_wheel_cache = {};
+
+    // Cached DirectWrite format/layout and batched spell-check squiggle geometry for
+    // the active draft text annotation so caret blink and cursor moves avoid rebuilding
+    // DirectWrite layouts and issuing hundreds of DrawLine calls per frame.
+    struct DraftTextPaintCache final {
+        std::wstring font_family = {};
+        std::vector<core::TextRun> runs = {};
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        std::vector<core::SpellError> spell_errors = {};
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> squiggle_geometry;
+        core::PointPx squiggle_origin = {};
+        int32_t point_size = 0;
+        float layout_width = 0.f;
+        float layout_height = 0.f;
+        bool layout_valid = false;
+        bool squiggle_valid = false;
+    };
+    DraftTextPaintCache draft_text_cache = {};
+
     // The annotations annotations_bitmap shows, and the ones frozen_bitmap shows. Null
     // when not known: preview patches, a skipped annotation, or an edit frame that
     // shows something other than the edit's start.
@@ -204,18 +286,22 @@ struct D2DOverlayResources final {
     // The annotations below the lowest one the edit changes stay the same, so they are
     // drawn once into edit_below_bitmap and each frame draws only the rest.
     struct EditCache final {
+        // Ids of the obfuscates drawn from preview patches during the edit.
+        std::vector<uint64_t> patch_ids = {};
+        size_t below_count = 0;
+        // Desktop-clipped union of visual bounds drawn by [below_count, N) on the
+        // previous edit frame. On the next edit frame only this region needs restoring
+        // from edit_below_bitmap instead of copying the entire desktop.
+        core::RectPx above_dirty_bounds = {};
+        // Whether frozen_bitmap shows the annotations the edit started from, so a frame
+        // can recomposite only what the edit changed. Decided at the edit's first
+        // frame; cleared when frozen_bitmap is rebuilt and when the edit ends.
+        std::optional<bool> frozen_is_edit_start = std::nullopt;
         bool active = false; // an edit frame was drawn since the last non-edit frame
         // edit_below_bitmap holds the first below_count annotations. Within one edit
         // they cannot change (the document is locked mid-manipulation; lifted window
         // and screenshot changes drop this cache).
         bool valid = false;
-        size_t below_count = 0;
-        // Whether frozen_bitmap shows the annotations the edit started from, so a frame
-        // can recomposite only what the edit changed. Decided at the edit's first
-        // frame; cleared when frozen_bitmap is rebuilt and when the edit ends.
-        std::optional<bool> frozen_is_edit_start = std::nullopt;
-        // Ids of the obfuscates drawn from preview patches during the edit.
-        std::vector<uint64_t> patch_ids = {};
     };
     EditCache edit_cache = {};
     // How often the fast paths ran: frames drawn as an edit's changed-area recomposite,
@@ -264,10 +350,110 @@ struct D2DOverlayResources final {
     // The lifted window the overlay shows. Committed highlighters multiply onto it
     // inside its dest rect; set it with Set_lifted_view.
     LiftedWindowView lifted_view = {};
+    // The lifted window view frozen_bitmap was built with.
+    LiftedWindowView frozen_lifted_view = {};
+
+    // Monotonic generations for multi-monitor dirty-target tracking.
+    uint64_t screenshot_generation = 0;
+    uint64_t annotations_generation = 0;
+    uint64_t frozen_generation = 0;
+
+    // Compact snapshot of the last successfully painted frame so multi-monitor
+    // sessions wait on and present only swap chains whose rect actually changed.
+    struct LastFrameSnapshot final {
+        struct ToolbarButtonState final {
+            ID2D1Bitmap *glyph = nullptr;
+            core::RectPx bounds = {};
+            bool hovered = false;
+            bool active = false;
+            bool pressed = false;
+
+            bool operator==(ToolbarButtonState const &) const noexcept = default;
+        };
+
+        uint64_t screenshot_generation = 0;
+        uint64_t annotations_generation = 0;
+        uint64_t frozen_generation = 0;
+        uint64_t selected_annotation_id = 0;
+        uint64_t wheel_colors_hash = 0;
+        LiftedWindowView lifted_view = {};
+        std::wstring transient_center_label_text = {};
+        std::wstring toolbar_tooltip_text = {};
+        std::wstring draft_text_font_family = {};
+        std::vector<ToolbarButtonState> toolbar_buttons = {};
+        std::vector<core::RectPx> freehand_live_clips = {};
+        std::vector<core::RectPx> frozen_draft_clips = {};
+        std::vector<core::RectPx> edit_clips = {};
+        std::vector<core::RectPx> draft_text_selection_rects = {};
+        std::vector<core::SpellError> draft_text_spell_errors = {};
+        std::vector<core::TextRun> draft_text_runs = {};
+        std::optional<size_t> wheel_selected_segment = std::nullopt;
+        std::optional<size_t> wheel_hovered_segment = std::nullopt;
+        size_t wheel_segment_count = 0;
+        int vd_width = 0;
+        int vd_height = 0;
+        core::RectPx final_selection = {};
+        core::RectPx live_rect = {};
+        core::RectPx annotation_selection_live_rect = {};
+        core::RectPx cursor_preview_bounds = {};
+        core::RectPx draft_annotation_bounds = {};
+        core::RectPx draft_text_bounds = {};
+        core::RectPx draft_text_caret_rect = {};
+        core::PointPx cursor_client_px = {};
+        core::PointPx guide_point_px = {};
+        core::PointPx wheel_center_px = {};
+        core::PointPx draft_text_origin = {};
+        std::optional<core::RectPx> selected_annotation_bounds = std::nullopt;
+        std::optional<core::RectPx> hovered_toolbar_bounds = std::nullopt;
+        std::optional<core::SizePx> selection_size_override = std::nullopt;
+        std::optional<int32_t> brush_cursor_preview_width_px = std::nullopt;
+        std::optional<int32_t> square_cursor_preview_width_px = std::nullopt;
+        std::optional<int32_t> arrow_cursor_preview_width_px = std::nullopt;
+        int32_t marquee_phase_px = 0;
+        int32_t highlighter_wheel_opacity_percent = 0;
+        int32_t draft_text_point_size = 0;
+        COLORREF highlighter_wheel_color = 0;
+        COLORREF draft_text_color = 0;
+        float wheel_ring_angle_offset = 0.f;
+        std::optional<core::SelectionHandle> highlight_handle = std::nullopt;
+        std::optional<core::TextWheelHubSide> text_wheel_hovered_hub = std::nullopt;
+        std::optional<core::HighlighterWheelHubSide> highlighter_wheel_hovered_hub =
+            std::nullopt;
+        core::TextWheelMode text_wheel_active_mode = core::TextWheelMode::Color;
+        core::HighlighterWheelMode highlighter_wheel_active_mode =
+            core::HighlighterWheelMode::Color;
+        bool valid = false;
+        bool top_layer_visible = false;
+        bool dragging = false;
+        bool handle_dragging = false;
+        bool move_dragging = false;
+        bool modifier_preview = false;
+        bool annotation_editing = false;
+        bool annotation_selection_dragging = false;
+        bool show_cursor_guides = false;
+        bool show_selection_size_side_labels = true;
+        bool show_selection_size_center_label = true;
+        bool show_offscreen_capture_note = false;
+        bool show_selection_wheel = false;
+        bool selection_wheel_has_style_hub = false;
+        bool selection_wheel_has_highlighter_hub = false;
+        bool selection_wheel_clamp_nav = false;
+        bool has_text_cursor_preview = false;
+        bool had_freehand_draft = false;
+        bool had_frozen_draft = false;
+        bool had_edit_region = false;
+        bool had_dynamic_draft = false;
+        bool had_draft_text = false;
+        bool draft_text_insert_mode = true;
+        bool draft_text_blink_visible = true;
+    };
+    LastFrameSnapshot last_frame_snapshot = {};
 
     // Member order keeps clang-analyzer-optin.performance.Padding quiet: 8-byte-aligned
     // members above, then 4-byte-aligned, then 1-byte-aligned.
     float target_dpi = kDefaultTargetDpi;
+    int cache_width = 0;
+    int cache_height = 0;
     core::RectPx frozen_selection = {}; // the selection frozen_bitmap was built with
     // An obfuscate could not be drawn since the last frame: Paint_d2d_frame reports
     // D2DFrameStatus::DrawFailed (and clears it) instead of showing the frame.
@@ -327,8 +513,18 @@ struct D2DOverlayResources final {
     // Create device-dependent shared resources (brushes, stroke styles, text formats).
     [[nodiscard]] bool Create_shared_resources();
 
-    // Create the annotations and frozen off-screen bitmap render targets.
+    // Create the annotations and frozen off-screen bitmap render targets. Optional
+    // scratch targets (draft stroke, highlighter base, edit below) are allocated lazily
+    // on first use.
     [[nodiscard]] bool Create_cache_targets(int width, int height);
+    [[nodiscard]] bool Ensure_draft_stroke_rt();
+    [[nodiscard]] bool Ensure_draft_stroke_body_rt();
+    [[nodiscard]] bool Ensure_base_composite_bitmap();
+    [[nodiscard]] bool Ensure_edit_below_bitmap();
+
+    // Clears external bitmap inputs from shared D2D effects so replaced screenshots,
+    // lifted captures, and scratch bitmaps release GPU memory immediately.
+    void Clear_effect_inputs() noexcept;
 
     // Upload toolbar glyph alpha masks as D2D bitmaps, indexed by
     // OverlayToolbarGlyphId. Null entries are skipped.
@@ -337,8 +533,12 @@ struct D2DOverlayResources final {
     [[nodiscard]] ID2D1Bitmap *
     Toolbar_glyph_bitmap(OverlayToolbarGlyphId glyph) const noexcept;
 
-    // Mark annotations cache (and frozen cache) dirty.
+    // Mark annotations cache (and frozen cache) dirty while retaining valid per-item
+    // bitmap uploads across edits/commits/undos.
     void Invalidate_annotations() noexcept;
+
+    // Drops all cached per-annotation bitmaps (used on device loss or draw failure).
+    void Clear_annotation_bitmap_caches() noexcept;
 
     // Mark only the frozen cache dirty (annotations are still valid).
     void Invalidate_frozen() noexcept;

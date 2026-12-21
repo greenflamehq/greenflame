@@ -21,22 +21,17 @@ static_assert(static_cast<uint64_t>(kObfuscateMaxBlockSize) * kObfuscateMaxBlock
 }
 
 struct BlurScratch {
-    // Shared prefix-sum arrays for horizontal and vertical passes (both use these
-    // sequentially). Sized to max(width_px, height_px) + 1 of the largest region
-    // seen. Index 0 is always 0: zero-initialised at construction, never written by
-    // the prefix accumulation loop.
-    std::vector<uint64_t> prefix_b;
-    std::vector<uint64_t> prefix_g;
-    std::vector<uint64_t> prefix_r;
-    std::vector<uint64_t> prefix_a;
+    // Row-major running column sums for vertical box blur (4 channels per pixel).
+    std::vector<uint32_t> col_sums_u32;
 
-    // Double-precision prefix sums and float intermediate planes for non-solid
-    // holed blur (preserves fractional coverage across all four passes without
-    // uint8 truncation to 0).
+    // Double-precision prefix sums, column sums, and float intermediate planes for
+    // non-solid holed blur (preserves fractional coverage across all four passes
+    // without uint8 truncation to 0).
     std::vector<double> prefix_fb;
     std::vector<double> prefix_fg;
     std::vector<double> prefix_fr;
     std::vector<double> prefix_fa;
+    std::vector<double> col_sums_f;
     std::vector<float> float_horizontal;
     std::vector<float> float_vertical;
 
@@ -44,6 +39,26 @@ struct BlurScratch {
     BgraBitmap horizontal;
     BgraBitmap vertical;
 };
+
+constexpr uint32_t kMaxReciprocalDivisor = 4096u;
+constexpr unsigned kReciprocalShift = 32u;
+
+[[nodiscard]] constexpr uint64_t Reciprocal_for_count(uint32_t count) noexcept {
+    return ((uint64_t{1} << kReciprocalShift) + static_cast<uint64_t>(count) - 1ull) /
+           static_cast<uint64_t>(count);
+}
+
+[[nodiscard]] constexpr uint8_t Divide_sum_u8(uint32_t sum, uint32_t count,
+                                              uint64_t recip) noexcept {
+    if (count == 1u) {
+        return static_cast<uint8_t>(sum);
+    }
+    if (count < kMaxReciprocalDivisor) {
+        return static_cast<uint8_t>((static_cast<uint64_t>(sum) * recip) >>
+                                    kReciprocalShift);
+    }
+    return static_cast<uint8_t>(sum / count);
+}
 
 template <typename T> void Secure_zero_and_release(std::vector<T> &vec) noexcept {
     try {
@@ -87,52 +102,75 @@ void Box_blur_horizontal(BgraBitmap const &source, int32_t radius,
         return;
     }
 
-    BlurScratch &scratch = Get_blur_scratch();
-    size_t const required_prefix = static_cast<size_t>(source.width_px) + 1u;
-    if (scratch.prefix_b.size() < required_prefix) {
-        scratch.prefix_b.resize(required_prefix);
-        scratch.prefix_g.resize(required_prefix);
-        scratch.prefix_r.resize(required_prefix);
-        scratch.prefix_a.resize(required_prefix);
-    }
+    int32_t const width = source.width_px;
+    int32_t const height = source.height_px;
+    size_t const src_stride = static_cast<size_t>(source.row_bytes);
+    size_t const dst_stride = static_cast<size_t>(destination.row_bytes);
+    size_t const row_bytes_used = static_cast<size_t>(Bytes_per_row(width));
+    std::span<const uint8_t> const src_all = source.premultiplied_bgra;
+    std::span<uint8_t> const dst_all = destination.premultiplied_bgra;
+    int32_t const init_end = std::min(width - 1, radius);
+    int32_t const interior_start = std::min(width, radius + 1);
+    int32_t const interior_end = std::max(interior_start, width - radius);
+    uint32_t const full_count = static_cast<uint32_t>(radius) * 2u + 1u;
+    uint64_t const full_recip = Reciprocal_for_count(full_count);
 
-    for (int32_t y = 0; y < source.height_px; ++y) {
-        // Index 0 is permanently 0 (set at construction, never written by this loop).
-        for (int32_t x = 0; x < source.width_px; ++x) {
-            size_t const offset = Pixel_offset(x, y, source.row_bytes);
-            size_t const prefix_index = static_cast<size_t>(x) + 1u;
-            scratch.prefix_b[prefix_index] =
-                scratch.prefix_b[prefix_index - 1u] + source.premultiplied_bgra[offset];
-            scratch.prefix_g[prefix_index] = scratch.prefix_g[prefix_index - 1u] +
-                                             source.premultiplied_bgra[offset + 1u];
-            scratch.prefix_r[prefix_index] = scratch.prefix_r[prefix_index - 1u] +
-                                             source.premultiplied_bgra[offset + 2u];
-            scratch.prefix_a[prefix_index] =
-                scratch.prefix_a[prefix_index - 1u] +
-                source.premultiplied_bgra[offset + kAlphaChannelOffset];
+    for (int32_t y = 0; y < height; ++y) {
+        std::span<const uint8_t> const src_row =
+            src_all.subspan(static_cast<size_t>(y) * src_stride, row_bytes_used);
+        std::span<uint8_t> const dst_row =
+            dst_all.subspan(static_cast<size_t>(y) * dst_stride, row_bytes_used);
+
+        std::array<uint32_t, kChannelsPerPixel> sum = {};
+        for (int32_t x = 0; x <= init_end; ++x) {
+            size_t const at = static_cast<size_t>(x) * kChannelsPerPixel;
+            for (size_t c = 0; c < kChannelsPerPixel; ++c) {
+                sum[c] += src_row[at + c];
+            }
         }
 
-        for (int32_t x = 0; x < source.width_px; ++x) {
+        auto write_edge_pixel = [&](int32_t x) noexcept {
+            if (x > 0) {
+                if (x + radius < width) {
+                    size_t const add_at =
+                        static_cast<size_t>(x + radius) * kChannelsPerPixel;
+                    for (size_t c = 0; c < kChannelsPerPixel; ++c) {
+                        sum[c] += src_row[add_at + c];
+                    }
+                }
+                if (x - radius - 1 >= 0) {
+                    size_t const sub_at =
+                        static_cast<size_t>(x - radius - 1) * kChannelsPerPixel;
+                    for (size_t c = 0; c < kChannelsPerPixel; ++c) {
+                        sum[c] -= src_row[sub_at + c];
+                    }
+                }
+            }
             int32_t const start_x = std::max(0, x - radius);
-            int32_t const end_x = std::min(source.width_px - 1, x + radius);
-            uint64_t const sample_count = static_cast<uint64_t>(end_x - start_x) + 1u;
-            size_t const start_index = static_cast<size_t>(start_x);
-            size_t const end_index = static_cast<size_t>(end_x) + 1u;
-            size_t const offset = Pixel_offset(x, y, destination.row_bytes);
+            int32_t const end_x = std::min(width - 1, x + radius);
+            uint32_t const count = static_cast<uint32_t>(end_x - start_x) + 1u;
+            uint64_t const recip = Reciprocal_for_count(count);
+            size_t const out_at = static_cast<size_t>(x) * kChannelsPerPixel;
+            for (size_t c = 0; c < kChannelsPerPixel; ++c) {
+                dst_row[out_at + c] = Divide_sum_u8(sum[c], count, recip);
+            }
+        };
 
-            destination.premultiplied_bgra[offset] = static_cast<uint8_t>(
-                (scratch.prefix_b[end_index] - scratch.prefix_b[start_index]) /
-                sample_count);
-            destination.premultiplied_bgra[offset + 1u] = static_cast<uint8_t>(
-                (scratch.prefix_g[end_index] - scratch.prefix_g[start_index]) /
-                sample_count);
-            destination.premultiplied_bgra[offset + 2u] = static_cast<uint8_t>(
-                (scratch.prefix_r[end_index] - scratch.prefix_r[start_index]) /
-                sample_count);
-            destination.premultiplied_bgra[offset + kAlphaChannelOffset] =
-                static_cast<uint8_t>(
-                    (scratch.prefix_a[end_index] - scratch.prefix_a[start_index]) /
-                    sample_count);
+        for (int32_t x = 0; x < interior_start; ++x) {
+            write_edge_pixel(x);
+        }
+        for (int32_t x = interior_start; x < interior_end; ++x) {
+            size_t const add_at = static_cast<size_t>(x + radius) * kChannelsPerPixel;
+            size_t const sub_at =
+                static_cast<size_t>(x - radius - 1) * kChannelsPerPixel;
+            size_t const out_at = static_cast<size_t>(x) * kChannelsPerPixel;
+            for (size_t c = 0; c < kChannelsPerPixel; ++c) {
+                sum[c] = sum[c] + src_row[add_at + c] - src_row[sub_at + c];
+                dst_row[out_at + c] = Divide_sum_u8(sum[c], full_count, full_recip);
+            }
+        }
+        for (int32_t x = interior_end; x < width; ++x) {
+            write_edge_pixel(x);
         }
     }
 }
@@ -149,52 +187,98 @@ void Box_blur_vertical(BgraBitmap const &source, int32_t radius,
         return;
     }
 
+    int32_t const width = source.width_px;
+    int32_t const height = source.height_px;
+    size_t const src_stride = static_cast<size_t>(source.row_bytes);
+    size_t const dst_stride = static_cast<size_t>(destination.row_bytes);
+    size_t const row_bytes_used = static_cast<size_t>(Bytes_per_row(width));
+    std::span<const uint8_t> const src_all = source.premultiplied_bgra;
+    std::span<uint8_t> const dst_all = destination.premultiplied_bgra;
+
     BlurScratch &scratch = Get_blur_scratch();
-    size_t const required_prefix = static_cast<size_t>(source.height_px) + 1u;
-    if (scratch.prefix_b.size() < required_prefix) {
-        scratch.prefix_b.resize(required_prefix);
-        scratch.prefix_g.resize(required_prefix);
-        scratch.prefix_r.resize(required_prefix);
-        scratch.prefix_a.resize(required_prefix);
+    if (scratch.col_sums_u32.size() < row_bytes_used) {
+        scratch.col_sums_u32.resize(row_bytes_used);
+    }
+    std::span<uint32_t> const col_sums =
+        std::span(scratch.col_sums_u32).first(row_bytes_used);
+    std::ranges::fill(col_sums, 0u);
+
+    int32_t const init_end = std::min(height - 1, radius);
+    for (int32_t row = 0; row <= init_end; ++row) {
+        std::span<const uint8_t> const src_row =
+            src_all.subspan(static_cast<size_t>(row) * src_stride, row_bytes_used);
+        for (size_t i = 0; i < row_bytes_used; ++i) {
+            col_sums[i] += src_row[i];
+        }
     }
 
-    for (int32_t x = 0; x < source.width_px; ++x) {
-        // Index 0 is permanently 0 (set at construction, never written by this loop).
-        for (int32_t y = 0; y < source.height_px; ++y) {
-            size_t const offset = Pixel_offset(x, y, source.row_bytes);
-            size_t const prefix_index = static_cast<size_t>(y) + 1u;
-            scratch.prefix_b[prefix_index] =
-                scratch.prefix_b[prefix_index - 1u] + source.premultiplied_bgra[offset];
-            scratch.prefix_g[prefix_index] = scratch.prefix_g[prefix_index - 1u] +
-                                             source.premultiplied_bgra[offset + 1u];
-            scratch.prefix_r[prefix_index] = scratch.prefix_r[prefix_index - 1u] +
-                                             source.premultiplied_bgra[offset + 2u];
-            scratch.prefix_a[prefix_index] =
-                scratch.prefix_a[prefix_index - 1u] +
-                source.premultiplied_bgra[offset + kAlphaChannelOffset];
+    for (int32_t y = 0; y < height; ++y) {
+        int32_t const start_y = std::max(0, y - radius);
+        int32_t const end_y = std::min(height - 1, y + radius);
+        uint32_t const count = static_cast<uint32_t>(end_y - start_y) + 1u;
+        uint64_t const recip = Reciprocal_for_count(count);
+        std::span<uint8_t> const dst_row =
+            dst_all.subspan(static_cast<size_t>(y) * dst_stride, row_bytes_used);
+
+        bool const has_add = (y > 0) && (y + radius < height);
+        bool const has_sub = (y > 0) && (y - radius - 1 >= 0);
+
+        if (has_add && has_sub) {
+            std::span<const uint8_t> const add_row = src_all.subspan(
+                static_cast<size_t>(y + radius) * src_stride, row_bytes_used);
+            std::span<const uint8_t> const sub_row = src_all.subspan(
+                static_cast<size_t>(y - radius - 1) * src_stride, row_bytes_used);
+            if (count == 1u) {
+                for (size_t i = 0; i < row_bytes_used; ++i) {
+                    uint32_t const s = col_sums[i] + add_row[i] - sub_row[i];
+                    col_sums[i] = s;
+                    dst_row[i] = static_cast<uint8_t>(s);
+                }
+            } else if (count < kMaxReciprocalDivisor) {
+                for (size_t i = 0; i < row_bytes_used; ++i) {
+                    uint32_t const s = col_sums[i] + add_row[i] - sub_row[i];
+                    col_sums[i] = s;
+                    dst_row[i] = static_cast<uint8_t>(
+                        (static_cast<uint64_t>(s) * recip) >> kReciprocalShift);
+                }
+            } else {
+                for (size_t i = 0; i < row_bytes_used; ++i) {
+                    uint32_t const s = col_sums[i] + add_row[i] - sub_row[i];
+                    col_sums[i] = s;
+                    dst_row[i] = static_cast<uint8_t>(s / count);
+                }
+            }
+            continue;
         }
 
-        for (int32_t y = 0; y < source.height_px; ++y) {
-            int32_t const start_y = std::max(0, y - radius);
-            int32_t const end_y = std::min(source.height_px - 1, y + radius);
-            uint64_t const sample_count = static_cast<uint64_t>(end_y - start_y) + 1u;
-            size_t const start_index = static_cast<size_t>(start_y);
-            size_t const end_index = static_cast<size_t>(end_y) + 1u;
-            size_t const offset = Pixel_offset(x, y, destination.row_bytes);
+        if (has_add) {
+            std::span<const uint8_t> const add_row = src_all.subspan(
+                static_cast<size_t>(y + radius) * src_stride, row_bytes_used);
+            for (size_t i = 0; i < row_bytes_used; ++i) {
+                col_sums[i] += add_row[i];
+            }
+        }
+        if (has_sub) {
+            std::span<const uint8_t> const sub_row = src_all.subspan(
+                static_cast<size_t>(y - radius - 1) * src_stride, row_bytes_used);
+            for (size_t i = 0; i < row_bytes_used; ++i) {
+                col_sums[i] -= sub_row[i];
+            }
+        }
 
-            destination.premultiplied_bgra[offset] = static_cast<uint8_t>(
-                (scratch.prefix_b[end_index] - scratch.prefix_b[start_index]) /
-                sample_count);
-            destination.premultiplied_bgra[offset + 1u] = static_cast<uint8_t>(
-                (scratch.prefix_g[end_index] - scratch.prefix_g[start_index]) /
-                sample_count);
-            destination.premultiplied_bgra[offset + 2u] = static_cast<uint8_t>(
-                (scratch.prefix_r[end_index] - scratch.prefix_r[start_index]) /
-                sample_count);
-            destination.premultiplied_bgra[offset + kAlphaChannelOffset] =
-                static_cast<uint8_t>(
-                    (scratch.prefix_a[end_index] - scratch.prefix_a[start_index]) /
-                    sample_count);
+        if (count == 1u) {
+            for (size_t i = 0; i < row_bytes_used; ++i) {
+                dst_row[i] = static_cast<uint8_t>(col_sums[i]);
+            }
+        } else if (count < kMaxReciprocalDivisor) {
+            for (size_t i = 0; i < row_bytes_used; ++i) {
+                dst_row[i] = static_cast<uint8_t>(
+                    (static_cast<uint64_t>(col_sums[i]) * recip) >> kReciprocalShift);
+            }
+        } else {
+            for (size_t i = 0; i < row_bytes_used; ++i) {
+                dst_row[i] = static_cast<uint8_t>(col_sums[i] / count);
+            }
         }
     }
 }
@@ -464,41 +548,66 @@ void Blur_present_pixels(BgraBitmap const &source, BgraBitmap &result) {
         }
     }
 
+    size_t const row_floats = width_u * static_cast<size_t>(kChannelsPerPixel);
+    if (scratch.col_sums_f.size() < row_floats) {
+        scratch.col_sums_f.resize(row_floats);
+    }
+
     auto vertical_float_pass = [&](std::span<const float> src,
                                    std::span<float> dst) noexcept {
-        for (int32_t x = 0; x < width; ++x) {
-            for (int32_t y = 0; y < height; ++y) {
-                size_t const at = float_offset(x, y);
-                size_t const p = static_cast<size_t>(y) + 1u;
-                scratch.prefix_fb[p] =
-                    scratch.prefix_fb[p - 1u] + static_cast<double>(src[at]);
-                scratch.prefix_fg[p] =
-                    scratch.prefix_fg[p - 1u] + static_cast<double>(src[at + 1u]);
-                scratch.prefix_fr[p] =
-                    scratch.prefix_fr[p - 1u] + static_cast<double>(src[at + 2u]);
-                scratch.prefix_fa[p] =
-                    scratch.prefix_fa[p - 1u] +
-                    static_cast<double>(src[at + kAlphaChannelOffset]);
+        std::span<double> const col_sums =
+            std::span(scratch.col_sums_f).first(row_floats);
+        std::ranges::fill(col_sums, 0.0);
+
+        int32_t const init_end = std::min(height - 1, radius);
+        for (int32_t row = 0; row <= init_end; ++row) {
+            std::span<const float> const src_row =
+                src.subspan(static_cast<size_t>(row) * row_floats, row_floats);
+            for (size_t i = 0; i < row_floats; ++i) {
+                col_sums[i] += static_cast<double>(src_row[i]);
             }
-            for (int32_t y = 0; y < height; ++y) {
-                size_t const start_index = static_cast<size_t>(std::max(0, y - radius));
-                size_t const end_index =
-                    static_cast<size_t>(std::min(height - 1, y + radius)) + 1u;
-                double const inv_count =
-                    1.0 / static_cast<double>(end_index - start_index);
-                size_t const dst_at = float_offset(x, y);
-                dst[dst_at] = static_cast<float>(
-                    (scratch.prefix_fb[end_index] - scratch.prefix_fb[start_index]) *
-                    inv_count);
-                dst[dst_at + 1u] = static_cast<float>(
-                    (scratch.prefix_fg[end_index] - scratch.prefix_fg[start_index]) *
-                    inv_count);
-                dst[dst_at + 2u] = static_cast<float>(
-                    (scratch.prefix_fr[end_index] - scratch.prefix_fr[start_index]) *
-                    inv_count);
-                dst[dst_at + kAlphaChannelOffset] = static_cast<float>(
-                    (scratch.prefix_fa[end_index] - scratch.prefix_fa[start_index]) *
-                    inv_count);
+        }
+
+        for (int32_t y = 0; y < height; ++y) {
+            int32_t const start_y = std::max(0, y - radius);
+            int32_t const end_y = std::min(height - 1, y + radius);
+            double const inv_count = 1.0 / static_cast<double>(end_y - start_y + 1);
+            std::span<float> const dst_row =
+                dst.subspan(static_cast<size_t>(y) * row_floats, row_floats);
+
+            bool const has_add = (y > 0) && (y + radius < height);
+            bool const has_sub = (y > 0) && (y - radius - 1 >= 0);
+
+            if (has_add && has_sub) {
+                std::span<const float> const add_row = src.subspan(
+                    static_cast<size_t>(y + radius) * row_floats, row_floats);
+                std::span<const float> const sub_row = src.subspan(
+                    static_cast<size_t>(y - radius - 1) * row_floats, row_floats);
+                for (size_t i = 0; i < row_floats; ++i) {
+                    double const s = col_sums[i] + static_cast<double>(add_row[i]) -
+                                     static_cast<double>(sub_row[i]);
+                    col_sums[i] = s;
+                    dst_row[i] = static_cast<float>(std::max(0.0, s) * inv_count);
+                }
+                continue;
+            }
+
+            if (has_add) {
+                std::span<const float> const add_row = src.subspan(
+                    static_cast<size_t>(y + radius) * row_floats, row_floats);
+                for (size_t i = 0; i < row_floats; ++i) {
+                    col_sums[i] += static_cast<double>(add_row[i]);
+                }
+            }
+            if (has_sub) {
+                std::span<const float> const sub_row = src.subspan(
+                    static_cast<size_t>(y - radius - 1) * row_floats, row_floats);
+                for (size_t i = 0; i < row_floats; ++i) {
+                    col_sums[i] -= static_cast<double>(sub_row[i]);
+                }
+            }
+            for (size_t i = 0; i < row_floats; ++i) {
+                dst_row[i] = static_cast<float>(std::max(0.0, col_sums[i]) * inv_count);
             }
         }
     };
@@ -618,14 +727,12 @@ bool BgraBitmap::Is_valid() const noexcept {
 
 void Clear_obfuscate_blur_scratch() noexcept {
     BlurScratch &scratch = Get_blur_scratch();
-    Secure_zero_and_release(scratch.prefix_b);
-    Secure_zero_and_release(scratch.prefix_g);
-    Secure_zero_and_release(scratch.prefix_r);
-    Secure_zero_and_release(scratch.prefix_a);
+    Secure_zero_and_release(scratch.col_sums_u32);
     Secure_zero_and_release(scratch.prefix_fb);
     Secure_zero_and_release(scratch.prefix_fg);
     Secure_zero_and_release(scratch.prefix_fr);
     Secure_zero_and_release(scratch.prefix_fa);
+    Secure_zero_and_release(scratch.col_sums_f);
     Secure_zero_and_release(scratch.float_horizontal);
     Secure_zero_and_release(scratch.float_vertical);
     Secure_zero_and_release(scratch.horizontal.premultiplied_bgra);
@@ -636,6 +743,11 @@ void Clear_obfuscate_blur_scratch() noexcept {
     scratch.vertical.width_px = 0;
     scratch.vertical.height_px = 0;
     scratch.vertical.row_bytes = 0;
+}
+
+uint64_t Next_shared_pixel_buffer_id() noexcept {
+    static std::atomic<uint64_t> next_id{1u};
+    return next_id.fetch_add(1u, std::memory_order_relaxed);
 }
 
 int32_t Clamp_obfuscate_block_size(int32_t block_size) noexcept {
@@ -729,15 +841,15 @@ void Set_obfuscate_raster(ObfuscateAnnotation &annotation, BgraBitmap raster) no
     annotation.bitmap_width_px = raster.width_px;
     annotation.bitmap_height_px = raster.height_px;
     annotation.bitmap_row_bytes = raster.row_bytes;
-    annotation.premultiplied_bgra = std::move(raster.premultiplied_bgra);
-    annotation.raster_hash = Hash_raster_pixels(annotation.premultiplied_bgra);
+    annotation.raster_hash = Hash_raster_pixels(raster.premultiplied_bgra);
+    annotation.premultiplied_bgra.Assign(std::move(raster.premultiplied_bgra));
 }
 
 ObfuscateRasterIdentity
 Obfuscate_raster_identity(ObfuscateAnnotation const &annotation) noexcept {
     return ObfuscateRasterIdentity{
-        .data = annotation.premultiplied_bgra.data(),
-        .size = annotation.premultiplied_bgra.size(),
+        .data = annotation.premultiplied_bgra.Data(),
+        .size = annotation.premultiplied_bgra.Size(),
         .width_px = annotation.bitmap_width_px,
         .height_px = annotation.bitmap_height_px,
         .hash = annotation.raster_hash,

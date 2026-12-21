@@ -121,7 +121,7 @@ class FakeTextLayoutEngine final : public ITextLayoutEngine {
         annotation.bitmap_width_px = std::max(0, annotation.visual_bounds.Width());
         annotation.bitmap_height_px = std::max(0, annotation.visual_bounds.Height());
         annotation.bitmap_row_bytes = annotation.bitmap_width_px * 4;
-        annotation.premultiplied_bgra.assign(
+        annotation.premultiplied_bgra.Assign(
             static_cast<size_t>(annotation.bitmap_row_bytes) *
                 static_cast<size_t>(annotation.bitmap_height_px),
             0);
@@ -132,7 +132,7 @@ class FakeTextLayoutEngine final : public ITextLayoutEngine {
         annotation.bitmap_width_px = d;
         annotation.bitmap_height_px = d;
         annotation.bitmap_row_bytes = d * 4;
-        annotation.premultiplied_bgra.assign(
+        annotation.premultiplied_bgra.Assign(
             static_cast<size_t>(d) * static_cast<size_t>(d) * 4u, 0);
     }
 };

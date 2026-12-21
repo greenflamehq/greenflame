@@ -41,6 +41,59 @@ constexpr float kSpellSquiggleAmplitudePx = 2.0f;
 constexpr float kSpellSquiggleHalfPeriodPx = 2.0f;
 constexpr float kSpellSquiggleStrokeWidthPx = 1.0f;
 constexpr UINT32 kSpellSquiggleHitTestInitialCapacity = 8u;
+constexpr int32_t kEditDirtyBoundsMarginPx = 4;
+constexpr int32_t kSelectionChromeDirtyMarginPx = 256;
+constexpr int32_t kCursorGuideDirtyRadiusPx = 320;
+constexpr int32_t kToolbarTooltipDirtyHalfWidthPx = 320;
+constexpr int32_t kToolbarTooltipDirtyHeightPx = 64;
+constexpr int32_t kDraftTextDirtyPaddingPx = 64;
+constexpr int32_t kHandleHighlightDirtyMarginPx = 16;
+constexpr float kWheelDirtyExtraMarginPx = 8.f;
+constexpr float kWheelAngleHalfCircleDeg = 180.f;
+constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
+
+[[nodiscard]] constexpr bool Float_equal(float a, float b) noexcept {
+    return !(a < b) && !(a > b);
+}
+
+[[nodiscard]] uint64_t Hash_color_span(std::span<const COLORREF> colors) noexcept {
+    constexpr uint64_t fnv_offset = 14695981039346656037ull;
+    constexpr uint64_t fnv_prime = 1099511628211ull;
+    uint64_t hash = fnv_offset;
+    for (COLORREF const color : colors) {
+        hash ^= static_cast<uint64_t>(color);
+        hash *= fnv_prime;
+    }
+    hash ^= static_cast<uint64_t>(colors.size());
+    hash *= fnv_prime;
+    return hash;
+}
+
+[[nodiscard]] core::RectPx Grow_rect_px(core::RectPx rect, int32_t margin_px) noexcept {
+    if (rect.Is_empty()) {
+        return {};
+    }
+    core::RectPx const norm = rect.Normalized();
+    return core::RectPx::From_ltrb(norm.left - margin_px, norm.top - margin_px,
+                                   norm.right + margin_px, norm.bottom + margin_px);
+}
+
+[[nodiscard]] bool Rect_contains_rect(core::RectPx outer, core::RectPx inner) noexcept {
+    return !outer.Is_empty() && !inner.Is_empty() && inner.left >= outer.left &&
+           inner.top >= outer.top && inner.right <= outer.right &&
+           inner.bottom <= outer.bottom;
+}
+
+[[nodiscard]] D2D1::Matrix3x2F
+Compose_translation_before(D2D1_MATRIX_3X2_F const &existing, float tx,
+                           float ty) noexcept {
+    D2D1::Matrix3x2F const translation = D2D1::Matrix3x2F::Translation(tx, ty);
+    D2D1::Matrix3x2F combined;
+    D2D1::Matrix3x2F::ReinterpretBaseType(&combined)->SetProduct(
+        *D2D1::Matrix3x2F::ReinterpretBaseType(&translation),
+        *D2D1::Matrix3x2F::ReinterpretBaseType(&existing));
+    return combined;
+}
 
 // The desktop pixels outside selection, as up to four non-overlapping bands (empty
 // bands are empty rects). With no visible selection, the first band is the whole
@@ -539,36 +592,139 @@ void Apply_styled_ranges(IDWriteTextLayout *layout,
 }
 
 [[nodiscard]] bool
-Build_draft_text_layout(D2DOverlayResources &res,
+Ensure_draft_text_cache(D2DOverlayResources &res,
                         core::TextAnnotation const &annotation,
                         std::array<std::wstring_view, 4> const &font_families,
-                        Microsoft::WRL::ComPtr<IDWriteTextFormat> &format,
-                        Microsoft::WRL::ComPtr<IDWriteTextLayout> &layout,
-                        DraftTextLayoutData &layout_data) {
+                        std::span<const core::SpellError> spell_errors) {
     if (!res.dwrite_factory) {
         return false;
     }
 
-    layout_data = Build_text_layout_data(annotation.runs);
-    if (layout_data.text.empty()) {
-        return false;
-    }
-
+    D2DOverlayResources::DraftTextPaintCache &cache = res.draft_text_cache;
     std::wstring_view const family =
         Resolve_text_font_family(annotation.base_style, font_families);
-    format = Create_text_format(res.dwrite_factory.Get(), family,
-                                static_cast<float>(annotation.base_style.point_size));
-    if (!format) {
+    bool const layout_matches = cache.layout_valid && cache.layout != nullptr &&
+                                cache.font_family == family &&
+                                cache.point_size == annotation.base_style.point_size &&
+                                cache.runs == annotation.runs;
+
+    if (!layout_matches) {
+        cache.layout_valid = false;
+        cache.squiggle_valid = false;
+        cache.squiggle_geometry.Reset();
+        cache.layout.Reset();
+        cache.format.Reset();
+        cache.layout_width = 0.f;
+        cache.layout_height = 0.f;
+
+        DraftTextLayoutData const layout_data = Build_text_layout_data(annotation.runs);
+        if (layout_data.text.empty()) {
+            cache.font_family.assign(family);
+            cache.point_size = annotation.base_style.point_size;
+            cache.runs = annotation.runs;
+            cache.layout_valid = true;
+            return false;
+        }
+
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> format =
+            Create_text_format(res.dwrite_factory.Get(), family,
+                               static_cast<float>(annotation.base_style.point_size));
+        if (!format) {
+            return false;
+        }
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout = Create_text_layout(
+            res.dwrite_factory.Get(), format.Get(), layout_data.text);
+        if (!layout) {
+            return false;
+        }
+        Apply_styled_ranges(layout.Get(), layout_data.styled_ranges);
+
+        DWRITE_TEXT_METRICS metrics{};
+        if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+            cache.layout_width = metrics.widthIncludingTrailingWhitespace;
+            cache.layout_height = metrics.height;
+        }
+        cache.font_family.assign(family);
+        cache.point_size = annotation.base_style.point_size;
+        cache.runs = annotation.runs;
+        cache.format = std::move(format);
+        cache.layout = std::move(layout);
+        cache.layout_valid = true;
+    }
+
+    if (!cache.layout) {
         return false;
     }
 
-    layout =
-        Create_text_layout(res.dwrite_factory.Get(), format.Get(), layout_data.text);
-    if (!layout) {
-        return false;
+    bool const squiggle_matches = cache.squiggle_valid &&
+                                  cache.squiggle_origin == annotation.origin &&
+                                  std::ranges::equal(cache.spell_errors, spell_errors);
+    if (!squiggle_matches) {
+        cache.squiggle_geometry.Reset();
+        cache.spell_errors.assign(spell_errors.begin(), spell_errors.end());
+        cache.squiggle_origin = annotation.origin;
+        cache.squiggle_valid = true;
+
+        if (!spell_errors.empty() && res.factory) {
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (SUCCEEDED(res.factory->CreatePathGeometry(path.GetAddressOf())) &&
+                SUCCEEDED(path->Open(sink.GetAddressOf()))) {
+                float const origin_x = static_cast<float>(annotation.origin.x);
+                float const origin_y = static_cast<float>(annotation.origin.y);
+                std::vector<DWRITE_HIT_TEST_METRICS> metrics(
+                    kSpellSquiggleHitTestInitialCapacity);
+                bool any_figure = false;
+                for (core::SpellError const &error : spell_errors) {
+                    if (error.length_utf16 <= 0) {
+                        continue;
+                    }
+                    auto const err_start = static_cast<UINT32>(error.start_utf16);
+                    auto const err_length = static_cast<UINT32>(error.length_utf16);
+                    UINT32 actual_count = 0;
+                    HRESULT hr = cache.layout->HitTestTextRange(
+                        err_start, err_length, origin_x, origin_y, metrics.data(),
+                        static_cast<UINT32>(metrics.size()), &actual_count);
+                    if (hr == E_NOT_SUFFICIENT_BUFFER) {
+                        metrics.resize(actual_count);
+                        hr = cache.layout->HitTestTextRange(
+                            err_start, err_length, origin_x, origin_y, metrics.data(),
+                            static_cast<UINT32>(metrics.size()), &actual_count);
+                    }
+                    if (FAILED(hr)) {
+                        continue;
+                    }
+                    for (UINT32 i = 0; i < actual_count; ++i) {
+                        DWRITE_HIT_TEST_METRICS const &m = metrics[i];
+                        float const y_base = m.top + m.height;
+                        float const x_end = m.left + m.width;
+                        float x = m.left;
+                        if (x >= x_end) {
+                            continue;
+                        }
+                        sink->BeginFigure(D2D1::Point2F(x, y_base),
+                                          D2D1_FIGURE_BEGIN_HOLLOW);
+                        bool going_up = true;
+                        while (x < x_end) {
+                            float const x_next =
+                                std::min(x + kSpellSquiggleHalfPeriodPx, x_end);
+                            float const y_to =
+                                going_up ? y_base - kSpellSquiggleAmplitudePx : y_base;
+                            sink->AddLine(D2D1::Point2F(x_next, y_to));
+                            x = x_next;
+                            going_up = !going_up;
+                        }
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        any_figure = true;
+                    }
+                }
+                if (SUCCEEDED(sink->Close()) && any_figure) {
+                    cache.squiggle_geometry = std::move(path);
+                }
+            }
+        }
     }
 
-    Apply_styled_ranges(layout.Get(), layout_data.styled_ranges);
     return true;
 }
 
@@ -583,63 +739,34 @@ void Draw_draft_text(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         With_alpha(kOverlayButtonFillColor, kDraftTextSelectionAlpha));
     for (core::RectPx const &selection_rect : input.draft_text_selection_rects) {
         if (!selection_rect.Is_empty()) {
-            rt->FillRectangle(Rect(selection_rect), res.solid_brush.Get());
+            D2D1_RECT_F const sel_rf = Rect(selection_rect);
+            if (Box_reaches_target(rt, sel_rf.left, sel_rf.top, sel_rf.right,
+                                   sel_rf.bottom)) {
+                rt->FillRectangle(sel_rf, res.solid_brush.Get());
+            }
         }
     }
 
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    DraftTextLayoutData layout_data{};
-    if (Build_draft_text_layout(res, *annotation, input.selection_wheel_font_families,
-                                format, layout, layout_data)) {
-        res.solid_brush->SetColor(Colorref_to_d2d(annotation->base_style.color));
-        rt->DrawTextLayout(Pt(annotation->origin), layout.Get(), res.solid_brush.Get());
+    if (Ensure_draft_text_cache(res, *annotation, input.selection_wheel_font_families,
+                                input.draft_text_spell_errors)) {
+        D2DOverlayResources::DraftTextPaintCache const &cache = res.draft_text_cache;
+        float const origin_x = static_cast<float>(annotation->origin.x);
+        float const origin_y = static_cast<float>(annotation->origin.y);
+        float const pad = static_cast<float>(kDraftTextDirtyPaddingPx);
+        bool const text_reaches =
+            cache.layout_width <= 0.f || cache.layout_height <= 0.f ||
+            Box_reaches_target(rt, origin_x - pad, origin_y - pad,
+                               origin_x + cache.layout_width + pad,
+                               origin_y + cache.layout_height + pad);
+        if (text_reaches) {
+            res.solid_brush->SetColor(Colorref_to_d2d(annotation->base_style.color));
+            rt->DrawTextLayout(Pt(annotation->origin), cache.layout.Get(),
+                               res.solid_brush.Get());
 
-        if (!input.draft_text_spell_errors.empty()) {
-            float const origin_x = static_cast<float>(annotation->origin.x);
-            float const origin_y = static_cast<float>(annotation->origin.y);
-            std::vector<DWRITE_HIT_TEST_METRICS> metrics(
-                kSpellSquiggleHitTestInitialCapacity);
-            res.solid_brush->SetColor(kSpellSquiggleColor);
-            for (core::SpellError const &error : input.draft_text_spell_errors) {
-                if (error.length_utf16 <= 0) {
-                    continue;
-                }
-                auto const err_start = static_cast<UINT32>(error.start_utf16);
-                auto const err_length = static_cast<UINT32>(error.length_utf16);
-                UINT32 actual_count = 0;
-                HRESULT hr = layout->HitTestTextRange(
-                    err_start, err_length, origin_x, origin_y, metrics.data(),
-                    static_cast<UINT32>(metrics.size()), &actual_count);
-                if (hr == E_NOT_SUFFICIENT_BUFFER) {
-                    metrics.resize(actual_count);
-                    hr = layout->HitTestTextRange(
-                        err_start, err_length, origin_x, origin_y, metrics.data(),
-                        static_cast<UINT32>(metrics.size()), &actual_count);
-                }
-                if (FAILED(hr)) {
-                    continue;
-                }
-                for (UINT32 i = 0; i < actual_count; ++i) {
-                    DWRITE_HIT_TEST_METRICS const &m = metrics[i];
-                    float const y_base = m.top + m.height;
-                    float const x_end = m.left + m.width;
-                    float x = m.left;
-                    bool going_up = true;
-                    while (x < x_end) {
-                        float const x_next =
-                            std::min(x + kSpellSquiggleHalfPeriodPx, x_end);
-                        float const y_from =
-                            going_up ? y_base : y_base - kSpellSquiggleAmplitudePx;
-                        float const y_to =
-                            going_up ? y_base - kSpellSquiggleAmplitudePx : y_base;
-                        rt->DrawLine(D2D1::Point2F(x, y_from),
-                                     D2D1::Point2F(x_next, y_to), res.solid_brush.Get(),
-                                     kSpellSquiggleStrokeWidthPx);
-                        x = x_next;
-                        going_up = !going_up;
-                    }
-                }
+            if (cache.squiggle_geometry) {
+                res.solid_brush->SetColor(kSpellSquiggleColor);
+                rt->DrawGeometry(cache.squiggle_geometry.Get(), res.solid_brush.Get(),
+                                 kSpellSquiggleStrokeWidthPx);
             }
         }
     }
@@ -648,11 +775,17 @@ void Draw_draft_text(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         return;
     }
 
+    D2D1_RECT_F const caret_rf = Rect(input.draft_text_caret_rect);
+    if (!Box_reaches_target(rt, caret_rf.left, caret_rf.top, caret_rf.right,
+                            caret_rf.bottom)) {
+        return;
+    }
+
     float const caret_alpha =
         input.draft_text_insert_mode ? 1.f : kDraftTextOverwriteCaretAlpha;
     res.solid_brush->SetColor(
         Colorref_to_d2d(annotation->base_style.color, caret_alpha));
-    rt->FillRectangle(Rect(input.draft_text_caret_rect), res.solid_brush.Get());
+    rt->FillRectangle(caret_rf, res.solid_brush.Get());
 }
 
 // ---------------------------------------------------------------------------
@@ -825,30 +958,44 @@ void Draw_magnifier(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     float const radius = mag_sz / 2.f;
     D2D1_POINT_2F const center = D2D1::Point2F(mag_lf + radius, mag_tf + radius);
 
-    // Build ellipse geometry for clipping.
-    Microsoft::WRL::ComPtr<ID2D1EllipseGeometry> ellipse_geo;
-    {
-        GREENFLAME_PROFILE_SCOPE("D2DPaint::Draw_magnifier::Create_clip_geometry");
-        if (FAILED(res.factory->CreateEllipseGeometry(
-                D2D1::Ellipse(center, radius, radius), ellipse_geo.GetAddressOf()))) {
-            return;
-        }
+    // Reuse the cached device-independent clip ellipse at (radius, radius).
+    if (!res.magnifier_clip_geometry &&
+        FAILED(res.factory->CreateEllipseGeometry(
+            D2D1::Ellipse(D2D1::Point2F(radius, radius), radius, radius),
+            res.magnifier_clip_geometry.ReleaseAndGetAddressOf()))) {
+        return;
     }
 
-    // Push clip layer.
-    Microsoft::WRL::ComPtr<ID2D1Layer> layer;
-    {
-        GREENFLAME_PROFILE_SCOPE("D2DPaint::Draw_magnifier::Create_clip_layer");
-        if (FAILED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
+    // Push a tight clip layer bounded to the magnifier box (no per-frame CreateLayer
+    // on ID2D1DeviceContext).
+    D2D1_RECT_F const mag_bounds =
+        D2D1::RectF(mag_lf, mag_tf, mag_lf + mag_sz, mag_tf + mag_sz);
+    D2D1_MATRIX_3X2_F const mask_transform =
+        D2D1::Matrix3x2F::Translation(mag_lf, mag_tf);
+    Microsoft::WRL::ComPtr<ID2D1DeviceContext> dc;
+    Microsoft::WRL::ComPtr<ID2D1Layer> fallback_layer;
+    if (SUCCEEDED(rt->QueryInterface(IID_PPV_ARGS(&dc)))) {
+        dc->PushLayer(
+            D2D1::LayerParameters1(mag_bounds, res.magnifier_clip_geometry.Get(),
+                                   D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, mask_transform),
+            nullptr);
+    } else {
+        if (FAILED(rt->CreateLayer(D2D1::SizeF(mag_sz, mag_sz),
+                                   fallback_layer.GetAddressOf()))) {
             return;
         }
+        D2D1_LAYER_PARAMETERS const layer_params =
+            D2D1::LayerParameters(mag_bounds, res.magnifier_clip_geometry.Get(),
+                                  D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, mask_transform);
+        rt->PushLayer(layer_params, fallback_layer.Get());
     }
-    D2D1_LAYER_PARAMETERS layer_params =
-        D2D1::LayerParameters(D2D1::InfiniteRect(), ellipse_geo.Get());
-    rt->PushLayer(layer_params, layer.Get());
 
-    // Checkerboard background (covers the full magnifier area, tiled from source).
-    {
+    // Checkerboard background: skipped completely when the opaque zoomed screenshot
+    // covers the entire magnifier; otherwise drawn in one FillRectangle with the
+    // wrapping checkerboard brush.
+    bool const full_sample_coverage = sample_l <= src_x && sample_t <= src_y &&
+                                      sample_r >= src_right && sample_b >= src_bottom;
+    if (!full_sample_coverage) {
         GREENFLAME_PROFILE_SCOPE("D2DPaint::Draw_magnifier::Checkerboard");
         constexpr int tile = 16; // kMagnifierCheckerTile
         int const tile_sx0 = src_x & ~1;
@@ -857,34 +1004,42 @@ void Draw_magnifier(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         int const my0 = (tile_sy0 - src_y) * kMagnifierZoom - half_zoom;
         int const base_tx = tile_sx0 / 2;
         int const base_ty = tile_sy0 / 2;
-        for (int ty = 0;; ++ty) {
-            int const my = my0 + ty * tile;
-            if (my >= kMagnifierSize) {
-                break;
-            }
-            int const cy0 = std::max(0, my);
-            int const cy1 = std::min(kMagnifierSize, my + tile);
-            if (cy1 <= cy0) {
-                continue;
-            }
-            for (int tx = 0;; ++tx) {
-                int const mx = mx0 + tx * tile;
-                if (mx >= kMagnifierSize) {
+        if (res.magnifier_checker_brush) {
+            int const parity_shift = (((base_tx + base_ty) & 1) != 0) ? tile : 0;
+            res.magnifier_checker_brush->SetTransform(D2D1::Matrix3x2F::Translation(
+                mag_lf + static_cast<float>(mx0 - parity_shift),
+                mag_tf + static_cast<float>(my0)));
+            rt->FillRectangle(mag_bounds, res.magnifier_checker_brush.Get());
+        } else {
+            for (int ty = 0;; ++ty) {
+                int const my = my0 + ty * tile;
+                if (my >= kMagnifierSize) {
                     break;
                 }
-                int const cx0 = std::max(0, mx);
-                int const cx1 = std::min(kMagnifierSize, mx + tile);
-                if (cx1 <= cx0) {
+                int const cy0 = std::max(0, my);
+                int const cy1 = std::min(kMagnifierSize, my + tile);
+                if (cy1 <= cy0) {
                     continue;
                 }
-                bool const dark = ((base_tx + tx + base_ty + ty) & 1) != 0;
-                res.solid_brush->SetColor(dark ? kMagnifierCheckerDark
-                                               : kMagnifierCheckerLight);
-                rt->FillRectangle(D2D1::RectF(mag_lf + static_cast<float>(cx0),
-                                              mag_tf + static_cast<float>(cy0),
-                                              mag_lf + static_cast<float>(cx1),
-                                              mag_tf + static_cast<float>(cy1)),
-                                  res.solid_brush.Get());
+                for (int tx = 0;; ++tx) {
+                    int const mx = mx0 + tx * tile;
+                    if (mx >= kMagnifierSize) {
+                        break;
+                    }
+                    int const cx0 = std::max(0, mx);
+                    int const cx1 = std::min(kMagnifierSize, mx + tile);
+                    if (cx1 <= cx0) {
+                        continue;
+                    }
+                    bool const dark = ((base_tx + tx + base_ty + ty) & 1) != 0;
+                    res.solid_brush->SetColor(dark ? kMagnifierCheckerDark
+                                                   : kMagnifierCheckerLight);
+                    rt->FillRectangle(D2D1::RectF(mag_lf + static_cast<float>(cx0),
+                                                  mag_tf + static_cast<float>(cy0),
+                                                  mag_lf + static_cast<float>(cx1),
+                                                  mag_tf + static_cast<float>(cy1)),
+                                      res.solid_brush.Get());
+                }
             }
         }
     }
@@ -1262,6 +1417,25 @@ void Draw_horizontal_marquee_edge(ID2D1RenderTarget *rt, D2DOverlayResources &re
         return;
     }
 
+    if (res.marquee_h_brush) {
+        // kMarqueePattern is palindromic: pat[(2 - k) mod 8] == pat[k], so both
+        // forward and reverse edges map cleanly to a single translated bitmap fill.
+        int32_t const tx =
+            reverse ? Positive_mod(start_x + path_start - phase_px - 2,
+                                   kSelectedAnnotationMarqueePatternLengthPx)
+                    : Positive_mod(start_x - path_start + phase_px,
+                                   kSelectedAnnotationMarqueePatternLengthPx);
+        int32_t const left = reverse ? start_x - length + 1 : start_x;
+        int32_t const right = reverse ? start_x + 1 : start_x + length;
+        res.marquee_h_brush->SetTransform(
+            D2D1::Matrix3x2F::Translation(static_cast<float>(tx), 0.f));
+        rt->FillRectangle(D2D1::RectF(static_cast<float>(left), static_cast<float>(y),
+                                      static_cast<float>(right),
+                                      static_cast<float>(y + 1)),
+                          res.marquee_h_brush.Get());
+        return;
+    }
+
     int32_t run_start = 0;
     while (run_start < length) {
         SelectedAnnotationMarqueeColor const color =
@@ -1291,6 +1465,23 @@ void Draw_vertical_marquee_edge(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                                 int32_t x, int32_t start_y, int32_t length,
                                 int32_t path_start, int32_t phase_px, bool reverse) {
     if (length <= 0) {
+        return;
+    }
+
+    if (res.marquee_v_brush) {
+        int32_t const ty =
+            reverse ? Positive_mod(start_y + path_start - phase_px - 2,
+                                   kSelectedAnnotationMarqueePatternLengthPx)
+                    : Positive_mod(start_y - path_start + phase_px,
+                                   kSelectedAnnotationMarqueePatternLengthPx);
+        int32_t const top = reverse ? start_y - length + 1 : start_y;
+        int32_t const bottom = reverse ? start_y + 1 : start_y + length;
+        res.marquee_v_brush->SetTransform(
+            D2D1::Matrix3x2F::Translation(0.f, static_cast<float>(ty)));
+        rt->FillRectangle(D2D1::RectF(static_cast<float>(x), static_cast<float>(top),
+                                      static_cast<float>(x + 1),
+                                      static_cast<float>(bottom)),
+                          res.marquee_v_brush.Get());
         return;
     }
 
@@ -1327,7 +1518,10 @@ void Draw_selected_annotation_marquee(ID2D1RenderTarget *rt, D2DOverlayResources
     }
 
     core::RectPx const bounds = selection_bounds->Normalized();
-    if (bounds.Is_empty()) {
+    if (bounds.Is_empty() || !Box_reaches_target(rt, static_cast<float>(bounds.left),
+                                                 static_cast<float>(bounds.top),
+                                                 static_cast<float>(bounds.right),
+                                                 static_cast<float>(bounds.bottom))) {
         return;
     }
 
@@ -1609,58 +1803,61 @@ void Draw_text_cursor_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 
 void Draw_arrow_cursor_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                                core::PointPx cursor, int32_t width_px) {
-    float const w =
-        static_cast<float>(std::max<int32_t>(core::StrokeStyle::kMinWidthPx, width_px));
+    int32_t const clamped_width =
+        std::max<int32_t>(core::StrokeStyle::kMinWidthPx, width_px);
+    if (!res.arrow_cursor_preview_cache.geometry ||
+        res.arrow_cursor_preview_cache.width_px != clamped_width) {
+        float const w = static_cast<float>(clamped_width);
+        // Stabilized arrowhead geometry built at origin (0, 0) with tip at (0, 0).
+        float const head_length =
+            kArrowBaseLength + w * (kArrowLengthPerStroke - kArrowOverlapPerStroke);
+        float const head_half = (kArrowBaseWidth + w * kArrowWidthPerStroke) / 2.f;
+        constexpr float stub_ratio = 0.25f;
+        float const stub_length = head_length * stub_ratio;
+        float const base_x = -head_length;
+        float const stub_start_x = base_x - stub_length;
 
-    // Stabilized arrowhead geometry: the shape that obtains when the line is long
-    // enough that head_length no longer clamps to line length.
-    float const head_length =
-        kArrowBaseLength + w * (kArrowLengthPerStroke - kArrowOverlapPerStroke);
-    float const head_half = (kArrowBaseWidth + w * kArrowWidthPerStroke) / 2.f;
-    float const stub_length = head_length * 0.25f;
-
-    float const cx = static_cast<float>(cursor.x);
-    float const cy = static_cast<float>(cursor.y);
-
-    // Pointing right. Tip at (cx, cy) so the arrowhead points at the cursor.
-    float const tip_x = cx;
-    float const base_x = tip_x - head_length;
-    float const stub_start_x = base_x - stub_length;
-
-    // Build a single closed contour tracing the full arrow silhouette (shaft + head),
-    // so there is no internal edge where they meet.
-    // Winding order (clockwise from top-left of shaft):
-    //   shaft top-left → shaft top-right → head top corner →
-    //   tip → head bottom corner → shaft bottom-right → shaft bottom-left → close
-    Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow_outline;
-    if (FAILED(res.factory->CreatePathGeometry(arrow_outline.GetAddressOf()))) {
-        return;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow_outline;
+        if (FAILED(res.factory->CreatePathGeometry(arrow_outline.GetAddressOf()))) {
+            return;
+        }
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(arrow_outline->Open(sink.GetAddressOf()))) {
+            return;
+        }
+        float const shaft_half = w * kHalfPixel;
+        sink->BeginFigure(D2D1::Point2F(stub_start_x, -shaft_half),
+                          D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLine(D2D1::Point2F(base_x, -shaft_half));
+        sink->AddLine(D2D1::Point2F(base_x, -head_half));
+        sink->AddLine(D2D1::Point2F(0.f, 0.f));
+        sink->AddLine(D2D1::Point2F(base_x, head_half));
+        sink->AddLine(D2D1::Point2F(base_x, shaft_half));
+        sink->AddLine(D2D1::Point2F(stub_start_x, shaft_half));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close())) {
+            return;
+        }
+        res.arrow_cursor_preview_cache.geometry = std::move(arrow_outline);
+        res.arrow_cursor_preview_cache.width_px = clamped_width;
     }
-    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(arrow_outline->Open(sink.GetAddressOf()))) {
-        return;
-    }
-    float const shaft_half = w * kHalfPixel;
-    sink->BeginFigure(D2D1::Point2F(stub_start_x, cy - shaft_half),
-                      D2D1_FIGURE_BEGIN_HOLLOW);
-    sink->AddLine(D2D1::Point2F(base_x, cy - shaft_half));
-    sink->AddLine(D2D1::Point2F(base_x, cy - head_half));
-    sink->AddLine(D2D1::Point2F(tip_x, cy));
-    sink->AddLine(D2D1::Point2F(base_x, cy + head_half));
-    sink->AddLine(D2D1::Point2F(base_x, cy + shaft_half));
-    sink->AddLine(D2D1::Point2F(stub_start_x, cy + shaft_half));
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    sink->Close();
+
+    D2D1_MATRIX_3X2_F old_transform{};
+    rt->GetTransform(&old_transform);
+    rt->SetTransform(Compose_translation_before(
+        old_transform, static_cast<float>(cursor.x), static_cast<float>(cursor.y)));
 
     constexpr float white_w = 3.f;
     constexpr float black_w = 1.f;
-
-    // White pass first (thicker), then black on top (thinner).
     res.solid_brush->SetColor(D2D1::ColorF(1.f, 1.f, 1.f));
-    rt->DrawGeometry(arrow_outline.Get(), res.solid_brush.Get(), white_w, nullptr);
+    rt->DrawGeometry(res.arrow_cursor_preview_cache.geometry.Get(),
+                     res.solid_brush.Get(), white_w, nullptr);
 
     res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
-    rt->DrawGeometry(arrow_outline.Get(), res.solid_brush.Get(), black_w, nullptr);
+    rt->DrawGeometry(res.arrow_cursor_preview_cache.geometry.Get(),
+                     res.solid_brush.Get(), black_w, nullptr);
+
+    rt->SetTransform(old_transform);
 }
 
 void Draw_square_cursor_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
@@ -1735,6 +1932,44 @@ void Draw_toolbar(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 // Color wheel
 // ---------------------------------------------------------------------------
 
+[[nodiscard]] D2DOverlayResources::SelectionWheelCache::CachedFontPreview const *
+Find_or_create_wheel_font_preview(D2DOverlayResources &res, std::wstring_view family) {
+    if (!res.dwrite_factory || family.empty()) {
+        return nullptr;
+    }
+    auto &previews = res.selection_wheel_cache.font_previews;
+    for (auto const &entry : previews) {
+        if (entry.family == family) {
+            return &entry;
+        }
+    }
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt = Create_text_format(
+        res.dwrite_factory.Get(), family, kSelectionWheelFontPreviewPointSize);
+    if (!fmt) {
+        return nullptr;
+    }
+    constexpr std::wstring_view preview_glyph = L"A";
+    float text_w = 0.f;
+    float text_h = 0.f;
+    if (!Measure_text(res, fmt.Get(), preview_glyph, text_w, text_h)) {
+        return nullptr;
+    }
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout =
+        Create_text_layout(res.dwrite_factory.Get(), fmt.Get(), preview_glyph,
+                           text_w + kSelectionWheelFontPreviewLayoutPaddingPx,
+                           text_h + kSelectionWheelFontPreviewLayoutPaddingPx);
+    if (!layout) {
+        return nullptr;
+    }
+    previews.push_back(D2DOverlayResources::SelectionWheelCache::CachedFontPreview{
+        .family = std::wstring(family),
+        .layout = std::move(layout),
+        .width = text_w,
+        .height = text_h,
+    });
+    return &previews.back();
+}
+
 void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                           D2DPaintInput const &input) {
     GREENFLAME_PROFILE_FUNCTION();
@@ -1760,90 +1995,28 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         return;
     }
 
-    float const half_gap = core::kTextWheelHubHalfGapPx;
     float const cx = static_cast<float>(input.selection_wheel_center_px.x);
     float const cy = static_cast<float>(input.selection_wheel_center_px.y);
-
-    constexpr double deg_to_rad = 3.14159265358979323846 / 180.0;
-
-    auto arc_pt = [&](float r, float angle_deg) -> D2D1_POINT_2F {
-        float const rad =
-            static_cast<float>(static_cast<double>(angle_deg) * deg_to_rad);
-        return D2D1::Point2F(cx + r * std::cosf(rad), cy + r * std::sinf(rad));
-    };
-
-    float const half_slot_deg =
-        (input.selection_wheel_segment_count > 0)
-            ? 180.f / static_cast<float>(input.selection_wheel_segment_count)
-            : 0.f;
-
-    float const ring_angle_offset = input.selection_wheel_ring_angle_offset;
-
-    // Anchor checker brush to wheel center once; the transform is invariant across
-    // all opacity ring segments drawn in this call.
-    if (res.checker_brush) {
-        res.checker_brush->SetTransform(D2D1::Matrix3x2F::Translation(cx, cy));
+    float const max_wheel_r =
+        static_cast<float>(core::kSelectionWheelOuterDiameterPx) / 2.f +
+        core::kSelectionWheelHoverOuterInflationPx + kWheelDirtyExtraMarginPx;
+    if (!Box_reaches_target(rt, cx - max_wheel_r, cy - max_wheel_r, cx + max_wheel_r,
+                            cy + max_wheel_r)) {
+        return;
     }
 
-    auto build_segment_path =
-        [&](core::SelectionWheelSegmentGeometry const &geo, float segment_outer_r,
-            float segment_inner_r,
-            float half_gap_px = core::kSelectionWheelSegmentGapPx /
-                                2.0f) -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
-        if (segment_outer_r <= segment_inner_r || segment_inner_r <= 0.0f) {
-            return path;
-        }
-
-        float const outer_gap_deg =
-            core::Selection_wheel_gap_half_angle_degrees(segment_outer_r, half_gap_px);
-        float const inner_gap_deg =
-            core::Selection_wheel_gap_half_angle_degrees(segment_inner_r, half_gap_px);
-        float const b_before = geo.center_angle_degrees - half_slot_deg;
-        float const b_after = geo.center_angle_degrees + half_slot_deg;
-        float const outer_sa = b_before + outer_gap_deg;
-        float const outer_ea = b_after - outer_gap_deg;
-        float const inner_sa = b_before + inner_gap_deg;
-        float const inner_ea = b_after - inner_gap_deg;
-
-        float const outer_sweep = outer_ea - outer_sa;
-        float const inner_sweep = inner_ea - inner_sa;
-        if (outer_sweep <= 0.0f || inner_sweep <= 0.0f) {
-            return path;
-        }
-
-        D2D1_POINT_2F const outer_start = arc_pt(segment_outer_r, outer_sa);
-        D2D1_POINT_2F const outer_end = arc_pt(segment_outer_r, outer_ea);
-        D2D1_POINT_2F const inner_end = arc_pt(segment_inner_r, inner_ea);
-        D2D1_POINT_2F const inner_start = arc_pt(segment_inner_r, inner_sa);
-
-        D2D1_ARC_SIZE const outer_arc_sz =
-            (outer_sweep >= 180.f) ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL;
-        D2D1_ARC_SIZE const inner_arc_sz =
-            (inner_sweep >= 180.f) ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL;
-
-        if (FAILED(res.factory->CreatePathGeometry(path.GetAddressOf()))) {
-            return {};
-        }
-        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-        if (FAILED(path->Open(sink.GetAddressOf()))) {
-            return {};
-        }
-        sink->BeginFigure(outer_start, D2D1_FIGURE_BEGIN_FILLED);
-        sink->AddArc(
-            D2D1::ArcSegment(outer_end, D2D1::SizeF(segment_outer_r, segment_outer_r),
-                             0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, outer_arc_sz));
-        sink->AddLine(inner_end);
-        sink->AddArc(D2D1::ArcSegment(
-            inner_start, D2D1::SizeF(segment_inner_r, segment_inner_r), 0.f,
-            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, inner_arc_sz));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink->Close();
-        return path;
+    auto const arc_pt_origin = [](float r, float angle_deg) -> D2D1_POINT_2F {
+        float const rad =
+            static_cast<float>(static_cast<double>(angle_deg) * kDegreesToRadians);
+        return D2D1::Point2F(r * std::cosf(rad), r * std::sinf(rad));
     };
 
-    auto build_segment_band = [&](ID2D1Geometry *outer_geometry,
-                                  ID2D1Geometry *inner_geometry)
+    float const half_slot_deg = kWheelAngleHalfCircleDeg /
+                                static_cast<float>(input.selection_wheel_segment_count);
+    float const ring_angle_offset = input.selection_wheel_ring_angle_offset;
+
+    auto const build_segment_band = [&](ID2D1Geometry *outer_geometry,
+                                        ID2D1Geometry *inner_geometry)
         -> Microsoft::WRL::ComPtr<ID2D1GeometryGroup> {
         Microsoft::WRL::ComPtr<ID2D1GeometryGroup> band;
         if (outer_geometry == nullptr || inner_geometry == nullptr) {
@@ -1857,61 +2030,166 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         return band;
     };
 
+    // Rebuild cached ring segment geometries at origin (0, 0) only when ring layout,
+    // selected segment, or hovered segment changes.
+    D2DOverlayResources::SelectionWheelCache &cache = res.selection_wheel_cache;
+    bool const ring_cache_matches =
+        cache.segments_valid &&
+        cache.segment_count == input.selection_wheel_segment_count &&
+        cache.clamp_nav == input.selection_wheel_clamp_nav &&
+        Float_equal(cache.ring_angle_offset, ring_angle_offset) &&
+        cache.selected_segment == input.selection_wheel_selected_segment &&
+        cache.hovered_segment == input.selection_wheel_hovered_segment;
+    if (!ring_cache_matches) {
+        auto const build_segment_path =
+            [&](core::SelectionWheelSegmentGeometry const &geo, float segment_outer_r,
+                float segment_inner_r,
+                float half_gap_px = core::kSelectionWheelSegmentGapPx /
+                                    2.0f) -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+            if (segment_outer_r <= segment_inner_r || segment_inner_r <= 0.0f) {
+                return path;
+            }
+            float const outer_gap_deg = core::Selection_wheel_gap_half_angle_degrees(
+                segment_outer_r, half_gap_px);
+            float const inner_gap_deg = core::Selection_wheel_gap_half_angle_degrees(
+                segment_inner_r, half_gap_px);
+            float const b_before = geo.center_angle_degrees - half_slot_deg;
+            float const b_after = geo.center_angle_degrees + half_slot_deg;
+            float const outer_sa = b_before + outer_gap_deg;
+            float const outer_ea = b_after - outer_gap_deg;
+            float const inner_sa = b_before + inner_gap_deg;
+            float const inner_ea = b_after - inner_gap_deg;
+
+            float const outer_sweep = outer_ea - outer_sa;
+            float const inner_sweep = inner_ea - inner_sa;
+            if (outer_sweep <= 0.0f || inner_sweep <= 0.0f) {
+                return path;
+            }
+
+            D2D1_POINT_2F const outer_start = arc_pt_origin(segment_outer_r, outer_sa);
+            D2D1_POINT_2F const outer_end = arc_pt_origin(segment_outer_r, outer_ea);
+            D2D1_POINT_2F const inner_end = arc_pt_origin(segment_inner_r, inner_ea);
+            D2D1_POINT_2F const inner_start = arc_pt_origin(segment_inner_r, inner_sa);
+
+            D2D1_ARC_SIZE const outer_arc_sz = (outer_sweep >= kWheelAngleHalfCircleDeg)
+                                                   ? D2D1_ARC_SIZE_LARGE
+                                                   : D2D1_ARC_SIZE_SMALL;
+            D2D1_ARC_SIZE const inner_arc_sz = (inner_sweep >= kWheelAngleHalfCircleDeg)
+                                                   ? D2D1_ARC_SIZE_LARGE
+                                                   : D2D1_ARC_SIZE_SMALL;
+
+            if (FAILED(res.factory->CreatePathGeometry(path.GetAddressOf()))) {
+                return {};
+            }
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(path->Open(sink.GetAddressOf()))) {
+                return {};
+            }
+            sink->BeginFigure(outer_start, D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddArc(D2D1::ArcSegment(
+                outer_end, D2D1::SizeF(segment_outer_r, segment_outer_r), 0.f,
+                D2D1_SWEEP_DIRECTION_CLOCKWISE, outer_arc_sz));
+            sink->AddLine(inner_end);
+            sink->AddArc(D2D1::ArcSegment(
+                inner_start, D2D1::SizeF(segment_inner_r, segment_inner_r), 0.f,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, inner_arc_sz));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            return path;
+        };
+
+        cache.segments.clear();
+        cache.segments.reserve(input.selection_wheel_segment_count);
+        for (size_t seg = 0; seg < input.selection_wheel_segment_count; ++seg) {
+            if (input.selection_wheel_clamp_nav &&
+                seg + 1 == input.selection_wheel_segment_count) {
+                continue;
+            }
+            core::SelectionWheelSegmentGeometry const geo =
+                core::Get_selection_wheel_segment_geometry(
+                    seg, input.selection_wheel_segment_count, ring_angle_offset);
+            core::SelectionWheelSegmentVisualMetrics const metrics =
+                core::Get_selection_wheel_segment_visual_metrics(
+                    seg, input.selection_wheel_selected_segment,
+                    input.selection_wheel_hovered_segment);
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> path = build_segment_path(
+                geo, metrics.outer_radius_px, metrics.inner_radius_px);
+            if (!path) {
+                continue;
+            }
+            float const gray_inner_outer_r =
+                metrics.outer_radius_px - core::kSelectionWheelRingOuterBorderWidthPx;
+            float const gray_inner_inner_r =
+                metrics.inner_radius_px + core::kSelectionWheelRingOuterBorderWidthPx;
+            float const gray_half_gap_px = core::kSelectionWheelSegmentGapPx / 2.0f +
+                                           core::kSelectionWheelRingOuterBorderWidthPx;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> gray_inner_path;
+            if (gray_inner_outer_r > gray_inner_inner_r) {
+                gray_inner_path = build_segment_path(
+                    geo, gray_inner_outer_r, gray_inner_inner_r, gray_half_gap_px);
+            }
+            float const black_inner_outer_r =
+                gray_inner_outer_r - core::kSelectionWheelRingInnerBorderWidthPx;
+            float const black_inner_inner_r =
+                gray_inner_inner_r + core::kSelectionWheelRingInnerBorderWidthPx;
+            float const black_half_gap_px =
+                gray_half_gap_px + core::kSelectionWheelRingInnerBorderWidthPx;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> black_inner_path;
+            if (black_inner_outer_r > black_inner_inner_r) {
+                black_inner_path = build_segment_path(
+                    geo, black_inner_outer_r, black_inner_inner_r, black_half_gap_px);
+            }
+
+            D2DOverlayResources::SelectionWheelCache::CachedSegment entry{};
+            entry.seg = seg;
+            float const mid_r =
+                (metrics.outer_radius_px + metrics.inner_radius_px) / 2.f;
+            entry.label_center = arc_pt_origin(mid_r, geo.center_angle_degrees);
+            if (black_inner_path) {
+                entry.fill_geometry = black_inner_path;
+            } else if (gray_inner_path) {
+                entry.fill_geometry = gray_inner_path;
+            } else {
+                entry.fill_geometry = path;
+            }
+            if (gray_inner_path) {
+                entry.gray_band = build_segment_band(path.Get(), gray_inner_path.Get());
+            }
+            if (gray_inner_path && black_inner_path) {
+                entry.black_band =
+                    build_segment_band(gray_inner_path.Get(), black_inner_path.Get());
+            }
+            cache.segments.push_back(std::move(entry));
+        }
+        cache.segment_count = input.selection_wheel_segment_count;
+        cache.clamp_nav = input.selection_wheel_clamp_nav;
+        cache.ring_angle_offset = ring_angle_offset;
+        cache.selected_segment = input.selection_wheel_selected_segment;
+        cache.hovered_segment = input.selection_wheel_hovered_segment;
+        cache.segments_valid = true;
+    }
+
+    // Draw all wheel parts in wheel-local coordinates (centered at origin).
+    D2D1_MATRIX_3X2_F old_transform{};
+    rt->GetTransform(&old_transform);
+    rt->SetTransform(Compose_translation_before(old_transform, cx, cy));
+    if (res.checker_brush) {
+        res.checker_brush->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+
     // --- Ring segments ---
-    for (size_t seg = 0; seg < input.selection_wheel_segment_count; ++seg) {
-        // Skip the phantom slot at the end of a clamped-nav ring.
-        if (input.selection_wheel_clamp_nav &&
-            seg + 1 == input.selection_wheel_segment_count) {
-            continue;
-        }
-        core::SelectionWheelSegmentGeometry const geo =
-            core::Get_selection_wheel_segment_geometry(
-                seg, input.selection_wheel_segment_count, ring_angle_offset);
-        core::SelectionWheelSegmentVisualMetrics const metrics =
-            core::Get_selection_wheel_segment_visual_metrics(
-                seg, input.selection_wheel_selected_segment,
-                input.selection_wheel_hovered_segment);
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path =
-            build_segment_path(geo, metrics.outer_radius_px, metrics.inner_radius_px);
-        if (!path) {
+    for (auto const &cached_seg : cache.segments) {
+        size_t const seg = cached_seg.seg;
+        ID2D1Geometry *const fill_geometry = cached_seg.fill_geometry.Get();
+        if (fill_geometry == nullptr) {
             continue;
         }
 
-        float const gray_inner_outer_r =
-            metrics.outer_radius_px - core::kSelectionWheelRingOuterBorderWidthPx;
-        float const gray_inner_inner_r =
-            metrics.inner_radius_px + core::kSelectionWheelRingOuterBorderWidthPx;
-        float const gray_half_gap_px = core::kSelectionWheelSegmentGapPx / 2.0f +
-                                       core::kSelectionWheelRingOuterBorderWidthPx;
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> gray_inner_path;
-        if (gray_inner_outer_r > gray_inner_inner_r) {
-            gray_inner_path = build_segment_path(geo, gray_inner_outer_r,
-                                                 gray_inner_inner_r, gray_half_gap_px);
-        }
-
-        float const black_inner_outer_r =
-            gray_inner_outer_r - core::kSelectionWheelRingInnerBorderWidthPx;
-        float const black_inner_inner_r =
-            gray_inner_inner_r + core::kSelectionWheelRingInnerBorderWidthPx;
-        float const black_half_gap_px =
-            gray_half_gap_px + core::kSelectionWheelRingInnerBorderWidthPx;
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> black_inner_path;
-        if (black_inner_outer_r > black_inner_inner_r) {
-            black_inner_path = build_segment_path(
-                geo, black_inner_outer_r, black_inner_inner_r, black_half_gap_px);
-        }
-
-        ID2D1Geometry *fill_geometry =
-            black_inner_path  ? static_cast<ID2D1Geometry *>(black_inner_path.Get())
-            : gray_inner_path ? static_cast<ID2D1Geometry *>(gray_inner_path.Get())
-                              : static_cast<ID2D1Geometry *>(path.Get());
-
-        bool const is_font_seg = font_ring;
-        if (is_font_seg) {
+        if (font_ring) {
             res.solid_brush->SetColor(kOverlayButtonFillColor);
             rt->FillGeometry(fill_geometry, res.solid_brush.Get());
         } else if (opacity_ring) {
-            // Checker background (transform already set above), then color overlay.
             if (res.checker_brush) {
                 rt->FillGeometry(fill_geometry, res.checker_brush.Get());
             }
@@ -1922,7 +2200,6 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                 rt->FillGeometry(fill_geometry, res.solid_brush.Get());
             }
         } else if (has_highlighter_hub) {
-            // Color mode: show fully opaque swatches so colors are clearly visible.
             if (seg < input.selection_wheel_colors.size()) {
                 res.solid_brush->SetColor(
                     Colorref_to_d2d(input.selection_wheel_colors[seg], 1.0f));
@@ -1938,368 +2215,327 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             continue;
         }
 
-        if (gray_inner_path) {
-            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> gray_band =
-                build_segment_band(path.Get(), gray_inner_path.Get());
-            if (gray_band) {
-                res.solid_brush->SetColor(
-                    Colorref_to_d2d(core::kSelectionWheelRingOuterBorderColor, 1.0f));
-                rt->FillGeometry(gray_band.Get(), res.solid_brush.Get());
-            }
+        if (cached_seg.gray_band) {
+            res.solid_brush->SetColor(
+                Colorref_to_d2d(core::kSelectionWheelRingOuterBorderColor, 1.0f));
+            rt->FillGeometry(cached_seg.gray_band.Get(), res.solid_brush.Get());
+        }
+        if (cached_seg.black_band) {
+            res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
+            rt->FillGeometry(cached_seg.black_band.Get(), res.solid_brush.Get());
         }
 
-        if (gray_inner_path && black_inner_path) {
-            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> black_band =
-                build_segment_band(gray_inner_path.Get(), black_inner_path.Get());
-            if (black_band) {
+        if (font_ring && seg < input.selection_wheel_font_families.size()) {
+            std::wstring_view const family =
+                input.selection_wheel_font_families[seg].empty()
+                    ? core::kDefaultTextFontFamilies[seg]
+                    : input.selection_wheel_font_families[seg];
+            if (auto const *const preview =
+                    Find_or_create_wheel_font_preview(res, family);
+                preview != nullptr && preview->layout) {
                 res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
-                rt->FillGeometry(black_band.Get(), res.solid_brush.Get());
-            }
-        }
-
-        if (is_font_seg && res.dwrite_factory != nullptr) {
-            size_t const font_index = seg;
-            if (font_index < input.selection_wheel_font_families.size()) {
-                std::wstring_view const family =
-                    input.selection_wheel_font_families[font_index].empty()
-                        ? core::kDefaultTextFontFamilies[font_index]
-                        : input.selection_wheel_font_families[font_index];
-                Microsoft::WRL::ComPtr<IDWriteTextFormat> preview_format =
-                    Create_text_format(res.dwrite_factory.Get(), family,
-                                       kSelectionWheelFontPreviewPointSize);
-                if (preview_format) {
-                    constexpr std::wstring_view preview_glyph = L"A";
-                    float text_w = 0.f;
-                    float text_h = 0.f;
-                    if (Measure_text(res, preview_format.Get(), preview_glyph, text_w,
-                                     text_h)) {
-                        Microsoft::WRL::ComPtr<IDWriteTextLayout> preview_layout =
-                            Create_text_layout(
-                                res.dwrite_factory.Get(), preview_format.Get(),
-                                preview_glyph,
-                                text_w + kSelectionWheelFontPreviewLayoutPaddingPx,
-                                text_h + kSelectionWheelFontPreviewLayoutPaddingPx);
-                        if (preview_layout) {
-                            float const mid_r =
-                                (metrics.outer_radius_px + metrics.inner_radius_px) /
-                                2.f;
-                            D2D1_POINT_2F const label_center =
-                                arc_pt(mid_r, geo.center_angle_degrees);
-                            res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
-                            rt->DrawTextLayout(
-                                D2D1::Point2F(label_center.x - text_w / 2.f,
-                                              label_center.y - text_h / 2.f),
-                                preview_layout.Get(), res.solid_brush.Get());
-                        }
-                    }
-                }
+                rt->DrawTextLayout(
+                    D2D1::Point2F(cached_seg.label_center.x - preview->width / 2.f,
+                                  cached_seg.label_center.y - preview->height / 2.f),
+                    preview->layout.Get(), res.solid_brush.Get());
             }
         }
     }
 
     // --- Hub (text tool / highlighter) ---
-    if (!has_hub && !has_highlighter_hub) {
-        return;
-    }
+    if (has_hub || has_highlighter_hub) {
+        float const half_gap = core::kTextWheelHubHalfGapPx;
 
-    // Build left and right hub path geometries (shared by both hub types).
-    auto make_hub_path = [&](bool is_left, float hub_radius,
-                             float hub_half_gap = core::kTextWheelHubHalfGapPx)
-        -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
-        if (hub_radius <= hub_half_gap) {
+        auto const make_hub_path = [&](bool is_left, float hub_radius,
+                                       float hub_half_gap =
+                                           core::kTextWheelHubHalfGapPx)
+            -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+            if (hub_radius <= hub_half_gap) {
+                return path;
+            }
+            float const chord_h =
+                std::sqrtf(hub_radius * hub_radius - hub_half_gap * hub_half_gap);
+            if (FAILED(res.factory->CreatePathGeometry(path.GetAddressOf()))) {
+                return nullptr;
+            }
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(path->Open(sink.GetAddressOf()))) {
+                return nullptr;
+            }
+            if (is_left) {
+                D2D1_POINT_2F const p_top = D2D1::Point2F(-hub_half_gap, -chord_h);
+                D2D1_POINT_2F const p_bot = D2D1::Point2F(-hub_half_gap, chord_h);
+                sink->BeginFigure(p_top, D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddArc(D2D1::ArcSegment(
+                    p_bot, D2D1::SizeF(hub_radius, hub_radius), 0.f,
+                    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                sink->AddLine(p_top);
+            } else {
+                D2D1_POINT_2F const p_top = D2D1::Point2F(hub_half_gap, -chord_h);
+                D2D1_POINT_2F const p_bot = D2D1::Point2F(hub_half_gap, chord_h);
+                sink->BeginFigure(p_top, D2D1_FIGURE_BEGIN_FILLED);
+                sink->AddArc(D2D1::ArcSegment(
+                    p_bot, D2D1::SizeF(hub_radius, hub_radius), 0.f,
+                    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                sink->AddLine(p_top);
+            }
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
             return path;
-        }
-        float const chord_h =
-            std::sqrtf(hub_radius * hub_radius - hub_half_gap * hub_half_gap);
-        if (FAILED(res.factory->CreatePathGeometry(path.GetAddressOf()))) {
-            return nullptr;
-        }
-        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-        if (FAILED(path->Open(sink.GetAddressOf()))) {
-            return nullptr;
-        }
-        if (is_left) {
-            // Left button: chord on right side, arc sweeps CCW through left side.
-            D2D1_POINT_2F const p_top = D2D1::Point2F(cx - hub_half_gap, cy - chord_h);
-            D2D1_POINT_2F const p_bot = D2D1::Point2F(cx - hub_half_gap, cy + chord_h);
-            sink->BeginFigure(p_top, D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddArc(D2D1::ArcSegment(p_bot, D2D1::SizeF(hub_radius, hub_radius),
-                                          0.f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-                                          D2D1_ARC_SIZE_SMALL));
-            sink->AddLine(p_top);
-        } else {
-            // Right button: chord on left side, arc sweeps CW through right side.
-            D2D1_POINT_2F const p_top = D2D1::Point2F(cx + hub_half_gap, cy - chord_h);
-            D2D1_POINT_2F const p_bot = D2D1::Point2F(cx + hub_half_gap, cy + chord_h);
-            sink->BeginFigure(p_top, D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddArc(D2D1::ArcSegment(p_bot, D2D1::SizeF(hub_radius, hub_radius),
-                                          0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                                          D2D1_ARC_SIZE_SMALL));
-            sink->AddLine(p_top);
-        }
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink->Close();
-        return path;
-    };
+        };
 
-    struct HubPathBundle final {
-        core::SelectionWheelHubVisualMetrics metrics = {};
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> outer_path;
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> gray_inner_path;
-        Microsoft::WRL::ComPtr<ID2D1PathGeometry> black_inner_path;
-        float glyph_center_x = 0.0f;
-    };
-
-    auto hub_fill_color =
-        [](core::SelectionWheelHubVisualMetrics const &metrics) noexcept {
-            if (metrics.is_active) {
-                return kSelectionWheelHubActiveFill;
+        auto const ensure_hub =
+            [&](D2DOverlayResources::SelectionWheelCache::CachedHub &hub, bool is_left,
+                float radius_px)
+            -> D2DOverlayResources::SelectionWheelCache::CachedHub const & {
+            if (hub.valid && hub.is_left == is_left &&
+                Float_equal(hub.radius_px, radius_px)) {
+                return hub;
             }
-            switch (metrics.state) {
-            case core::SelectionWheelHubVisualState::Normal:
+            hub = {};
+            hub.is_left = is_left;
+            hub.radius_px = radius_px;
+            hub.glyph_center_x =
+                is_left ? -(radius_px + half_gap) / 2.f : +(radius_px + half_gap) / 2.f;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> outer_path =
+                make_hub_path(is_left, radius_px);
+            if (!outer_path) {
+                return hub;
+            }
+            if (!core::kTextWheelHubDrawBorder) {
+                hub.fill_geometry = outer_path;
+                hub.valid = true;
+                return hub;
+            }
+
+            float const gray_inner_radius =
+                radius_px - core::kSelectionWheelRingOuterBorderWidthPx;
+            float const gray_half_gap =
+                half_gap + core::kSelectionWheelRingOuterBorderWidthPx;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> gray_inner_path;
+            if (gray_inner_radius > gray_half_gap) {
+                gray_inner_path =
+                    make_hub_path(is_left, gray_inner_radius, gray_half_gap);
+            }
+
+            float const black_inner_radius =
+                gray_inner_radius - core::kSelectionWheelRingInnerBorderWidthPx;
+            float const black_half_gap =
+                gray_half_gap + core::kSelectionWheelRingInnerBorderWidthPx;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> black_inner_path;
+            if (black_inner_radius > black_half_gap) {
+                black_inner_path =
+                    make_hub_path(is_left, black_inner_radius, black_half_gap);
+            }
+
+            if (black_inner_path) {
+                hub.fill_geometry = black_inner_path;
+            } else if (gray_inner_path) {
+                hub.fill_geometry = gray_inner_path;
+            } else {
+                hub.fill_geometry = outer_path;
+            }
+            if (gray_inner_path) {
+                hub.gray_band =
+                    build_segment_band(outer_path.Get(), gray_inner_path.Get());
+            }
+            if (gray_inner_path && black_inner_path) {
+                hub.black_band =
+                    build_segment_band(gray_inner_path.Get(), black_inner_path.Get());
+            }
+            hub.valid = true;
+            return hub;
+        };
+
+        auto const hub_fill_color =
+            [](core::SelectionWheelHubVisualMetrics const &metrics) noexcept {
+                if (metrics.is_active) {
+                    return kSelectionWheelHubActiveFill;
+                }
+                switch (metrics.state) {
+                case core::SelectionWheelHubVisualState::Normal:
+                    return kSelectionWheelHubInactiveFill;
+                case core::SelectionWheelHubVisualState::Selected:
+                    return kSelectionWheelHubActiveFill;
+                case core::SelectionWheelHubVisualState::Hovered:
+                    return kSelectionWheelHubHoverFill;
+                }
                 return kSelectionWheelHubInactiveFill;
-            case core::SelectionWheelHubVisualState::Selected:
-                return kSelectionWheelHubActiveFill;
-            case core::SelectionWheelHubVisualState::Hovered:
-                return kSelectionWheelHubHoverFill;
-            }
-            return kSelectionWheelHubInactiveFill;
-        };
+            };
 
-    auto hub_content_color = [&](core::SelectionWheelHubVisualMetrics const &metrics,
-                                 D2D1_COLOR_F active_color) noexcept {
-        switch (metrics.state) {
-        case core::SelectionWheelHubVisualState::Normal:
-            return Blend_colors(active_color, hub_fill_color(metrics),
-                                kSelectionWheelHubContentDimBlendAlpha);
-        case core::SelectionWheelHubVisualState::Selected:
-        case core::SelectionWheelHubVisualState::Hovered:
-            return active_color;
-        }
-        return active_color;
-    };
+        auto const hub_content_color =
+            [&](core::SelectionWheelHubVisualMetrics const &metrics,
+                D2D1_COLOR_F active_color) noexcept {
+                switch (metrics.state) {
+                case core::SelectionWheelHubVisualState::Normal:
+                    return Blend_colors(active_color, hub_fill_color(metrics),
+                                        kSelectionWheelHubContentDimBlendAlpha);
+                case core::SelectionWheelHubVisualState::Selected:
+                case core::SelectionWheelHubVisualState::Hovered:
+                    return active_color;
+                }
+                return active_color;
+            };
 
-    auto hub_opacity_swipe_opacity =
-        [](core::SelectionWheelHubVisualState state) noexcept {
-            switch (state) {
-            case core::SelectionWheelHubVisualState::Normal:
-                return kSelectionWheelHubInactiveOpacitySwipeOpacity;
-            case core::SelectionWheelHubVisualState::Selected:
-            case core::SelectionWheelHubVisualState::Hovered:
+        auto const hub_opacity_swipe_opacity =
+            [](core::SelectionWheelHubVisualState state) noexcept {
+                switch (state) {
+                case core::SelectionWheelHubVisualState::Normal:
+                    return kSelectionWheelHubInactiveOpacitySwipeOpacity;
+                case core::SelectionWheelHubVisualState::Selected:
+                case core::SelectionWheelHubVisualState::Hovered:
+                    return 1.0f;
+                }
                 return 1.0f;
+            };
+
+        auto const draw_hub_half =
+            [&](D2DOverlayResources::SelectionWheelCache::CachedHub const &hub,
+                core::SelectionWheelHubVisualMetrics const &metrics) {
+                if (!hub.valid || !hub.fill_geometry) {
+                    return;
+                }
+                res.solid_brush->SetColor(hub_fill_color(metrics));
+                rt->FillGeometry(hub.fill_geometry.Get(), res.solid_brush.Get());
+                if (hub.gray_band) {
+                    res.solid_brush->SetColor(Colorref_to_d2d(
+                        core::kSelectionWheelRingOuterBorderColor, 1.0f));
+                    rt->FillGeometry(hub.gray_band.Get(), res.solid_brush.Get());
+                }
+                if (hub.black_band) {
+                    res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
+                    rt->FillGeometry(hub.black_band.Get(), res.solid_brush.Get());
+                }
+            };
+
+        auto const draw_hue_glyph =
+            [&](D2DOverlayResources::SelectionWheelCache::CachedHub const &hub,
+                core::SelectionWheelHubVisualMetrics const &metrics) {
+                if (!res.text_wheel_hue_brush) {
+                    return;
+                }
+                float const glyph_w = core::kTextWheelHubGlyphRectWidthPx;
+                float const glyph_h = core::kTextWheelHubGlyphRectHeightPx;
+                D2D1_RECT_F const glyph_rect =
+                    D2D1::RectF(hub.glyph_center_x - glyph_w / 2.f, -glyph_h / 2.f,
+                                hub.glyph_center_x + glyph_w / 2.f, glyph_h / 2.f);
+                res.text_wheel_hue_brush->SetStartPoint(
+                    D2D1::Point2F(glyph_rect.left, 0.f));
+                res.text_wheel_hue_brush->SetEndPoint(
+                    D2D1::Point2F(glyph_rect.right, 0.f));
+                rt->FillRectangle(glyph_rect, res.text_wheel_hue_brush.Get());
+                if (metrics.state == core::SelectionWheelHubVisualState::Normal) {
+                    res.solid_brush->SetColor(
+                        With_alpha(hub_fill_color(metrics),
+                                   kSelectionWheelHubContentDimBlendAlpha));
+                    rt->FillRectangle(glyph_rect, res.solid_brush.Get());
+                }
+                res.solid_brush->SetColor(hub_content_color(metrics, kBrandInkSoft));
+                rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.f);
+            };
+
+        auto const draw_opacity_swipe_glyph =
+            [&](D2DOverlayResources::SelectionWheelCache::CachedHub const &hub,
+                core::SelectionWheelHubVisualMetrics const &metrics) {
+                float const glyph_w = core::kTextWheelHubGlyphRectWidthPx;
+                float const glyph_h = core::kTextWheelHubGlyphRectHeightPx;
+                D2D1_RECT_F const glyph_rect =
+                    D2D1::RectF(hub.glyph_center_x - glyph_w / 2.f, -glyph_h / 2.f,
+                                hub.glyph_center_x + glyph_w / 2.f, glyph_h / 2.f);
+                float const swipe_opacity = hub_opacity_swipe_opacity(metrics.state);
+                constexpr float band_position_divisor =
+                    static_cast<float>(kSelectionWheelHubOpacitySwipeBandCount - 1u);
+                float const band_width =
+                    (glyph_rect.right - glyph_rect.left) /
+                    static_cast<float>(kSelectionWheelHubOpacitySwipeBandCount);
+                for (size_t i = 0; i < kSelectionWheelHubOpacitySwipeBandCount; ++i) {
+                    float const t = static_cast<float>(i) / band_position_divisor;
+                    float const alpha =
+                        (kSelectionWheelHubOpacitySwipeLeadingAlpha * (1.0f - t) +
+                         kSelectionWheelHubOpacitySwipeTrailingAlpha * t) *
+                        swipe_opacity;
+                    float const band_left =
+                        glyph_rect.left + band_width * static_cast<float>(i);
+                    float const band_right = band_left + band_width + 1.0f;
+                    res.solid_brush->SetColor(With_alpha(kBrandInkSoft, alpha));
+                    rt->FillRectangle(D2D1::RectF(band_left, glyph_rect.top, band_right,
+                                                  glyph_rect.bottom),
+                                      res.solid_brush.Get());
+                }
+                res.solid_brush->SetColor(With_alpha(kBrandInkSoft, swipe_opacity));
+                rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.0f);
+            };
+
+        if (has_hub) {
+            bool const left_active =
+                (input.text_wheel_active_mode == core::TextWheelMode::Color);
+            bool const left_hovered =
+                input.text_wheel_hovered_hub ==
+                std::optional<core::TextWheelHubSide>{core::TextWheelHubSide::Color};
+            bool const right_hovered =
+                input.text_wheel_hovered_hub ==
+                std::optional<core::TextWheelHubSide>{core::TextWheelHubSide::Font};
+            core::SelectionWheelHubVisualMetrics const left_metrics =
+                core::Get_selection_wheel_hub_visual_metrics(left_active, left_hovered);
+            core::SelectionWheelHubVisualMetrics const right_metrics =
+                core::Get_selection_wheel_hub_visual_metrics(!left_active,
+                                                             right_hovered);
+            auto const &left_hub =
+                ensure_hub(cache.left_hub, true, left_metrics.radius_px);
+            auto const &right_hub =
+                ensure_hub(cache.right_hub, false, right_metrics.radius_px);
+
+            draw_hub_half(left_hub, left_metrics);
+            draw_hub_half(right_hub, right_metrics);
+            if (left_hub.valid) {
+                draw_hue_glyph(left_hub, left_metrics);
             }
-            return 1.0f;
-        };
-
-    auto build_hub_paths =
-        [&](bool is_left,
-            core::SelectionWheelHubVisualMetrics const &metrics) -> HubPathBundle {
-        HubPathBundle bundle{};
-        bundle.metrics = metrics;
-        bundle.outer_path = make_hub_path(is_left, metrics.radius_px);
-        bundle.glyph_center_x = is_left ? cx - (metrics.radius_px + half_gap) / 2.f
-                                        : cx + (metrics.radius_px + half_gap) / 2.f;
-        if (!bundle.outer_path || !core::kTextWheelHubDrawBorder) {
-            return bundle;
-        }
-
-        float const gray_inner_radius =
-            metrics.radius_px - core::kSelectionWheelRingOuterBorderWidthPx;
-        float const gray_half_gap =
-            half_gap + core::kSelectionWheelRingOuterBorderWidthPx;
-        if (gray_inner_radius > gray_half_gap) {
-            bundle.gray_inner_path =
-                make_hub_path(is_left, gray_inner_radius, gray_half_gap);
-        }
-
-        float const black_inner_radius =
-            gray_inner_radius - core::kSelectionWheelRingInnerBorderWidthPx;
-        float const black_half_gap =
-            gray_half_gap + core::kSelectionWheelRingInnerBorderWidthPx;
-        if (black_inner_radius > black_half_gap) {
-            bundle.black_inner_path =
-                make_hub_path(is_left, black_inner_radius, black_half_gap);
-        }
-
-        return bundle;
-    };
-
-    // Draw the hue-spectrum gradient rectangle glyph centered in the given hub half.
-    auto draw_hue_glyph = [&](HubPathBundle const &bundle) {
-        if (!res.text_wheel_hue_brush) {
-            return;
-        }
-        float const glyph_w = core::kTextWheelHubGlyphRectWidthPx;
-        float const glyph_h = core::kTextWheelHubGlyphRectHeightPx;
-        D2D1_RECT_F const glyph_rect =
-            D2D1::RectF(bundle.glyph_center_x - glyph_w / 2.f, cy - glyph_h / 2.f,
-                        bundle.glyph_center_x + glyph_w / 2.f, cy + glyph_h / 2.f);
-        res.text_wheel_hue_brush->SetStartPoint(D2D1::Point2F(glyph_rect.left, cy));
-        res.text_wheel_hue_brush->SetEndPoint(D2D1::Point2F(glyph_rect.right, cy));
-        rt->FillRectangle(glyph_rect, res.text_wheel_hue_brush.Get());
-        if (bundle.metrics.state == core::SelectionWheelHubVisualState::Normal) {
-            res.solid_brush->SetColor(
-                With_alpha(hub_fill_color(bundle.metrics),
-                           kSelectionWheelHubContentDimBlendAlpha));
-            rt->FillRectangle(glyph_rect, res.solid_brush.Get());
-        }
-        res.solid_brush->SetColor(hub_content_color(bundle.metrics, kBrandInkSoft));
-        rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.f);
-    };
-
-    auto draw_opacity_swipe_glyph = [&](HubPathBundle const &bundle) {
-        float const glyph_w = core::kTextWheelHubGlyphRectWidthPx;
-        float const glyph_h = core::kTextWheelHubGlyphRectHeightPx;
-        D2D1_RECT_F const glyph_rect =
-            D2D1::RectF(bundle.glyph_center_x - glyph_w / 2.f, cy - glyph_h / 2.f,
-                        bundle.glyph_center_x + glyph_w / 2.f, cy + glyph_h / 2.f);
-        float const swipe_opacity = hub_opacity_swipe_opacity(bundle.metrics.state);
-        constexpr float band_position_divisor =
-            static_cast<float>(kSelectionWheelHubOpacitySwipeBandCount - 1u);
-        float const band_width =
-            (glyph_rect.right - glyph_rect.left) /
-            static_cast<float>(kSelectionWheelHubOpacitySwipeBandCount);
-        for (size_t i = 0; i < kSelectionWheelHubOpacitySwipeBandCount; ++i) {
-            float const t = static_cast<float>(i) / band_position_divisor;
-            float const alpha =
-                (kSelectionWheelHubOpacitySwipeLeadingAlpha * (1.0f - t) +
-                 kSelectionWheelHubOpacitySwipeTrailingAlpha * t) *
-                swipe_opacity;
-            float const band_left =
-                glyph_rect.left + band_width * static_cast<float>(i);
-            float const band_right = band_left + band_width + 1.0f;
-            res.solid_brush->SetColor(With_alpha(kBrandInkSoft, alpha));
-            rt->FillRectangle(
-                D2D1::RectF(band_left, glyph_rect.top, band_right, glyph_rect.bottom),
-                res.solid_brush.Get());
-        }
-
-        res.solid_brush->SetColor(With_alpha(kBrandInkSoft, swipe_opacity));
-        rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.0f);
-    };
-
-    auto draw_hub_half = [&](HubPathBundle const &bundle) {
-        if (!bundle.outer_path) {
-            return;
-        }
-
-        ID2D1Geometry *fill_geometry =
-            bundle.black_inner_path
-                ? static_cast<ID2D1Geometry *>(bundle.black_inner_path.Get())
-            : bundle.gray_inner_path
-                ? static_cast<ID2D1Geometry *>(bundle.gray_inner_path.Get())
-                : static_cast<ID2D1Geometry *>(bundle.outer_path.Get());
-
-        res.solid_brush->SetColor(hub_fill_color(bundle.metrics));
-        rt->FillGeometry(fill_geometry, res.solid_brush.Get());
-
-        if (!core::kTextWheelHubDrawBorder) {
-            return;
-        }
-        if (bundle.gray_inner_path) {
-            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> gray_band = build_segment_band(
-                bundle.outer_path.Get(), bundle.gray_inner_path.Get());
-            if (gray_band) {
-                res.solid_brush->SetColor(
-                    Colorref_to_d2d(core::kSelectionWheelRingOuterBorderColor, 1.0f));
-                rt->FillGeometry(gray_band.Get(), res.solid_brush.Get());
-            }
-        }
-        if (bundle.gray_inner_path && bundle.black_inner_path) {
-            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> black_band = build_segment_band(
-                bundle.gray_inner_path.Get(), bundle.black_inner_path.Get());
-            if (black_band) {
-                res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
-                rt->FillGeometry(black_band.Get(), res.solid_brush.Get());
-            }
-        }
-    };
-
-    // --- Text style hub ---
-    if (has_hub) {
-        bool const left_active =
-            (input.text_wheel_active_mode == core::TextWheelMode::Color);
-        bool const left_hovered =
-            input.text_wheel_hovered_hub ==
-            std::optional<core::TextWheelHubSide>{core::TextWheelHubSide::Color};
-        bool const right_hovered =
-            input.text_wheel_hovered_hub ==
-            std::optional<core::TextWheelHubSide>{core::TextWheelHubSide::Font};
-        HubPathBundle const left_bundle = build_hub_paths(
-            true,
-            core::Get_selection_wheel_hub_visual_metrics(left_active, left_hovered));
-        HubPathBundle const right_bundle = build_hub_paths(
-            false,
-            core::Get_selection_wheel_hub_visual_metrics(!left_active, right_hovered));
-
-        draw_hub_half(left_bundle);
-        draw_hub_half(right_bundle);
-
-        // Left glyph: hue gradient rectangle.
-        if (left_bundle.outer_path) {
-            draw_hue_glyph(left_bundle);
-        }
-
-        // Right glyph: "A" label in current font.
-        if (right_bundle.outer_path && res.dwrite_factory &&
-            !input.text_wheel_hub_font_family.empty()) {
-            Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt = Create_text_format(
-                res.dwrite_factory.Get(), input.text_wheel_hub_font_family,
-                kSelectionWheelFontPreviewPointSize);
-            if (fmt) {
-                constexpr std::wstring_view label = L"A";
-                float text_w = 0.f;
-                float text_h = 0.f;
-                if (Measure_text(res, fmt.Get(), label, text_w, text_h)) {
-                    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout =
-                        Create_text_layout(
-                            res.dwrite_factory.Get(), fmt.Get(), label,
-                            text_w + kSelectionWheelFontPreviewLayoutPaddingPx,
-                            text_h + kSelectionWheelFontPreviewLayoutPaddingPx);
-                    if (layout) {
-                        res.solid_brush->SetColor(
-                            hub_content_color(right_bundle.metrics, kBrandInkSoft));
-                        rt->DrawTextLayout(
-                            D2D1::Point2F(right_bundle.glyph_center_x - text_w / 2.f,
-                                          cy - text_h / 2.f),
-                            layout.Get(), res.solid_brush.Get());
-                    }
+            if (right_hub.valid && !input.text_wheel_hub_font_family.empty()) {
+                if (auto const *const preview = Find_or_create_wheel_font_preview(
+                        res, input.text_wheel_hub_font_family);
+                    preview != nullptr && preview->layout) {
+                    res.solid_brush->SetColor(
+                        hub_content_color(right_metrics, kBrandInkSoft));
+                    rt->DrawTextLayout(
+                        D2D1::Point2F(right_hub.glyph_center_x - preview->width / 2.f,
+                                      -preview->height / 2.f),
+                        preview->layout.Get(), res.solid_brush.Get());
                 }
             }
         }
-    }
 
-    // --- Highlighter opacity hub ---
-    if (has_highlighter_hub) {
-        bool const left_active =
-            (input.highlighter_wheel_active_mode == core::HighlighterWheelMode::Color);
-        bool const left_hovered = input.highlighter_wheel_hovered_hub ==
-                                  std::optional<core::HighlighterWheelHubSide>{
-                                      core::HighlighterWheelHubSide::Color};
-        bool const right_hovered = input.highlighter_wheel_hovered_hub ==
-                                   std::optional<core::HighlighterWheelHubSide>{
-                                       core::HighlighterWheelHubSide::Opacity};
-        HubPathBundle const left_bundle = build_hub_paths(
-            true,
-            core::Get_selection_wheel_hub_visual_metrics(left_active, left_hovered));
-        HubPathBundle const right_bundle = build_hub_paths(
-            false,
-            core::Get_selection_wheel_hub_visual_metrics(!left_active, right_hovered));
+        if (has_highlighter_hub) {
+            bool const left_active = (input.highlighter_wheel_active_mode ==
+                                      core::HighlighterWheelMode::Color);
+            bool const left_hovered = input.highlighter_wheel_hovered_hub ==
+                                      std::optional<core::HighlighterWheelHubSide>{
+                                          core::HighlighterWheelHubSide::Color};
+            bool const right_hovered = input.highlighter_wheel_hovered_hub ==
+                                       std::optional<core::HighlighterWheelHubSide>{
+                                           core::HighlighterWheelHubSide::Opacity};
+            core::SelectionWheelHubVisualMetrics const left_metrics =
+                core::Get_selection_wheel_hub_visual_metrics(left_active, left_hovered);
+            core::SelectionWheelHubVisualMetrics const right_metrics =
+                core::Get_selection_wheel_hub_visual_metrics(!left_active,
+                                                             right_hovered);
+            auto const &left_hub =
+                ensure_hub(cache.left_hub, true, left_metrics.radius_px);
+            auto const &right_hub =
+                ensure_hub(cache.right_hub, false, right_metrics.radius_px);
 
-        draw_hub_half(left_bundle);
-        draw_hub_half(right_bundle);
-
-        // Left glyph: hue gradient rectangle.
-        if (left_bundle.outer_path) {
-            draw_hue_glyph(left_bundle);
-        }
-
-        // Right glyph: generated rectangular opacity strip in black alpha bands.
-        if (right_bundle.outer_path) {
-            draw_opacity_swipe_glyph(right_bundle);
+            draw_hub_half(left_hub, left_metrics);
+            draw_hub_half(right_hub, right_metrics);
+            if (left_hub.valid) {
+                draw_hue_glyph(left_hub, left_metrics);
+            }
+            if (right_hub.valid) {
+                draw_opacity_swipe_glyph(right_hub, right_metrics);
+            }
         }
     }
+
+    rt->SetTransform(old_transform);
 }
 
 // ---------------------------------------------------------------------------
@@ -2322,6 +2558,7 @@ void Clear_draft_stroke_surface(D2DOverlayResources &res) {
         return;
     }
 
+    res.Clear_effect_inputs();
     res.freehand_draft = {};
     res.draft_stroke_bitmap.Reset();
     res.draft_stroke_body_bitmap.Reset();
@@ -2575,23 +2812,45 @@ void Draw_freehand_draft_stroke(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 template <typename DrawDraft>
 void Composite_draft_region(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                             D2DPaintInput const &input, core::RectPx clip, int vd_width,
-                            int vd_height, DrawDraft const &draw_draft) {
+                            int vd_height, DrawDraft const &draw_draft,
+                            bool allow_skip_pass1 = true) {
     GREENFLAME_PROFILE_SCOPE("D2DPaint::Composite_draft_region");
 
     core::RectPx const restore_rect = Restore_rect(input);
+    LiftedWindowView const lifted = Lifted_view(input);
+    bool const touches_restore =
+        !restore_rect.Is_empty() &&
+        core::RectPx::Intersect(clip, restore_rect).has_value();
+    bool const clip_in_desktop = clip.left >= 0 && clip.top >= 0 &&
+                                 clip.right <= vd_width && clip.bottom <= vd_height;
+    bool lifted_covers_clip = false;
+    if (lifted.Is_shown() && Rect_contains_rect(lifted.dest_rect, clip)) {
+        D2D1_SIZE_U const bmp_size = lifted.bitmap->GetPixelSize();
+        core::RectPx const bmp_bounds =
+            core::RectPx::From_ltrb(0, 0, static_cast<int32_t>(bmp_size.width),
+                                    static_cast<int32_t>(bmp_size.height));
+        lifted_covers_clip =
+            Rect_contains_rect(bmp_bounds, lifted.source_rect.Normalized());
+    }
+    bool const skip_pass1 =
+        allow_skip_pass1 && touches_restore && Rect_contains_rect(restore_rect, clip) &&
+        (lifted.Is_shown() ? lifted_covers_clip
+                           : (res.screenshot != nullptr && clip_in_desktop));
 
     rt->PushAxisAlignedClip(Rect(clip), D2D1_ANTIALIAS_MODE_ALIASED);
     rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f));
-    if (res.screenshot) {
-        Draw_full_bitmap_1to1(rt, res.screenshot.Get());
+    if (!skip_pass1) {
+        if (res.screenshot) {
+            Draw_full_bitmap_1to1(rt, res.screenshot.Get());
+        }
+        if (res.annotations_bitmap && !res.annotations_empty) {
+            Draw_full_bitmap_1to1(rt, res.annotations_bitmap.Get());
+        }
+        draw_draft(rt, false);
+        Draw_selection_dim(rt, res.solid_brush.Get(), core::RectPx{}, vd_width,
+                           vd_height);
     }
-    if (res.annotations_bitmap && !res.annotations_empty) {
-        Draw_full_bitmap_1to1(rt, res.annotations_bitmap.Get());
-    }
-    draw_draft(rt, false);
-    Draw_selection_dim(rt, res.solid_brush.Get(), core::RectPx{}, vd_width, vd_height);
-    if (!restore_rect.Is_empty()) {
-        LiftedWindowView const lifted = Lifted_view(input);
+    if (touches_restore) {
         if (lifted.Is_shown()) {
             Draw_bitmap_rect(rt, lifted.bitmap, lifted.dest_rect, lifted.source_rect);
         } else if (res.screenshot) {
@@ -2617,19 +2876,23 @@ void Composite_freehand_draft_region(ID2D1RenderTarget *rt, D2DOverlayResources 
 
     Microsoft::WRL::ComPtr<ID2D1Image> const restored_base =
         Highlighter_base_image(res, Lifted_view(input));
-    Composite_draft_region(rt, res, input, clip, vd_width, vd_height,
-                           [&](ID2D1RenderTarget *target, bool restored) {
-                               Draw_freehand_draft_stroke(target, res, clip, live,
-                                                          restored
-                                                              ? restored_base.Get()
-                                                              : res.screenshot.Get());
-                           });
+    bool const allow_skip_pass1 =
+        res.freehand_draft.tip_shape != core::FreehandTipShape::Square;
+    Composite_draft_region(
+        rt, res, input, clip, vd_width, vd_height,
+        [&](ID2D1RenderTarget *target, bool restored) {
+            Draw_freehand_draft_stroke(target, res, clip, live,
+                                       restored ? restored_base.Get()
+                                                : res.screenshot.Get());
+        },
+        allow_skip_pass1);
 }
 
 // Starts a new stroke from nothing. Unconditional, unlike Clear_draft_stroke_surface:
 // whatever path ended the last stroke (a commit only marks it inactive, so the commit
 // can still reuse its body), no counter or pixel of it may carry over.
 void Reset_freehand_draft(D2DOverlayResources &res, D2DPaintInput const &input) {
+    res.Clear_effect_inputs();
     res.freehand_draft = {};
     res.draft_stroke_bitmap.Reset();
     res.draft_stroke_body_bitmap.Reset();
@@ -2756,8 +3019,12 @@ void Update_freehand_draft_live_base(D2DOverlayResources &res,
 // Fills `live` with the moving end and the rects to recomposite around it.
 // Must be called BEFORE hwnd_rt->BeginDraw.
 void Prepare_freehand_draft(D2DOverlayResources &res, D2DPaintInput const &input,
-                            FreehandDraftLiveParts &live, int vd_width, int vd_height) {
+                            FreehandDraftLiveParts &live, int vd_width, int vd_height,
+                            core::RectPx &baked_out, bool &restarted_out) {
     GREENFLAME_PROFILE_FUNCTION();
+
+    (void)res.Ensure_draft_stroke_rt();
+    (void)res.Ensure_draft_stroke_body_rt();
 
     std::span<const core::PointPx> const points = input.draft_freehand_points;
     core::StrokeStyle const style = *input.draft_freehand_style;
@@ -2789,6 +3056,7 @@ void Prepare_freehand_draft(D2DOverlayResources &res, D2DPaintInput const &input
         state.blit_opacity_percent != input.draft_freehand_blit_opacity_percent ||
         points.size() < state.raw_point_count || points.front() != state.first_point ||
         body_source.size() < state.fed_point_count;
+    restarted_out = restart;
     if (restart) {
         Reset_freehand_draft(res, input);
     }
@@ -2800,8 +3068,13 @@ void Prepare_freehand_draft(D2DOverlayResources &res, D2DPaintInput const &input
         state.fed_point_count = body_source.size();
     }
 
+    bool const live_base_was_valid = state.live_base_valid;
     core::RectPx const baked = Append_freehand_draft_body(res, vd_width, vd_height);
+    baked_out = baked;
     Update_freehand_draft_live_base(res, input, baked, vd_width, vd_height);
+    if (!live_base_was_valid) {
+        restarted_out = true;
+    }
 
     std::span<const core::PointPx> const final_points = state.smoother.Final_points();
     std::span<const core::PointPx> const provisional =
@@ -2879,9 +3152,10 @@ Draft_over_frozen(D2DOverlayResources const &res, D2DPaintInput const &input) no
     core::RectPx const restore_rect = Restore_rect(input);
     if (input.draft_annotation == nullptr || input.draft_text_annotation != nullptr ||
         !res.frozen_valid || !res.frozen_bitmap ||
-        restore_rect != res.frozen_selection || input.dragging ||
+        restore_rect != res.frozen_selection ||
+        res.frozen_lifted_view != Lifted_view(input) || input.dragging ||
         input.handle_dragging || input.move_dragging || input.annotation_editing ||
-        input.modifier_preview || input.lifted_window_bitmap != nullptr) {
+        input.modifier_preview) {
         return nullptr;
     }
     core::AnnotationData const &data = input.draft_annotation->data;
@@ -3002,42 +3276,43 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         }
     }
 
-    // Cursor previews (clipped to final selection).
+    // Cursor previews (clipped to final selection via axis-aligned clip).
     if (input.brush_cursor_preview_width_px.has_value() ||
         input.square_cursor_preview_width_px.has_value() ||
         input.arrow_cursor_preview_width_px.has_value() ||
         input.text_cursor_preview_style.has_value()) {
-        // Push clip to final selection.
-        bool has_clip = false;
-        Microsoft::WRL::ComPtr<ID2D1Layer> clip_layer;
-        if (!input.final_selection.Is_empty() &&
-            SUCCEEDED(rt->CreateLayer(nullptr, clip_layer.GetAddressOf()))) {
-            D2D1_LAYER_PARAMETERS clip_params =
-                D2D1::LayerParameters(Rect(input.final_selection));
-            rt->PushLayer(clip_params, clip_layer.Get());
-            has_clip = true;
-        }
+        bool const has_clip = !input.final_selection.Is_empty();
+        D2D1_RECT_F const sel_rf =
+            has_clip ? Rect(input.final_selection) : D2D1_RECT_F{};
+        bool const reaches =
+            !has_clip || Box_reaches_target(rt, sel_rf.left, sel_rf.top, sel_rf.right,
+                                            sel_rf.bottom);
+        if (reaches) {
+            if (has_clip) {
+                rt->PushAxisAlignedClip(sel_rf, D2D1_ANTIALIAS_MODE_ALIASED);
+            }
 
-        if (input.brush_cursor_preview_width_px.has_value()) {
-            Draw_brush_cursor_preview(rt, res, input.cursor_client_px,
-                                      *input.brush_cursor_preview_width_px);
-        }
-        if (input.square_cursor_preview_width_px.has_value()) {
-            Draw_square_cursor_preview(rt, res, input.cursor_client_px,
-                                       *input.square_cursor_preview_width_px);
-        }
-        if (input.arrow_cursor_preview_width_px.has_value()) {
-            Draw_arrow_cursor_preview(rt, res, input.cursor_client_px,
-                                      *input.arrow_cursor_preview_width_px);
-        }
-        if (input.text_cursor_preview_style.has_value()) {
-            Draw_text_cursor_preview(rt, res, input.cursor_client_px,
-                                     *input.text_cursor_preview_style,
-                                     input.selection_wheel_font_families);
-        }
+            if (input.brush_cursor_preview_width_px.has_value()) {
+                Draw_brush_cursor_preview(rt, res, input.cursor_client_px,
+                                          *input.brush_cursor_preview_width_px);
+            }
+            if (input.square_cursor_preview_width_px.has_value()) {
+                Draw_square_cursor_preview(rt, res, input.cursor_client_px,
+                                           *input.square_cursor_preview_width_px);
+            }
+            if (input.arrow_cursor_preview_width_px.has_value()) {
+                Draw_arrow_cursor_preview(rt, res, input.cursor_client_px,
+                                          *input.arrow_cursor_preview_width_px);
+            }
+            if (input.text_cursor_preview_style.has_value()) {
+                Draw_text_cursor_preview(rt, res, input.cursor_client_px,
+                                         *input.text_cursor_preview_style,
+                                         input.selection_wheel_font_families);
+            }
 
-        if (has_clip) {
-            rt->PopLayer();
+            if (has_clip) {
+                rt->PopAxisAlignedClip();
+            }
         }
     }
 
@@ -3210,11 +3485,15 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     };
 
     // Invariant: patches never replace a non-highlighter with a highlighter, so the
-    // can_multiply check over the base span is correct for the obfuscate preview
+    // has_highlighter check over the base span is correct for the obfuscate preview
     // scenario.
-    bool const can_multiply =
-        res.screenshot && res.multiply_effect && res.draft_stroke_rt &&
+    bool const has_highlighter =
         std::any_of(annotations.begin(), annotations.end(), is_highlighter);
+    if (has_highlighter) {
+        (void)res.Ensure_draft_stroke_rt();
+    }
+    bool const can_multiply =
+        res.screenshot && res.multiply_effect && res.draft_stroke_rt && has_highlighter;
 
     auto const find_patch = [&](size_t i) -> core::Annotation const * {
         for (auto const &p : patches) {
@@ -3223,6 +3502,7 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         return nullptr;
     };
 
+    bool has_prior_annotations = first > 0;
     for (size_t i = first; i < std::min(end, annotations.size()); ++i) {
         if (skip_id.has_value() && annotations[i].id == *skip_id) {
             continue;
@@ -3237,7 +3517,18 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             if (highlighter_bounds.Is_empty()) {
                 continue;
             }
-            D2D1_RECT_F const highlighter_rect = Rect(highlighter_bounds);
+            D2D1_SIZE_U const rt_size = res.annotations_rt
+                                            ? res.annotations_rt->GetPixelSize()
+                                            : res.draft_stroke_rt->GetPixelSize();
+            core::RectPx const rt_bounds =
+                core::RectPx::From_ltrb(0, 0, static_cast<int32_t>(rt_size.width),
+                                        static_cast<int32_t>(rt_size.height));
+            std::optional<core::RectPx> const clipped_hl =
+                core::RectPx::Clip(highlighter_bounds, rt_bounds);
+            if (!clipped_hl.has_value() || clipped_hl->Is_empty()) {
+                continue;
+            }
+            D2D1_RECT_F const highlighter_rect = Rect(*clipped_hl);
             D2D1_POINT_2F const highlighter_target_offset =
                 D2D1::Point2F(highlighter_rect.left, highlighter_rect.top);
 
@@ -3247,20 +3538,31 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             if (FAILED(rt->EndDraw())) {
                 res.obfuscate_draw_failed = true;
                 if (can_multiply) {
+                    res.Clear_effect_inputs();
                     res.draft_stroke_bitmap.Reset();
                 }
                 return false;
             }
 
-            // Snapshot the current annotations_rt contents into base_composite_bitmap
-            // so the multiply sees the prior annotations, not just the screenshot.
+            // Snapshot only the highlighter's clipped bounds from annotations_rt into
+            // base_composite_bitmap, and skip the snapshot completely when no prior
+            // annotations exist beneath this highlighter.
             bool base_snapshot_ok = false;
-            if (res.base_composite_bitmap && res.annotations_rt) {
+            if (has_prior_annotations && res.annotations_rt &&
+                res.Ensure_base_composite_bitmap()) {
                 GREENFLAME_PROFILE_SCOPE(
                     "D2DPaint::Draw_annotations_to_rt::HighlighterBaseSnapshot");
+                D2D1_POINT_2U const copy_pt =
+                    D2D1::Point2U(static_cast<UINT32>(clipped_hl->left),
+                                  static_cast<UINT32>(clipped_hl->top));
+                D2D1_RECT_U const copy_rect =
+                    D2D1::RectU(static_cast<UINT32>(clipped_hl->left),
+                                static_cast<UINT32>(clipped_hl->top),
+                                static_cast<UINT32>(clipped_hl->right),
+                                static_cast<UINT32>(clipped_hl->bottom));
                 base_snapshot_ok =
                     SUCCEEDED(res.base_composite_bitmap->CopyFromRenderTarget(
-                        nullptr, res.annotations_rt.Get(), nullptr));
+                        &copy_pt, res.annotations_rt.Get(), &copy_rect));
             }
 
             // A stroke committed just now still has its live draft's body bitmap:
@@ -3289,57 +3591,94 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             {
                 GREENFLAME_PROFILE_SCOPE(
                     "D2DPaint::Draw_annotations_to_rt::HighlighterScratch");
-                res.draft_stroke_rt->BeginDraw();
-                res.draft_stroke_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
-                Microsoft::WRL::ComPtr<ID2D1DeviceContext> scratch_dc;
-                if (SUCCEEDED(res.draft_stroke_rt->QueryInterface(
-                        IID_PPV_ARGS(&scratch_dc)))) {
-                    scratch_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_MAX);
-                    std::span<const core::PointPx> rest = fh.points;
-                    // A cached mask is copied in after EndDraw: a copy, not a draw,
-                    // keeps the pixels exact.
-                    if (cached_mask == nullptr) {
-                        if (reuse_body) {
-                            Draw_full_bitmap_1to1(scratch_dc.Get(),
-                                                  res.draft_stroke_body_bitmap.Get());
-                            // From the last body point, so the rest joins the body.
-                            rest = rest.subspan(body_points.size() - 1);
+                bool copied_direct = false;
+                if (cached_mask != nullptr) {
+                    core::RectPx const moved_rect = core::RectPx::From_ltrb(
+                        cached_mask->rect.left + mask_offset.x,
+                        cached_mask->rect.top + mask_offset.y,
+                        cached_mask->rect.right + mask_offset.x,
+                        cached_mask->rect.bottom + mask_offset.y);
+                    Microsoft::WRL::ComPtr<ID2D1DeviceContext> scratch_dc;
+                    if (moved_rect == *clipped_hl &&
+                        SUCCEEDED(res.draft_stroke_rt.As(&scratch_dc)) &&
+                        SUCCEEDED(res.draft_stroke_rt->GetBitmap(
+                            stroke_bmp.ReleaseAndGetAddressOf())) &&
+                        stroke_bmp) {
+                        D2D1_POINT_2U const to =
+                            D2D1::Point2U(static_cast<UINT32>(moved_rect.left),
+                                          static_cast<UINT32>(moved_rect.top));
+                        if (SUCCEEDED(stroke_bmp->CopyFromBitmap(
+                                &to, cached_mask->bitmap.Get(), nullptr))) {
+                            mask_is_opaque = true;
+                            cached_mask->pass = res.highlighter_mask_pass;
+                            ++res.edit_stats.highlighter_mask_hits;
+                            if (mask_offset.x != 0 || mask_offset.y != 0) {
+                                ++res.edit_stats.highlighter_mask_moved_hits;
+                            }
+                            copied_direct = true;
+                        } else {
+                            stroke_bmp.Reset();
                         }
-                        bool const drawn = Draw_square_stroke_mask_pieces(
-                            scratch_dc.Get(), res, rest, Opaque_style(fh.style));
-                        // The body's pieces differ from a redraw's: keep only redraws,
-                        // and only whole ones (a partial mask would stay partial).
-                        store_mask = drawn && !reuse_body;
                     }
-                    scratch_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-                } else {
-                    // This mask carries the opacity: no cached opaque mask.
-                    cached_mask = nullptr;
-                    Draw_freehand_points(res.draft_stroke_rt.Get(), res, fh.points,
-                                         fh.style, fh.freehand_tip_shape);
                 }
-                mask_is_opaque = scratch_dc != nullptr;
-                if (FAILED(res.draft_stroke_rt->EndDraw()) ||
-                    FAILED(res.draft_stroke_rt->GetBitmap(
-                        stroke_bmp.ReleaseAndGetAddressOf()))) {
-                    stroke_bmp.Reset();
-                } else if (cached_mask != nullptr) {
-                    D2D1_POINT_2U const to = D2D1::Point2U(
-                        static_cast<UINT32>(cached_mask->rect.left + mask_offset.x),
-                        static_cast<UINT32>(cached_mask->rect.top + mask_offset.y));
-                    if (FAILED(stroke_bmp->CopyFromBitmap(
-                            &to, cached_mask->bitmap.Get(), nullptr))) {
-                        stroke_bmp.Reset();
-                    } else {
-                        cached_mask->pass = res.highlighter_mask_pass;
-                        ++res.edit_stats.highlighter_mask_hits;
-                        if (mask_offset.x != 0 || mask_offset.y != 0) {
-                            ++res.edit_stats.highlighter_mask_moved_hits;
+                if (!copied_direct) {
+                    res.draft_stroke_rt->BeginDraw();
+                    res.draft_stroke_rt->PushAxisAlignedClip(
+                        highlighter_rect, D2D1_ANTIALIAS_MODE_ALIASED);
+                    res.draft_stroke_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
+                    Microsoft::WRL::ComPtr<ID2D1DeviceContext> scratch_dc;
+                    if (SUCCEEDED(res.draft_stroke_rt->QueryInterface(
+                            IID_PPV_ARGS(&scratch_dc)))) {
+                        scratch_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_MAX);
+                        std::span<const core::PointPx> rest = fh.points;
+                        // A cached mask is copied in after EndDraw: a copy, not a draw,
+                        // keeps the pixels exact.
+                        if (cached_mask == nullptr) {
+                            if (reuse_body) {
+                                Draw_full_bitmap_1to1(
+                                    scratch_dc.Get(),
+                                    res.draft_stroke_body_bitmap.Get());
+                                // From the last body point, so the rest joins the body.
+                                rest = rest.subspan(body_points.size() - 1);
+                            }
+                            bool const drawn = Draw_square_stroke_mask_pieces(
+                                scratch_dc.Get(), res, rest, Opaque_style(fh.style));
+                            // The body's pieces differ from a redraw's: keep only
+                            // redraws, and only whole ones (a partial mask would stay
+                            // partial).
+                            store_mask = drawn && !reuse_body;
                         }
+                        scratch_dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                    } else {
+                        // This mask carries the opacity: no cached opaque mask.
+                        cached_mask = nullptr;
+                        Draw_freehand_points(res.draft_stroke_rt.Get(), res, fh.points,
+                                             fh.style, fh.freehand_tip_shape);
                     }
-                } else if (store_mask) {
-                    Store_highlighter_mask(res, ann.id, fh, highlighter_bounds,
-                                           stroke_bmp.Get());
+                    res.draft_stroke_rt->PopAxisAlignedClip();
+                    mask_is_opaque = scratch_dc != nullptr;
+                    if (FAILED(res.draft_stroke_rt->EndDraw()) ||
+                        FAILED(res.draft_stroke_rt->GetBitmap(
+                            stroke_bmp.ReleaseAndGetAddressOf()))) {
+                        stroke_bmp.Reset();
+                    } else if (cached_mask != nullptr) {
+                        D2D1_POINT_2U const to = D2D1::Point2U(
+                            static_cast<UINT32>(cached_mask->rect.left + mask_offset.x),
+                            static_cast<UINT32>(cached_mask->rect.top + mask_offset.y));
+                        if (FAILED(stroke_bmp->CopyFromBitmap(
+                                &to, cached_mask->bitmap.Get(), nullptr))) {
+                            stroke_bmp.Reset();
+                        } else {
+                            cached_mask->pass = res.highlighter_mask_pass;
+                            ++res.edit_stats.highlighter_mask_hits;
+                            if (mask_offset.x != 0 || mask_offset.y != 0) {
+                                ++res.edit_stats.highlighter_mask_moved_hits;
+                            }
+                        }
+                    } else if (store_mask) {
+                        Store_highlighter_mask(res, ann.id, fh, highlighter_bounds,
+                                               stroke_bmp.Get());
+                    }
                 }
             }
 
@@ -3383,17 +3722,39 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                 Draw_freehand_points(rt, res, fh.points, fh.style,
                                      fh.freehand_tip_shape);
             }
+            has_prior_annotations = true;
         } else {
             Draw_annotation(rt, res, ann);
+            has_prior_annotations = true;
         }
     }
 
     // draft_stroke_rt held scratch masks, not live_base (Rebuild_annotations_bitmap
-    // marks the draft stale).
+    // marks the draft stale). Callers clear effect inputs after EndDraw().
     if (can_multiply) {
         res.draft_stroke_bitmap.Reset();
     }
     return true;
+}
+
+void Prune_stale_annotation_bitmaps(D2DOverlayResources &res,
+                                    std::span<const core::Annotation> annotations) {
+    if (res.obfuscate_bitmaps.empty() && res.text_bitmaps.empty() &&
+        res.bubble_bitmaps.empty()) {
+        return;
+    }
+    std::vector<uint64_t> live_ids;
+    live_ids.reserve(annotations.size());
+    for (core::Annotation const &ann : annotations) {
+        live_ids.push_back(ann.id);
+    }
+    std::ranges::sort(live_ids);
+    auto const is_stale = [&](auto const &entry) noexcept {
+        return !std::ranges::binary_search(live_ids, entry.first);
+    };
+    std::erase_if(res.obfuscate_bitmaps, is_stale);
+    std::erase_if(res.text_bitmaps, is_stale);
+    std::erase_if(res.bubble_bitmaps, is_stale);
 }
 
 } // namespace
@@ -3431,6 +3792,7 @@ void Rebuild_annotations_bitmap(D2DOverlayResources &res,
     }
 
     HRESULT const hr = res.annotations_rt->EndDraw();
+    res.Clear_effect_inputs();
     if (SUCCEEDED(hr) &&
         SUCCEEDED(res.annotations_rt->GetBitmap(
             res.annotations_bitmap.ReleaseAndGetAddressOf())) &&
@@ -3438,11 +3800,15 @@ void Rebuild_annotations_bitmap(D2DOverlayResources &res,
         res.annotations_valid = true;
         res.annotations_empty = annotations.empty() && patches.empty();
         res.annotations_from_edit = false;
-        res.annotations_source =
-            patches.empty() && !skip_id.has_value()
-                ? std::make_shared<const std::vector<core::Annotation>>(
-                      annotations.begin(), annotations.end())
-                : nullptr;
+        ++res.annotations_generation;
+        if (patches.empty() && !skip_id.has_value()) {
+            res.annotations_source =
+                std::make_shared<const std::vector<core::Annotation>>(
+                    annotations.begin(), annotations.end());
+            Prune_stale_annotation_bitmaps(res, annotations);
+        } else {
+            res.annotations_source = nullptr;
+        }
     } else {
         res.annotations_bitmap.Reset();
         res.obfuscate_draw_failed = true;
@@ -3473,8 +3839,24 @@ void Rebuild_frozen_bitmap(D2DOverlayResources &res, core::RectPx selection,
         Draw_full_bitmap_1to1(res.frozen_rt.Get(), res.annotations_bitmap.Get());
     }
 
-    Draw_selection_dim(res.frozen_rt.Get(), res.solid_brush.Get(), selection, vd_width,
-                       vd_height);
+    if (res.lifted_view.Is_shown()) {
+        Draw_selection_dim(res.frozen_rt.Get(), res.solid_brush.Get(), core::RectPx{},
+                           vd_width, vd_height);
+        if (!selection.Is_empty()) {
+            Draw_bitmap_rect(res.frozen_rt.Get(), res.lifted_view.bitmap,
+                             res.lifted_view.dest_rect, res.lifted_view.source_rect);
+            res.frozen_rt->PushAxisAlignedClip(Rect(selection),
+                                               D2D1_ANTIALIAS_MODE_ALIASED);
+            if (!res.annotations_empty) {
+                Draw_full_bitmap_1to1(res.frozen_rt.Get(),
+                                      res.annotations_bitmap.Get());
+            }
+            res.frozen_rt->PopAxisAlignedClip();
+        }
+    } else {
+        Draw_selection_dim(res.frozen_rt.Get(), res.solid_brush.Get(), selection,
+                           vd_width, vd_height);
+    }
 
     HRESULT const hr = res.frozen_rt->EndDraw();
     if (SUCCEEDED(hr) &&
@@ -3483,8 +3865,11 @@ void Rebuild_frozen_bitmap(D2DOverlayResources &res, core::RectPx selection,
         res.frozen_bitmap) {
         res.frozen_valid = true;
         res.frozen_selection = selection;
+        res.frozen_lifted_view = res.lifted_view;
+        ++res.frozen_generation;
     } else {
         res.frozen_bitmap.Reset();
+        res.frozen_lifted_view = {};
     }
 }
 
@@ -3493,6 +3878,8 @@ namespace {
 // What Prepare work decided for this frame, shared by every target's draw.
 struct FramePlan final {
     bool freehand_draft = false;
+    bool freehand_restarted = false;
+    core::RectPx freehand_baked_bounds = {};
     FreehandDraftLiveParts freehand_live = {};
     bool has_live_annotation_draft = false;
     bool is_steady_state = false;
@@ -3567,8 +3954,8 @@ void Draw_annotations_for_edit(D2DOverlayResources &res, D2DPaintInput const &in
     std::span<const core::Annotation> const annotations = input.annotations;
     std::span<const AnnotationPreviewPatch> const patches = input.annotation_patches;
     size_t const below_count = Lowest_edit_index(input);
-    bool const split = res.edit_fast_paths && res.edit_below_bitmap &&
-                       !input.annotation_edit_previews.empty() && below_count > 0;
+    bool const split = res.edit_fast_paths && !input.annotation_edit_previews.empty() &&
+                       below_count > 0 && res.Ensure_edit_below_bitmap();
     if (!split) {
         Rebuild_annotations_bitmap(res, annotations, patches);
         return;
@@ -3581,21 +3968,32 @@ void Draw_annotations_for_edit(D2DOverlayResources &res, D2DPaintInput const &in
     bool const cached = res.edit_cache.valid && res.annotations_bitmap &&
                         res.edit_cache.below_count == below_count;
     if (cached) {
-        if (FAILED(res.annotations_bitmap->CopyFromBitmap(
-                nullptr, res.edit_below_bitmap.Get(), nullptr))) {
-            res.edit_cache = {};
-            Rebuild_annotations_bitmap(res, annotations, patches);
-            return;
+        if (!res.edit_cache.above_dirty_bounds.Is_empty()) {
+            core::RectPx const dirty = res.edit_cache.above_dirty_bounds;
+            D2D1_POINT_2U const dst_pt = D2D1::Point2U(static_cast<UINT32>(dirty.left),
+                                                       static_cast<UINT32>(dirty.top));
+            D2D1_RECT_U const src_rect = D2D1::RectU(
+                static_cast<UINT32>(dirty.left), static_cast<UINT32>(dirty.top),
+                static_cast<UINT32>(dirty.right), static_cast<UINT32>(dirty.bottom));
+            if (FAILED(res.annotations_bitmap->CopyFromBitmap(
+                    &dst_pt, res.edit_below_bitmap.Get(), &src_rect))) {
+                res.edit_cache = {};
+                Rebuild_annotations_bitmap(res, annotations, patches);
+                return;
+            }
         }
         ++res.edit_stats.below_cache_hits;
     } else {
         res.edit_cache.valid = false;
+        res.edit_cache.above_dirty_bounds = {};
         res.annotations_rt->BeginDraw();
         res.annotations_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
         bool const below_ok =
             Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
                                    std::nullopt, 0, below_count);
-        if (!below_ok || FAILED(res.annotations_rt->EndDraw()) ||
+        HRESULT const below_hr = below_ok ? res.annotations_rt->EndDraw() : E_FAIL;
+        res.Clear_effect_inputs();
+        if (!below_ok || FAILED(below_hr) ||
             FAILED(res.annotations_rt->GetBitmap(
                 res.annotations_bitmap.ReleaseAndGetAddressOf())) ||
             !res.annotations_bitmap ||
@@ -3608,18 +4006,47 @@ void Draw_annotations_for_edit(D2DOverlayResources &res, D2DPaintInput const &in
         res.edit_cache.valid = true;
     }
 
+    D2D1_SIZE_U const rt_size = res.annotations_rt->GetPixelSize();
+    core::RectPx const rt_bounds =
+        core::RectPx::From_ltrb(0, 0, static_cast<int32_t>(rt_size.width),
+                                static_cast<int32_t>(rt_size.height));
+    core::RectPx current_above_bounds = {};
+    for (size_t i = below_count; i < annotations.size(); ++i) {
+        core::Annotation const *effective = &annotations[i];
+        for (AnnotationPreviewPatch const &patch : patches) {
+            if (patch.index == i) {
+                effective = &patch.annotation;
+                break;
+            }
+        }
+        core::RectPx const grown =
+            Grow_rect_px(core::Annotation_visual_bounds(*effective).Normalized(),
+                         kEditDirtyBoundsMarginPx);
+        if (std::optional<core::RectPx> const clipped =
+                core::RectPx::Clip(grown, rt_bounds);
+            clipped.has_value() && !clipped->Is_empty()) {
+            current_above_bounds = Union_non_empty(current_above_bounds, *clipped);
+        }
+    }
+
     res.annotations_rt->BeginDraw();
     bool const above_ok =
         Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
                                std::nullopt, below_count, annotations.size());
-    if (above_ok && SUCCEEDED(res.annotations_rt->EndDraw()) &&
+    HRESULT const above_hr = above_ok ? res.annotations_rt->EndDraw() : E_FAIL;
+    res.Clear_effect_inputs();
+    if (above_ok && SUCCEEDED(above_hr) &&
         SUCCEEDED(res.annotations_rt->GetBitmap(
             res.annotations_bitmap.ReleaseAndGetAddressOf())) &&
         res.annotations_bitmap) {
         res.annotations_valid = true;
         res.annotations_empty = annotations.empty() && patches.empty();
+        res.edit_cache.above_dirty_bounds = current_above_bounds;
+        ++res.annotations_generation;
     } else {
         res.annotations_bitmap.Reset();
+        res.edit_cache.valid = false;
+        res.edit_cache.above_dirty_bounds = {};
         res.obfuscate_draw_failed = true;
     }
 }
@@ -3698,7 +4125,8 @@ void End_edit(D2DOverlayResources &res, D2DPaintInput const &input, int vd_width
 [[nodiscard]] bool Frozen_shows_edit_start(D2DOverlayResources const &res,
                                            D2DPaintInput const &input) {
     if (!res.frozen_valid || !res.frozen_bitmap || !res.frozen_source ||
-        res.frozen_selection != input.final_selection) {
+        res.frozen_selection != input.final_selection ||
+        res.frozen_lifted_view != Lifted_view(input)) {
         return false;
     }
     std::vector<core::Annotation> const &shown = *res.frozen_source;
@@ -3781,24 +4209,27 @@ void Prepare_frame(D2DOverlayResources &res, D2DPaintInput const &input, int vd_
         !plan.freehand_draft &&
         Is_selection_gesture(input, plan.has_live_annotation_draft);
 
-    // frozen_bitmap is built for one selection: none (everything dimmed) during a
-    // selection gesture, else final_selection. A valid frozen frame built for another
-    // selection is rebuilt here, before the freehand draft reads it (a rebuild
-    // invalidates live_base). An invalid one is the caller's to rebuild; until then
-    // the frame takes the dynamic path.
+    // frozen_bitmap is built for one selection and one lifted window view: none
+    // (everything dimmed) during a selection gesture, else final_selection + lifted.
     core::RectPx const frozen_wanted =
         selection_gesture ? core::RectPx{} : input.final_selection;
-    if (res.frozen_valid && res.frozen_selection != frozen_wanted) {
+    LiftedWindowView const input_lifted = Lifted_view(input);
+    if (res.frozen_valid &&
+        (res.frozen_selection != frozen_wanted ||
+         res.frozen_lifted_view != input_lifted) &&
+        res.lifted_view == input_lifted) {
         GREENFLAME_PROFILE_SCOPE("D2DPaint::Paint_d2d_frame::Rebuild_frozen");
         Rebuild_frozen_bitmap(res, frozen_wanted, vd_width, vd_height);
     }
-    bool const frozen_ready =
-        res.frozen_valid && res.frozen_bitmap && res.frozen_selection == frozen_wanted;
+    bool const frozen_ready = res.frozen_valid && res.frozen_bitmap &&
+                              res.frozen_selection == frozen_wanted &&
+                              res.frozen_lifted_view == input_lifted;
 
     {
         GREENFLAME_PROFILE_SCOPE("D2DPaint::Paint_d2d_frame::Update_draft_stroke");
         if (plan.freehand_draft) {
-            Prepare_freehand_draft(res, input, plan.freehand_live, vd_width, vd_height);
+            Prepare_freehand_draft(res, input, plan.freehand_live, vd_width, vd_height,
+                                   plan.freehand_baked_bounds, plan.freehand_restarted);
         } else {
             // No stroke, or a one-point brush stroke drawn from its draft annotation.
             Clear_draft_stroke_surface(res);
@@ -3825,13 +4256,11 @@ void Prepare_frame(D2DOverlayResources &res, D2DPaintInput const &input, int vd_
     // path.
     plan.selection_gesture = selection_gesture && frozen_ready;
     // An annotation edit with nothing else going on, over the frozen frame of the
-    // edit's start, recomposites only what the edit changed. A lifted window is not in
-    // frozen_bitmap, so it takes the dynamic path.
+    // edit's start, recomposites only what the edit changed.
     if (res.edit_fast_paths && input.annotation_editing &&
         !input.annotation_edit_previews.empty() && !plan.freehand_draft &&
-        !plan.has_live_annotation_draft && input.lifted_window_bitmap == nullptr &&
-        !input.dragging && !input.handle_dragging && !input.move_dragging &&
-        !input.modifier_preview && frozen_ready &&
+        !plan.has_live_annotation_draft && !input.dragging && !input.handle_dragging &&
+        !input.move_dragging && !input.modifier_preview && frozen_ready &&
         res.edit_cache.frozen_is_edit_start.value_or(false)) {
         plan.edit_clips = Edit_changed_rects(input, vd_width, vd_height);
         plan.edit_region = plan.edit_clips.size() <= kMaxEditClips;
@@ -3841,8 +4270,7 @@ void Prepare_frame(D2DOverlayResources &res, D2DPaintInput const &input, int vd_
     }
     plan.is_steady_state = frozen_ready && !input.dragging && !input.handle_dragging &&
                            !input.move_dragging && !input.annotation_editing &&
-                           !input.modifier_preview && !plan.has_live_annotation_draft &&
-                           input.lifted_window_bitmap == nullptr;
+                           !input.modifier_preview && !plan.has_live_annotation_draft;
     plan.frozen_draft = plan.freehand_draft ? nullptr : Draft_over_frozen(res, input);
     if (plan.frozen_draft != nullptr) {
         plan.frozen_draft_clips =
@@ -4017,6 +4445,491 @@ void Draw_frame(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     }
 }
 
+[[nodiscard]] core::RectPx
+Compute_cursor_preview_bounds(D2DPaintInput const &input) noexcept {
+    core::RectPx bounds = {};
+    int32_t const cx = input.cursor_client_px.x;
+    int32_t const cy = input.cursor_client_px.y;
+    if (input.brush_cursor_preview_width_px.has_value()) {
+        int32_t const r = std::max<int32_t>(core::StrokeStyle::kMinWidthPx,
+                                            *input.brush_cursor_preview_width_px) /
+                              2 +
+                          kEditDirtyBoundsMarginPx * 2;
+        bounds = Union_non_empty(
+            bounds, core::RectPx::From_ltrb(cx - r, cy - r, cx + r, cy + r));
+    }
+    if (input.square_cursor_preview_width_px.has_value()) {
+        int32_t const r = std::max<int32_t>(core::StrokeStyle::kMinWidthPx,
+                                            *input.square_cursor_preview_width_px) /
+                              2 +
+                          kEditDirtyBoundsMarginPx * 2;
+        bounds = Union_non_empty(
+            bounds, core::RectPx::From_ltrb(cx - r, cy - r, cx + r, cy + r));
+    }
+    if (input.arrow_cursor_preview_width_px.has_value()) {
+        float const w = static_cast<float>(std::max<int32_t>(
+            core::StrokeStyle::kMinWidthPx, *input.arrow_cursor_preview_width_px));
+        float const head_len =
+            kArrowBaseLength + w * (kArrowLengthPerStroke - kArrowOverlapPerStroke);
+        float const head_half = (kArrowBaseWidth + w * kArrowWidthPerStroke) / 2.f;
+        int32_t const left_reach =
+            static_cast<int32_t>(std::ceil(head_len * (1.f + 0.25f))) +
+            kEditDirtyBoundsMarginPx * 2;
+        int32_t const vert_reach =
+            static_cast<int32_t>(std::ceil(head_half)) + kEditDirtyBoundsMarginPx * 2;
+        bounds = Union_non_empty(
+            bounds, core::RectPx::From_ltrb(cx - left_reach, cy - vert_reach,
+                                            cx + kEditDirtyBoundsMarginPx * 2,
+                                            cy + vert_reach));
+    }
+    if (input.text_cursor_preview_style.has_value()) {
+        int32_t const reach =
+            std::max<int32_t>(input.text_cursor_preview_style->point_size * 2, 32) +
+            kDraftTextDirtyPaddingPx;
+        bounds =
+            Union_non_empty(bounds, core::RectPx::From_ltrb(cx - reach, cy - reach,
+                                                            cx + reach, cy + reach));
+    }
+    if (!bounds.Is_empty() && !input.final_selection.Is_empty()) {
+        bounds = core::RectPx::Clip(bounds, input.final_selection.Normalized())
+                     .value_or(core::RectPx{});
+    }
+    return bounds;
+}
+
+[[nodiscard]] core::RectPx Compute_wheel_dirty_bounds(core::PointPx center) noexcept {
+    int32_t const r = static_cast<int32_t>(std::ceil(
+        static_cast<float>(core::kSelectionWheelOuterDiameterPx) / 2.f +
+        core::kSelectionWheelHoverOuterInflationPx + kWheelDirtyExtraMarginPx));
+    return core::RectPx::From_ltrb(center.x - r, center.y - r, center.x + r,
+                                   center.y + r);
+}
+
+[[nodiscard]] core::RectPx
+Compute_draft_text_bounds(D2DOverlayResources const &res,
+                          D2DPaintInput const &input) noexcept {
+    if (input.draft_text_annotation == nullptr) {
+        return {};
+    }
+    core::RectPx bounds = input.draft_text_caret_rect;
+    for (core::RectPx const &sel : input.draft_text_selection_rects) {
+        bounds = Union_non_empty(bounds, sel);
+    }
+    core::PointPx const origin = input.draft_text_annotation->origin;
+    if (res.draft_text_cache.layout_valid) {
+        int32_t const w =
+            static_cast<int32_t>(std::ceil(res.draft_text_cache.layout_width));
+        int32_t const h =
+            static_cast<int32_t>(std::ceil(res.draft_text_cache.layout_height));
+        core::RectPx const text_box = core::RectPx::From_ltrb(
+            origin.x - kDraftTextDirtyPaddingPx, origin.y - kDraftTextDirtyPaddingPx,
+            origin.x + w + kDraftTextDirtyPaddingPx,
+            origin.y + h + kDraftTextDirtyPaddingPx);
+        bounds = Union_non_empty(bounds, text_box);
+    }
+    return bounds;
+}
+
+[[nodiscard]] D2DOverlayResources::LastFrameSnapshot
+Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
+                     FramePlan const &plan, int vd_width, int vd_height,
+                     IOverlayTopLayer const *top_layer) {
+    D2DOverlayResources::LastFrameSnapshot snap{};
+    snap.valid = true;
+    snap.vd_width = vd_width;
+    snap.vd_height = vd_height;
+    snap.screenshot_generation = res.screenshot_generation;
+    snap.annotations_generation = res.annotations_generation;
+    snap.frozen_generation = res.frozen_generation;
+    snap.lifted_view = Lifted_view(input);
+    snap.top_layer_visible = top_layer != nullptr && top_layer->Is_visible();
+    snap.final_selection = input.final_selection;
+    snap.live_rect = input.live_rect;
+    snap.annotation_selection_live_rect = input.annotation_selection_live_rect;
+    snap.dragging = input.dragging;
+    snap.handle_dragging = input.handle_dragging;
+    snap.move_dragging = input.move_dragging;
+    snap.modifier_preview = input.modifier_preview;
+    snap.annotation_editing = input.annotation_editing;
+    snap.annotation_selection_dragging = input.annotation_selection_dragging;
+    snap.show_cursor_guides = input.final_selection.Is_empty() &&
+                              !input.handle_dragging && !input.move_dragging &&
+                              !input.modifier_preview;
+    snap.show_selection_size_side_labels = input.show_selection_size_side_labels;
+    snap.show_selection_size_center_label = input.show_selection_size_center_label;
+    snap.show_offscreen_capture_note = input.show_offscreen_capture_note;
+    snap.selection_size_override = input.selection_size_override;
+    snap.transient_center_label_text.assign(input.transient_center_label_text);
+    snap.cursor_client_px = input.cursor_client_px;
+    core::PointPx const raw_guide =
+        input.dragging && input.selection_drag_corner_guide_px.has_value()
+            ? *input.selection_drag_corner_guide_px
+            : input.cursor_client_px;
+    snap.guide_point_px = {
+        std::clamp(raw_guide.x, 0, std::max(0, vd_width - 1)),
+        std::clamp(raw_guide.y, 0, std::max(0, vd_height - 1)),
+    };
+    snap.highlight_handle = input.highlight_handle;
+    snap.selected_annotation_bounds = input.selected_annotation_bounds;
+    snap.selected_annotation_id =
+        input.selected_annotation != nullptr ? input.selected_annotation->id : 0;
+    snap.marquee_phase_px = input.selected_annotation_marquee_phase_px;
+    snap.brush_cursor_preview_width_px = input.brush_cursor_preview_width_px;
+    snap.square_cursor_preview_width_px = input.square_cursor_preview_width_px;
+    snap.arrow_cursor_preview_width_px = input.arrow_cursor_preview_width_px;
+    snap.has_text_cursor_preview = input.text_cursor_preview_style.has_value();
+    snap.cursor_preview_bounds = Compute_cursor_preview_bounds(input);
+    snap.toolbar_buttons.reserve(input.toolbar_buttons.size());
+    for (size_t i = 0; i < input.toolbar_buttons.size(); ++i) {
+        IOverlayButton const *const btn = input.toolbar_buttons[i];
+        ID2D1Bitmap *const glyph = (i < input.toolbar_button_glyphs.size())
+                                       ? input.toolbar_button_glyphs[i]
+                                       : nullptr;
+        if (btn != nullptr) {
+            snap.toolbar_buttons.push_back({
+                .glyph = glyph,
+                .bounds = btn->Bounds(),
+                .hovered = btn->Is_hovered(),
+                .active = btn->Is_active(),
+                .pressed = btn->Is_pressed(),
+            });
+        }
+    }
+    snap.toolbar_tooltip_text.assign(input.toolbar_tooltip_text);
+    snap.hovered_toolbar_bounds = input.hovered_toolbar_bounds;
+    snap.show_selection_wheel = input.show_selection_wheel;
+    snap.wheel_center_px = input.selection_wheel_center_px;
+    snap.wheel_segment_count = input.selection_wheel_segment_count;
+    snap.wheel_selected_segment = input.selection_wheel_selected_segment;
+    snap.wheel_hovered_segment = input.selection_wheel_hovered_segment;
+    snap.wheel_ring_angle_offset = input.selection_wheel_ring_angle_offset;
+    snap.wheel_colors_hash = Hash_color_span(input.selection_wheel_colors);
+    snap.selection_wheel_has_style_hub = input.selection_wheel_has_style_hub;
+    snap.selection_wheel_has_highlighter_hub =
+        input.selection_wheel_has_highlighter_hub;
+    snap.selection_wheel_clamp_nav = input.selection_wheel_clamp_nav;
+    snap.text_wheel_active_mode = input.text_wheel_active_mode;
+    snap.highlighter_wheel_active_mode = input.highlighter_wheel_active_mode;
+    snap.text_wheel_hovered_hub = input.text_wheel_hovered_hub;
+    snap.highlighter_wheel_hovered_hub = input.highlighter_wheel_hovered_hub;
+    snap.highlighter_wheel_color = input.highlighter_wheel_current_color;
+    snap.highlighter_wheel_opacity_percent =
+        input.highlighter_wheel_current_opacity_percent;
+    snap.had_freehand_draft = plan.freehand_draft;
+    snap.freehand_live_clips = plan.freehand_live.clips;
+    snap.had_frozen_draft = plan.frozen_draft != nullptr;
+    snap.frozen_draft_clips = plan.frozen_draft_clips;
+    snap.had_edit_region = plan.edit_region;
+    snap.edit_clips = plan.edit_clips;
+    snap.had_dynamic_draft = plan.has_live_annotation_draft && !plan.freehand_draft &&
+                             plan.frozen_draft == nullptr &&
+                             input.draft_text_annotation == nullptr;
+    if (snap.had_dynamic_draft && input.draft_annotation != nullptr) {
+        snap.draft_annotation_bounds = Antialiased_desktop_bounds(
+            core::Annotation_visual_bounds(*input.draft_annotation).Normalized(),
+            vd_width, vd_height);
+    }
+    snap.had_draft_text = input.draft_text_annotation != nullptr;
+    if (input.draft_text_annotation != nullptr) {
+        snap.draft_text_origin = input.draft_text_annotation->origin;
+        snap.draft_text_point_size = input.draft_text_annotation->base_style.point_size;
+        snap.draft_text_color = input.draft_text_annotation->base_style.color;
+        snap.draft_text_font_family.assign(
+            Resolve_text_font_family(input.draft_text_annotation->base_style,
+                                     input.selection_wheel_font_families));
+        snap.draft_text_runs = input.draft_text_annotation->runs;
+        snap.draft_text_selection_rects = input.draft_text_selection_rects;
+        snap.draft_text_spell_errors = input.draft_text_spell_errors;
+        snap.draft_text_caret_rect = input.draft_text_caret_rect;
+        snap.draft_text_insert_mode = input.draft_text_insert_mode;
+        snap.draft_text_blink_visible = input.draft_text_blink_visible;
+        snap.draft_text_bounds = Compute_draft_text_bounds(res, input);
+    }
+    return snap;
+}
+
+[[nodiscard]] std::vector<bool>
+Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
+                      D2DOverlayResources::LastFrameSnapshot const &cur) {
+    std::vector<bool> dirty(res.targets.size(), false);
+    auto const mark_all = [&]() { std::ranges::fill(dirty, true); };
+    auto const mark_rect = [&](core::RectPx rect) {
+        if (rect.Is_empty()) {
+            return;
+        }
+        core::RectPx const norm = rect.Normalized();
+        for (size_t i = 0; i < res.targets.size(); ++i) {
+            if (!dirty[i] && Touches(norm, res.targets[i].rect_client)) {
+                dirty[i] = true;
+            }
+        }
+    };
+
+    // Always render offscreen targets and targets that have not presented yet.
+    for (size_t i = 0; i < res.targets.size(); ++i) {
+        if (!res.targets[i].swap_chain || !res.targets[i].presented_once) {
+            dirty[i] = true;
+        }
+    }
+
+    D2DOverlayResources::LastFrameSnapshot const &prev = res.last_frame_snapshot;
+    if (!prev.valid || prev.vd_width != cur.vd_width ||
+        prev.vd_height != cur.vd_height ||
+        prev.screenshot_generation != cur.screenshot_generation ||
+        prev.lifted_view != cur.lifted_view || prev.top_layer_visible ||
+        cur.top_layer_visible || prev.final_selection != cur.final_selection ||
+        prev.dragging != cur.dragging || prev.handle_dragging != cur.handle_dragging ||
+        prev.move_dragging != cur.move_dragging ||
+        prev.modifier_preview != cur.modifier_preview ||
+        prev.annotation_editing != cur.annotation_editing ||
+        prev.annotation_selection_dragging != cur.annotation_selection_dragging ||
+        prev.show_cursor_guides != cur.show_cursor_guides ||
+        prev.show_selection_size_side_labels != cur.show_selection_size_side_labels ||
+        prev.show_selection_size_center_label != cur.show_selection_size_center_label ||
+        prev.show_offscreen_capture_note != cur.show_offscreen_capture_note ||
+        prev.selection_size_override != cur.selection_size_override) {
+        mark_all();
+        return dirty;
+    }
+
+    // Frozen / annotations base changes.
+    if (prev.frozen_generation != cur.frozen_generation) {
+        mark_all();
+        return dirty;
+    }
+    if (prev.annotations_generation != cur.annotations_generation) {
+        if (cur.had_edit_region && (prev.had_edit_region || !prev.annotation_editing)) {
+            for (core::RectPx const &r : prev.edit_clips) {
+                mark_rect(r);
+            }
+            for (core::RectPx const &r : cur.edit_clips) {
+                mark_rect(r);
+            }
+        } else {
+            mark_all();
+            return dirty;
+        }
+    } else if (prev.had_edit_region != cur.had_edit_region) {
+        for (core::RectPx const &r : prev.edit_clips) {
+            mark_rect(r);
+        }
+        for (core::RectPx const &r : cur.edit_clips) {
+            mark_rect(r);
+        }
+    }
+
+    // Freehand draft.
+    if (prev.had_freehand_draft != cur.had_freehand_draft ||
+        (cur.had_freehand_draft &&
+         (plan.freehand_restarted || !res.freehand_draft.live_base_valid))) {
+        mark_all();
+        return dirty;
+    }
+    if (cur.had_freehand_draft) {
+        mark_rect(plan.freehand_baked_bounds);
+        for (core::RectPx const &r : prev.freehand_live_clips) {
+            mark_rect(r);
+        }
+        for (core::RectPx const &r : cur.freehand_live_clips) {
+            mark_rect(r);
+        }
+    }
+
+    // Frozen draft (line/rect/ellipse/obfuscate over frozen bitmap).
+    if (prev.had_frozen_draft || cur.had_frozen_draft) {
+        for (core::RectPx const &r : prev.frozen_draft_clips) {
+            mark_rect(r);
+        }
+        for (core::RectPx const &r : cur.frozen_draft_clips) {
+            mark_rect(r);
+        }
+    }
+
+    // Other non-text dynamic draft (e.g., bubble draft).
+    if (prev.had_dynamic_draft || cur.had_dynamic_draft) {
+        if ((prev.had_dynamic_draft && prev.draft_annotation_bounds.Is_empty()) ||
+            (cur.had_dynamic_draft && cur.draft_annotation_bounds.Is_empty())) {
+            mark_all();
+            return dirty;
+        }
+        mark_rect(prev.draft_annotation_bounds);
+        mark_rect(cur.draft_annotation_bounds);
+    }
+
+    // Draft text annotation.
+    if (prev.had_draft_text != cur.had_draft_text) {
+        mark_all();
+        return dirty;
+    }
+    if (cur.had_draft_text) {
+        bool const text_changed =
+            prev.draft_text_origin != cur.draft_text_origin ||
+            prev.draft_text_point_size != cur.draft_text_point_size ||
+            prev.draft_text_color != cur.draft_text_color ||
+            prev.draft_text_font_family != cur.draft_text_font_family ||
+            prev.draft_text_runs != cur.draft_text_runs ||
+            prev.draft_text_selection_rects != cur.draft_text_selection_rects ||
+            prev.draft_text_spell_errors != cur.draft_text_spell_errors ||
+            prev.draft_text_caret_rect != cur.draft_text_caret_rect ||
+            prev.draft_text_insert_mode != cur.draft_text_insert_mode ||
+            prev.draft_text_blink_visible != cur.draft_text_blink_visible;
+        if (text_changed) {
+            if (prev.draft_text_bounds.Is_empty() || cur.draft_text_bounds.Is_empty()) {
+                mark_all();
+                return dirty;
+            }
+            mark_rect(prev.draft_text_bounds);
+            mark_rect(cur.draft_text_bounds);
+        }
+    }
+
+    // Live selection drag/resize/move rect + border/dimension labels.
+    if (prev.live_rect != cur.live_rect) {
+        mark_rect(Grow_rect_px(prev.live_rect, kSelectionChromeDirtyMarginPx));
+        mark_rect(Grow_rect_px(cur.live_rect, kSelectionChromeDirtyMarginPx));
+    }
+    if (prev.transient_center_label_text != cur.transient_center_label_text) {
+        mark_rect(Grow_rect_px(cur.final_selection, kSelectionChromeDirtyMarginPx));
+    }
+
+    // Pre-selection cursor guides (crosshair + coord tooltip + magnifier).
+    if (cur.show_cursor_guides) {
+        if (!cur.dragging && prev.cursor_client_px != cur.cursor_client_px) {
+            mark_rect(core::RectPx::From_ltrb(0, prev.cursor_client_px.y, cur.vd_width,
+                                              prev.cursor_client_px.y + 1));
+            mark_rect(core::RectPx::From_ltrb(0, cur.cursor_client_px.y, cur.vd_width,
+                                              cur.cursor_client_px.y + 1));
+            mark_rect(core::RectPx::From_ltrb(prev.cursor_client_px.x, 0,
+                                              prev.cursor_client_px.x + 1,
+                                              cur.vd_height));
+            mark_rect(core::RectPx::From_ltrb(
+                cur.cursor_client_px.x, 0, cur.cursor_client_px.x + 1, cur.vd_height));
+            mark_rect(core::RectPx::From_ltrb(
+                prev.cursor_client_px.x - kCursorGuideDirtyRadiusPx,
+                prev.cursor_client_px.y - kCursorGuideDirtyRadiusPx,
+                prev.cursor_client_px.x + kCursorGuideDirtyRadiusPx,
+                prev.cursor_client_px.y + kCursorGuideDirtyRadiusPx));
+            mark_rect(core::RectPx::From_ltrb(
+                cur.cursor_client_px.x - kCursorGuideDirtyRadiusPx,
+                cur.cursor_client_px.y - kCursorGuideDirtyRadiusPx,
+                cur.cursor_client_px.x + kCursorGuideDirtyRadiusPx,
+                cur.cursor_client_px.y + kCursorGuideDirtyRadiusPx));
+        }
+        if (prev.guide_point_px != cur.guide_point_px) {
+            mark_rect(core::RectPx::From_ltrb(
+                prev.guide_point_px.x - kCursorGuideDirtyRadiusPx,
+                prev.guide_point_px.y - kCursorGuideDirtyRadiusPx,
+                prev.guide_point_px.x + kCursorGuideDirtyRadiusPx,
+                prev.guide_point_px.y + kCursorGuideDirtyRadiusPx));
+            mark_rect(core::RectPx::From_ltrb(
+                cur.guide_point_px.x - kCursorGuideDirtyRadiusPx,
+                cur.guide_point_px.y - kCursorGuideDirtyRadiusPx,
+                cur.guide_point_px.x + kCursorGuideDirtyRadiusPx,
+                cur.guide_point_px.y + kCursorGuideDirtyRadiusPx));
+        }
+    }
+
+    // Border highlight handle.
+    if (prev.highlight_handle != cur.highlight_handle) {
+        core::RectPx const disp_sel = (cur.dragging || cur.handle_dragging ||
+                                       cur.move_dragging || cur.modifier_preview)
+                                          ? cur.live_rect
+                                          : cur.final_selection;
+        mark_rect(Grow_rect_px(disp_sel, kHandleHighlightDirtyMarginPx));
+    }
+
+    // Selected annotation marquee + handles + marquee selection rect.
+    if (prev.selected_annotation_bounds != cur.selected_annotation_bounds ||
+        prev.selected_annotation_id != cur.selected_annotation_id ||
+        (cur.selected_annotation_bounds.has_value() &&
+         prev.marquee_phase_px != cur.marquee_phase_px)) {
+        if (prev.selected_annotation_bounds.has_value()) {
+            mark_rect(Grow_rect_px(*prev.selected_annotation_bounds,
+                                   core::kAnnotationHandleOuterSizePx));
+        }
+        if (cur.selected_annotation_bounds.has_value()) {
+            mark_rect(Grow_rect_px(*cur.selected_annotation_bounds,
+                                   core::kAnnotationHandleOuterSizePx));
+        }
+    }
+    if (prev.annotation_selection_live_rect != cur.annotation_selection_live_rect ||
+        (cur.annotation_selection_dragging &&
+         prev.marquee_phase_px != cur.marquee_phase_px)) {
+        mark_rect(Grow_rect_px(prev.annotation_selection_live_rect,
+                               kEditDirtyBoundsMarginPx));
+        mark_rect(
+            Grow_rect_px(cur.annotation_selection_live_rect, kEditDirtyBoundsMarginPx));
+    }
+
+    // Cursor previews.
+    bool const preview_changed =
+        prev.brush_cursor_preview_width_px != cur.brush_cursor_preview_width_px ||
+        prev.square_cursor_preview_width_px != cur.square_cursor_preview_width_px ||
+        prev.arrow_cursor_preview_width_px != cur.arrow_cursor_preview_width_px ||
+        prev.has_text_cursor_preview != cur.has_text_cursor_preview ||
+        prev.cursor_preview_bounds != cur.cursor_preview_bounds;
+    if (preview_changed) {
+        mark_rect(prev.cursor_preview_bounds);
+        mark_rect(cur.cursor_preview_bounds);
+    }
+
+    // Toolbar buttons + tooltip.
+    if (prev.toolbar_buttons != cur.toolbar_buttons ||
+        prev.toolbar_tooltip_text != cur.toolbar_tooltip_text ||
+        prev.hovered_toolbar_bounds != cur.hovered_toolbar_bounds) {
+        for (auto const &btn : prev.toolbar_buttons) {
+            mark_rect(Grow_rect_px(btn.bounds, kEditDirtyBoundsMarginPx));
+        }
+        for (auto const &btn : cur.toolbar_buttons) {
+            mark_rect(Grow_rect_px(btn.bounds, kEditDirtyBoundsMarginPx));
+        }
+        auto const mark_tooltip = [&](std::optional<core::RectPx> const &anchor) {
+            if (!anchor.has_value()) {
+                return;
+            }
+            mark_rect(
+                core::RectPx::From_ltrb(anchor->left - kToolbarTooltipDirtyHalfWidthPx,
+                                        anchor->top - kToolbarTooltipDirtyHeightPx,
+                                        anchor->right + kToolbarTooltipDirtyHalfWidthPx,
+                                        anchor->bottom + kToolbarTooltipDirtyHeightPx));
+        };
+        mark_tooltip(prev.hovered_toolbar_bounds);
+        mark_tooltip(cur.hovered_toolbar_bounds);
+    }
+
+    // Selection wheel.
+    bool const wheel_changed =
+        prev.show_selection_wheel != cur.show_selection_wheel ||
+        (cur.show_selection_wheel &&
+         (prev.wheel_center_px != cur.wheel_center_px ||
+          prev.wheel_segment_count != cur.wheel_segment_count ||
+          prev.wheel_selected_segment != cur.wheel_selected_segment ||
+          prev.wheel_hovered_segment != cur.wheel_hovered_segment ||
+          !Float_equal(prev.wheel_ring_angle_offset, cur.wheel_ring_angle_offset) ||
+          prev.wheel_colors_hash != cur.wheel_colors_hash ||
+          prev.selection_wheel_has_style_hub != cur.selection_wheel_has_style_hub ||
+          prev.selection_wheel_has_highlighter_hub !=
+              cur.selection_wheel_has_highlighter_hub ||
+          prev.selection_wheel_clamp_nav != cur.selection_wheel_clamp_nav ||
+          prev.text_wheel_active_mode != cur.text_wheel_active_mode ||
+          prev.highlighter_wheel_active_mode != cur.highlighter_wheel_active_mode ||
+          prev.text_wheel_hovered_hub != cur.text_wheel_hovered_hub ||
+          prev.highlighter_wheel_hovered_hub != cur.highlighter_wheel_hovered_hub ||
+          prev.highlighter_wheel_color != cur.highlighter_wheel_color ||
+          prev.highlighter_wheel_opacity_percent !=
+              cur.highlighter_wheel_opacity_percent));
+    if (wheel_changed) {
+        if (prev.show_selection_wheel) {
+            mark_rect(Compute_wheel_dirty_bounds(prev.wheel_center_px));
+        }
+        if (cur.show_selection_wheel) {
+            mark_rect(Compute_wheel_dirty_bounds(cur.wheel_center_px));
+        }
+    }
+
+    return dirty;
+}
+
 } // namespace
 
 D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &input,
@@ -4035,21 +4948,42 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
     if (res.obfuscate_draw_failed) {
         res.obfuscate_draw_failed = false;
         res.Invalidate_annotations();
+        res.Clear_annotation_bitmap_caches();
+        res.last_frame_snapshot = {};
         return D2DFrameStatus::DrawFailed;
     }
 
+    bool const track_dirty_targets =
+        res.targets.size() > 1 &&
+        std::ranges::any_of(res.targets, [](D2DSurfaceTarget const &t) noexcept {
+            return t.swap_chain != nullptr;
+        });
+    D2DOverlayResources::LastFrameSnapshot frame_snapshot{};
+    std::vector<bool> dirty_targets(res.targets.size(), true);
+    if (track_dirty_targets) {
+        frame_snapshot =
+            Build_frame_snapshot(res, input, plan, vd_width, vd_height, top_layer);
+        dirty_targets = Compute_dirty_targets(res, plan, frame_snapshot);
+    }
+
     // Frame-latency throttle: with FRAME_LATENCY_WAITABLE_OBJECT and max latency 1,
-    // this blocks until DWM has consumed every target's prior frame, so the paint
-    // pipeline never builds frames faster than the compositor consumes them. The wait
-    // is bounded: on a timeout nothing is drawn (Present could block too) and the
-    // caller decides what to do.
+    // wait ONLY on the dirty targets' waitables so an untouched 60 Hz secondary monitor
+    // never throttles a higher-refresh active monitor.
     std::vector<HANDLE> waitables;
-    for (D2DSurfaceTarget const &target : res.targets) {
-        if (target.frame_latency_waitable != nullptr) {
-            waitables.push_back(target.frame_latency_waitable);
+    bool any_dirty = false;
+    for (size_t i = 0; i < res.targets.size(); ++i) {
+        if (!dirty_targets[i]) {
+            continue;
+        }
+        any_dirty = true;
+        if (res.targets[i].frame_latency_waitable != nullptr) {
+            waitables.push_back(res.targets[i].frame_latency_waitable);
         }
     }
     res.last_frame_wait_qpc = 0;
+    if (!any_dirty) {
+        return D2DFrameStatus::Ok;
+    }
     if (!waitables.empty()) {
         GREENFLAME_PROFILE_SCOPE("D2DPaint::Paint_d2d_frame::Wait_frame_latency");
         LARGE_INTEGER wait_start{};
@@ -4064,18 +4998,33 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             return D2DFrameStatus::WaitTimedOut;
         }
         if (wait == WAIT_FAILED) {
+            res.last_frame_snapshot = {};
             return D2DFrameStatus::DrawFailed;
         }
     }
 
-    for (D2DSurfaceTarget const &target : res.targets) {
+    for (size_t i = 0; i < res.targets.size(); ++i) {
+        if (!dirty_targets[i]) {
+            continue;
+        }
+        D2DSurfaceTarget &target = res.targets[i];
         res.hwnd_rt->SetTarget(target.bitmap.Get());
         res.hwnd_rt->BeginDraw();
-        // FLIP_DISCARD does not retain prior content. Every path overwrites every
-        // pixel anyway, but Clear() guards against future paths that might leave
-        // gaps. Cleared to opaque black to match the prior RETAIN_CONTENTS surface
-        // state. Clear ignores the transform: it covers the whole target.
-        res.hwnd_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f));
+        // Skip the full-surface clear when the target rect is completely covered by an
+        // opaque (ALPHA_MODE_IGNORE) screenshot or frozen blit. Freehand drafts blit
+        // draft_stroke_bitmap (ALPHA_MODE_PREMULTIPLIED) and therefore still clear.
+        bool const needs_frozen = plan.is_steady_state ||
+                                  plan.frozen_draft != nullptr ||
+                                  plan.selection_gesture || plan.edit_region;
+        bool const target_fully_covered =
+            !plan.freehand_draft && res.screenshot != nullptr &&
+            target.rect_client.left >= 0 && target.rect_client.top >= 0 &&
+            target.rect_client.right <= vd_width &&
+            target.rect_client.bottom <= vd_height &&
+            (!needs_frozen || res.frozen_bitmap != nullptr);
+        if (!target_fully_covered) {
+            res.hwnd_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f));
+        }
         res.hwnd_rt->SetTransform(
             D2D1::Matrix3x2F::Translation(static_cast<float>(-target.rect_client.left),
                                           static_cast<float>(-target.rect_client.top)));
@@ -4091,17 +5040,22 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             hr = res.hwnd_rt->EndDraw();
         }
         if (hr == D2DERR_RECREATE_TARGET) {
+            res.last_frame_snapshot = {};
             return D2DFrameStatus::DeviceLost;
         }
         if (FAILED(hr)) {
             res.obfuscate_draw_failed = false;
             res.Invalidate_annotations();
+            res.Clear_annotation_bitmap_caches();
+            res.last_frame_snapshot = {};
             return D2DFrameStatus::DrawFailed;
         }
         if (res.obfuscate_draw_failed) {
             // A draft obfuscate this target drew failed: do not present it.
             res.obfuscate_draw_failed = false;
             res.Invalidate_annotations();
+            res.Clear_annotation_bitmap_caches();
+            res.last_frame_snapshot = {};
             return D2DFrameStatus::DrawFailed;
         }
         if (target.swap_chain) {
@@ -4112,12 +5066,23 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             HRESULT const present_hr = target.swap_chain->Present(1, 0);
             if (present_hr == DXGI_ERROR_DEVICE_REMOVED ||
                 present_hr == DXGI_ERROR_DEVICE_RESET) {
+                res.last_frame_snapshot = {};
                 return D2DFrameStatus::DeviceLost;
             }
             if (FAILED(present_hr)) {
+                res.last_frame_snapshot = {};
                 return D2DFrameStatus::DrawFailed;
             }
         }
+        target.presented_once = true;
+    }
+
+    if (track_dirty_targets) {
+        if (frame_snapshot.had_draft_text &&
+            frame_snapshot.draft_text_bounds.Is_empty()) {
+            frame_snapshot.draft_text_bounds = Compute_draft_text_bounds(res, input);
+        }
+        res.last_frame_snapshot = std::move(frame_snapshot);
     }
     return D2DFrameStatus::Ok;
 }

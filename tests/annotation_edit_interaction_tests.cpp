@@ -98,6 +98,7 @@ class RecordingEditInteractionHost final : public IAnnotationEditInteractionHost
 
     void Update_annotation_at(size_t index, Annotation annotation,
                               std::span<const uint64_t> selection) override {
+        ++single_update_calls;
         selected_annotation_ids =
             AnnotationSelection(selection.begin(), selection.end());
         selected_annotation_id = selection.size() == 1
@@ -109,9 +110,26 @@ class RecordingEditInteractionHost final : public IAnnotationEditInteractionHost
         annotations[index] = std::move(annotation);
     }
 
+    void Update_annotations_batch(std::span<const AnnotationBatchUpdate> updates,
+                                  std::span<const uint64_t> selection) override {
+        ++batch_update_calls;
+        selected_annotation_ids =
+            AnnotationSelection(selection.begin(), selection.end());
+        selected_annotation_id = selection.size() == 1
+                                     ? std::optional<uint64_t>{selection.front()}
+                                     : std::nullopt;
+        for (AnnotationBatchUpdate const &update : updates) {
+            if (update.index < annotations.size()) {
+                annotations[update.index] = update.annotation;
+            }
+        }
+    }
+
     std::vector<Annotation> annotations = {};
     AnnotationSelection selected_annotation_ids = {};
     std::optional<uint64_t> selected_annotation_id = std::nullopt;
+    size_t single_update_calls = 0;
+    size_t batch_update_calls = 0;
 };
 
 } // namespace
@@ -612,7 +630,7 @@ TEST(annotation_edit_interaction,
     EXPECT_EQ(std::get<EllipseAnnotation>(host.annotations[1].data).outer_bounds,
               (RectPx::From_ltrb(150, 90, 201, 141)));
 
-    std::vector<AnnotationEditPreview> const previews = interaction->Previews();
+    std::span<const AnnotationEditPreview> const previews = interaction->Previews();
     ASSERT_EQ(previews.size(), 2u);
     EXPECT_EQ(previews[0].index, 0u);
     EXPECT_EQ(previews[0].annotation_before, first);
@@ -620,6 +638,8 @@ TEST(annotation_edit_interaction,
     EXPECT_EQ(previews[1].index, 1u);
     EXPECT_EQ(previews[1].annotation_before, second);
     EXPECT_EQ(previews[1].annotation_after, host.annotations[1]);
+    EXPECT_EQ(host.single_update_calls, 0u);
+    EXPECT_EQ(host.batch_update_calls, 1u);
 
     std::vector<AnnotationEditCommandData> const commands = interaction->Commit_all();
     ASSERT_EQ(commands.size(), 2u);
@@ -638,4 +658,6 @@ TEST(annotation_edit_interaction,
     EXPECT_EQ(host.annotations[0], first);
     EXPECT_EQ(host.annotations[1], second);
     EXPECT_EQ(host.selected_annotation_ids, selection_ids);
+    EXPECT_EQ(host.single_update_calls, 0u);
+    EXPECT_EQ(host.batch_update_calls, 2u);
 }

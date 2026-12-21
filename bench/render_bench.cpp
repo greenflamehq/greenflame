@@ -1043,9 +1043,8 @@ core::ObfuscateAnnotation Make_obfuscate_draft(core::RectPx bounds) {
     draft.bitmap_width_px = bounds.Width();
     draft.bitmap_height_px = bounds.Height();
     draft.bitmap_row_bytes = bounds.Width() * kBytesPerPixel;
-    draft.premultiplied_bgra.resize(static_cast<size_t>(draft.bitmap_row_bytes) *
-                                    static_cast<size_t>(draft.bitmap_height_px));
-    std::span<uint8_t> const pixels(draft.premultiplied_bgra);
+    std::vector<uint8_t> pixels(static_cast<size_t>(draft.bitmap_row_bytes) *
+                                static_cast<size_t>(draft.bitmap_height_px));
     for (int32_t y = 0; y < draft.bitmap_height_px; ++y) {
         for (int32_t x = 0; x < draft.bitmap_width_px; ++x) {
             bool const dark =
@@ -1060,7 +1059,8 @@ core::ObfuscateAnnotation Make_obfuscate_draft(core::RectPx bounds) {
             pixels[at + 3] = 255;
         }
     }
-    draft.raster_hash = core::Hash_raster_pixels(draft.premultiplied_bgra);
+    draft.raster_hash = core::Hash_raster_pixels(pixels);
+    draft.premultiplied_bgra.Assign(std::move(pixels));
     return draft;
 }
 
@@ -1446,12 +1446,12 @@ Make_bench_obfuscate_source(int width, int height, Args const &args, bool alt = 
 // A raster stand-in for text and bubble annotations: kEditColor cells over transparent.
 void Fill_stand_in_raster(int32_t width, int32_t height, int32_t &out_width,
                           int32_t &out_height, int32_t &out_row_bytes,
-                          std::vector<uint8_t> &out_pixels) {
+                          core::SharedPixelBuffer &out_pixels) {
     out_width = width;
     out_height = height;
     out_row_bytes = width * kBytesPerPixel;
-    out_pixels.assign(static_cast<size_t>(out_row_bytes) * static_cast<size_t>(height),
-                      0);
+    std::vector<uint8_t> pixels(
+        static_cast<size_t>(out_row_bytes) * static_cast<size_t>(height), 0);
     for (int32_t y = 0; y < height; ++y) {
         for (int32_t x = 0; x < width; ++x) {
             if (((x / kEditRasterCellPx) + (y / kEditRasterCellPx)) % 2 != 0) {
@@ -1461,12 +1461,13 @@ void Fill_stand_in_raster(int32_t width, int32_t height, int32_t &out_width,
             size_t const at =
                 static_cast<size_t>(y) * static_cast<size_t>(out_row_bytes) +
                 static_cast<size_t>(x) * kBytesPerPixel;
-            out_pixels[at] = static_cast<uint8_t>(kEditBlue * a);
-            out_pixels[at + 1] = static_cast<uint8_t>(kEditGreen * a);
-            out_pixels[at + 2] = static_cast<uint8_t>(kEditRed * a);
-            out_pixels[at + 3] = kEditRasterAlpha;
+            pixels[at] = static_cast<uint8_t>(kEditBlue * a);
+            pixels[at + 1] = static_cast<uint8_t>(kEditGreen * a);
+            pixels[at + 2] = static_cast<uint8_t>(kEditRed * a);
+            pixels[at + 3] = kEditRasterAlpha;
         }
     }
+    out_pixels.Assign(std::move(pixels));
 }
 
 // The annotation --edit-kind moves, filling box. Obfuscates get their raster later.
@@ -2565,10 +2566,10 @@ std::optional<double> Run_scenario(RunContext &ctx, std::string_view scenario,
         if (verify_differing_frames > 0) {
             return std::nullopt;
         }
-        // The fast paths must have run, or the check above proves nothing. A lifted
-        // window and a frozen frame built mid-edit must keep the changed-area path off.
+        // The fast paths must have run, or the check above proves nothing. A frozen
+        // frame built mid-edit must keep the changed-area path off.
         D2DOverlayResources::EditStats const stats = ctx.res->edit_stats;
-        bool const region_expected = !args.lifted && !args.stale_frozen;
+        bool const region_expected = !args.stale_frozen;
         core::ObfuscatePatchCache::Stats const patch_stats =
             edit->patch_cache.Statistics();
         size_t const patch_builds = patch_stats.builds - patch_stats_before.builds;

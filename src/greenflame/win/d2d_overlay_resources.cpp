@@ -17,6 +17,14 @@ constexpr float kTextWheelHuePositionDivisor =
     static_cast<float>(kTextWheelHueStopCount - 1);
 constexpr UINT32 kCheckerCellPx = 8;
 constexpr UINT32 kCheckerBitmapPx = kCheckerCellPx * 2;
+constexpr UINT32 kMagnifierCheckerCellPx = 16;
+constexpr UINT32 kMagnifierCheckerBitmapPx = kMagnifierCheckerCellPx * 2;
+constexpr float kMagnifierClipRadiusPx = 128.f;
+constexpr UINT32 kOpaqueAlphaMask = 0xFF000000u;
+constexpr UINT32 kMarqueePatternLengthPx = 8;
+constexpr UINT32 kMarqueeBlackPixel = 0xFF000000u;
+constexpr UINT32 kMarqueeGrayPixel = 0xFFBBBBBBu;
+constexpr UINT32 kMarqueeWhitePixel = 0xFFFFFFFFu;
 constexpr int kBytesPerPixel = 4;
 
 // Convert an OverlayButtonGlyph alpha mask (single-channel, row-major) into an
@@ -67,6 +75,30 @@ Upload_capture_bitmap(ID2D1RenderTarget *hwnd_rt, GdiCaptureResult const &cap,
         return false;
     }
 
+    D2D1_BITMAP_PROPERTIES props{};
+    props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+    props.dpiX = target_dpi;
+    props.dpiY = target_dpi;
+
+    // Fast path: top-down 32bpp BI_RGB DIB section can upload straight from bmBits
+    // without allocating a desktop-sized temporary buffer or calling GetDIBits.
+    DIBSECTION dib{};
+    if (GetObjectW(cap.bitmap, sizeof(dib), &dib) == sizeof(dib) &&
+        dib.dsBm.bmBits != nullptr && dib.dsBm.bmWidth == width &&
+        dib.dsBm.bmHeight == height && dib.dsBm.bmBitsPixel == 32 &&
+        dib.dsBmih.biCompression == BI_RGB && dib.dsBmih.biHeight < 0 &&
+        dib.dsBm.bmWidthBytes >= row_bytes) {
+        (void)GdiFlush();
+        HRESULT const hr = hwnd_rt->CreateBitmap(
+            D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)),
+            dib.dsBm.bmBits, static_cast<UINT32>(dib.dsBm.bmWidthBytes), props,
+            out_bitmap.ReleaseAndGetAddressOf());
+        if (SUCCEEDED(hr)) {
+            return true;
+        }
+    }
+
     size_t const row_bytes_size = static_cast<size_t>(row_bytes);
     size_t const height_size = static_cast<size_t>(height);
     if (height_size > std::numeric_limits<size_t>::max() / row_bytes_size) {
@@ -100,16 +132,6 @@ Upload_capture_bitmap(ID2D1RenderTarget *hwnd_rt, GdiCaptureResult const &cap,
         return false;
     }
 
-    for (size_t index = 3; index < pixels.size(); index += 4) {
-        pixels[index] = 0xFF;
-    }
-
-    D2D1_BITMAP_PROPERTIES props{};
-    props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
-    props.dpiX = target_dpi;
-    props.dpiY = target_dpi;
-
     HRESULT const hr = hwnd_rt->CreateBitmap(
         D2D1::SizeU(static_cast<UINT32>(width), static_cast<UINT32>(height)),
         pixels.data(), static_cast<UINT32>(row_bytes), props,
@@ -130,7 +152,15 @@ bool D2DOverlayResources::Initialize_factory() {
     hr = DWriteCreateFactory(
         DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
         reinterpret_cast<IUnknown **>(dwrite_factory.ReleaseAndGetAddressOf()));
-    return SUCCEEDED(hr);
+    if (FAILED(hr)) {
+        return false;
+    }
+
+    (void)factory->CreateEllipseGeometry(
+        D2D1::Ellipse(D2D1::Point2F(kMagnifierClipRadiusPx, kMagnifierClipRadiusPx),
+                      kMagnifierClipRadiusPx, kMagnifierClipRadiusPx),
+        magnifier_clip_geometry.ReleaseAndGetAddressOf());
+    return true;
 }
 
 void D2DOverlayResources::Set_target_dpi(float dpi) noexcept {
@@ -380,13 +410,36 @@ void D2DOverlayResources::Release_targets() noexcept {
         target.swap_chain.Reset();
     }
     targets.clear();
+    last_frame_snapshot = {};
+}
+
+void D2DOverlayResources::Clear_effect_inputs() noexcept {
+    if (multiply_effect) {
+        multiply_effect->SetInput(0, nullptr);
+        multiply_effect->SetInput(1, nullptr);
+    }
+    if (base_composite_effect) {
+        base_composite_effect->SetInput(0, nullptr);
+        base_composite_effect->SetInput(1, nullptr);
+    }
+    if (lifted_transform_effect) {
+        lifted_transform_effect->SetInput(0, nullptr);
+    }
+    if (lifted_base_effect) {
+        lifted_base_effect->SetInput(0, nullptr);
+    }
 }
 
 bool D2DOverlayResources::Upload_screenshot(GdiCaptureResult const &cap) {
     // Highlighters below an edit multiply onto the screenshot.
+    Clear_effect_inputs();
     edit_cache = {};
     highlighter_masks.clear();
-    return Upload_capture_bitmap(hwnd_rt.Get(), cap, Target_dpi(), screenshot);
+    bool const ok = Upload_capture_bitmap(hwnd_rt.Get(), cap, Target_dpi(), screenshot);
+    if (ok) {
+        ++screenshot_generation;
+    }
+    return ok;
 }
 
 void D2DOverlayResources::Set_lifted_view(LiftedWindowView const &view) noexcept {
@@ -402,12 +455,14 @@ void D2DOverlayResources::Set_lifted_view(LiftedWindowView const &view) noexcept
 // A new or cleared capture may reuse the old one's address, so the view drops it and
 // annotations drawn over it are rebuilt.
 bool D2DOverlayResources::Upload_lifted_window_capture(GdiCaptureResult const &cap) {
+    Clear_effect_inputs();
     Set_lifted_view({});
     return Upload_capture_bitmap(hwnd_rt.Get(), cap, Target_dpi(),
                                  lifted_window_capture);
 }
 
 void D2DOverlayResources::Clear_lifted_window_capture() noexcept {
+    Clear_effect_inputs();
     Set_lifted_view({});
     lifted_window_capture.Reset();
 }
@@ -627,16 +682,107 @@ bool D2DOverlayResources::Create_shared_resources() {
         }
     }
 
+    // Marquee 8x1 / 1x8 wrapping nearest-neighbor bitmap brushes.
+    {
+        std::array<UINT32, kMarqueePatternLengthPx> const marquee_pixels = {{
+            kMarqueeBlackPixel,
+            kMarqueeBlackPixel,
+            kMarqueeBlackPixel,
+            kMarqueeGrayPixel,
+            kMarqueeWhitePixel,
+            kMarqueeWhitePixel,
+            kMarqueeWhitePixel,
+            kMarqueeGrayPixel,
+        }};
+        D2D1_BITMAP_PROPERTIES bmp_props{};
+        bmp_props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        bmp_props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+        float const dpi = Target_dpi();
+        bmp_props.dpiX = dpi;
+        bmp_props.dpiY = dpi;
+        D2D1_BITMAP_BRUSH_PROPERTIES const brush_props = D2D1::BitmapBrushProperties(
+            D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP,
+            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> h_bmp;
+        hr = hwnd_rt->CreateBitmap(D2D1::SizeU(kMarqueePatternLengthPx, 1u),
+                                   marquee_pixels.data(),
+                                   kMarqueePatternLengthPx * sizeof(UINT32), bmp_props,
+                                   h_bmp.ReleaseAndGetAddressOf());
+        if (FAILED(hr) ||
+            FAILED(hwnd_rt->CreateBitmapBrush(
+                h_bmp.Get(), brush_props, marquee_h_brush.ReleaseAndGetAddressOf()))) {
+            return false;
+        }
+
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> v_bmp;
+        hr = hwnd_rt->CreateBitmap(D2D1::SizeU(1u, kMarqueePatternLengthPx),
+                                   marquee_pixels.data(), sizeof(UINT32), bmp_props,
+                                   v_bmp.ReleaseAndGetAddressOf());
+        if (FAILED(hr) ||
+            FAILED(hwnd_rt->CreateBitmapBrush(
+                v_bmp.Get(), brush_props, marquee_v_brush.ReleaseAndGetAddressOf()))) {
+            return false;
+        }
+    }
+
+    // Magnifier 32x32 wrapping nearest-neighbor checkerboard brush (two 16x16 cells).
+    {
+        auto const pack_bgra = [](D2D1_COLOR_F const &color) noexcept -> UINT32 {
+            return kOpaqueAlphaMask |
+                   (static_cast<UINT32>(Channel_to_byte(color.r)) << 16u) |
+                   (static_cast<UINT32>(Channel_to_byte(color.g)) << 8u) |
+                   static_cast<UINT32>(Channel_to_byte(color.b));
+        };
+        UINT32 const light_pixel = pack_bgra(kMagnifierCheckerLight);
+        UINT32 const dark_pixel = pack_bgra(kMagnifierCheckerDark);
+        std::array<UINT32, static_cast<size_t>(kMagnifierCheckerBitmapPx) *
+                               kMagnifierCheckerBitmapPx>
+            pixels{};
+        for (UINT32 y = 0; y < kMagnifierCheckerBitmapPx; ++y) {
+            for (UINT32 x = 0; x < kMagnifierCheckerBitmapPx; ++x) {
+                bool const left_half = x < kMagnifierCheckerCellPx;
+                bool const top_half = y < kMagnifierCheckerCellPx;
+                pixels[static_cast<size_t>(y) * kMagnifierCheckerBitmapPx + x] =
+                    (left_half == top_half) ? light_pixel : dark_pixel;
+            }
+        }
+        D2D1_BITMAP_PROPERTIES bmp_props{};
+        bmp_props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        bmp_props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+        float const dpi = Target_dpi();
+        bmp_props.dpiX = dpi;
+        bmp_props.dpiY = dpi;
+        Microsoft::WRL::ComPtr<ID2D1Bitmap> mag_bmp;
+        hr = hwnd_rt->CreateBitmap(
+            D2D1::SizeU(kMagnifierCheckerBitmapPx, kMagnifierCheckerBitmapPx),
+            pixels.data(), kMagnifierCheckerBitmapPx * sizeof(UINT32), bmp_props,
+            mag_bmp.ReleaseAndGetAddressOf());
+        if (FAILED(hr)) {
+            return false;
+        }
+        D2D1_BITMAP_BRUSH_PROPERTIES const brush_props = D2D1::BitmapBrushProperties(
+            D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP,
+            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        hr = hwnd_rt->CreateBitmapBrush(
+            mag_bmp.Get(), brush_props,
+            magnifier_checker_brush.ReleaseAndGetAddressOf());
+        if (FAILED(hr)) {
+            return false;
+        }
+    }
+
     return true;
 }
 
 bool D2DOverlayResources::Create_cache_targets(int width, int height) {
-    if (!hwnd_rt) {
+    if (!hwnd_rt || width <= 0 || height <= 0) {
         return false;
     }
 
-    UINT32 const uw = static_cast<UINT32>(width);
-    UINT32 const uh = static_cast<UINT32>(height);
+    Clear_effect_inputs();
+    cache_width = width;
+    cache_height = height;
 
     // annotations_rt: transparent BGRA premultiplied (annotations drawn over nothing).
     {
@@ -649,8 +795,6 @@ bool D2DOverlayResources::Create_cache_targets(int width, int height) {
         if (FAILED(hr)) {
             return false;
         }
-        (void)uw;
-        (void)uh;
     }
 
     // frozen_rt: opaque BGRA (screenshot fills the background completely).
@@ -666,72 +810,91 @@ bool D2DOverlayResources::Create_cache_targets(int width, int height) {
         }
     }
 
-    // draft_stroke_rt: BGRA premultiplied. Holds live_base during a freehand stroke,
-    // and highlighter masks while annotations are rebuilt.
-    {
-        D2D1_PIXEL_FORMAT pf{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
-        D2D1_SIZE_F const size_f =
-            D2D1::SizeF(static_cast<float>(width), static_cast<float>(height));
-        HRESULT const hr = hwnd_rt->CreateCompatibleRenderTarget(
-            &size_f, nullptr, &pf, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
-            draft_stroke_rt.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) {
-            return false;
-        }
-    }
+    // Optional scratch targets are allocated lazily on first freehand/highlighter/edit
+    // use so screenshot-only sessions avoid 4 full-desktop VRAM surfaces.
+    draft_stroke_rt.Reset();
+    draft_stroke_body_rt.Reset();
+    draft_stroke_bitmap.Reset();
+    draft_stroke_body_bitmap.Reset();
+    base_composite_bitmap.Reset();
+    edit_below_bitmap.Reset();
 
-    // draft_stroke_body_rt: transparent BGRA premultiplied (freehand stroke body).
-    {
-        D2D1_PIXEL_FORMAT pf{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
-        D2D1_SIZE_F const size_f =
-            D2D1::SizeF(static_cast<float>(width), static_cast<float>(height));
-        HRESULT const hr = hwnd_rt->CreateCompatibleRenderTarget(
-            &size_f, nullptr, &pf, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
-            draft_stroke_body_rt.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) {
-            return false;
-        }
-    }
-
-    // base_composite_bitmap: BGRA premultiplied snapshot target populated via
-    // CopyFromRenderTarget(annotations_rt) immediately before each highlighter
-    // composite, so the multiply base can include prior annotations.
-    {
-        D2D1_BITMAP_PROPERTIES pf{};
-        pf.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        pf.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
-        pf.dpiX = Target_dpi();
-        pf.dpiY = Target_dpi();
-        HRESULT const hr =
-            hwnd_rt->CreateBitmap(D2D1::SizeU(uw, uh), nullptr, 0, pf,
-                                  base_composite_bitmap.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) {
-            return false;
-        }
-    }
-
-    // edit_below_bitmap: BGRA premultiplied, the annotations below an edit, copied to
-    // and from annotations_rt's bitmap.
-    {
-        D2D1_BITMAP_PROPERTIES pf{};
-        pf.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        pf.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
-        pf.dpiX = Target_dpi();
-        pf.dpiY = Target_dpi();
-        HRESULT const hr =
-            hwnd_rt->CreateBitmap(D2D1::SizeU(uw, uh), nullptr, 0, pf,
-                                  edit_below_bitmap.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) {
-            return false;
-        }
-    }
     edit_cache = {};
     highlighter_masks.clear();
+    frozen_lifted_view = {};
 
     annotations_valid = false;
     frozen_valid = false;
     freehand_draft = {};
+    ++annotations_generation;
+    ++frozen_generation;
     return true;
+}
+
+bool D2DOverlayResources::Ensure_draft_stroke_rt() {
+    if (draft_stroke_rt) {
+        return true;
+    }
+    if (!hwnd_rt || cache_width <= 0 || cache_height <= 0) {
+        return false;
+    }
+    D2D1_PIXEL_FORMAT pf{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+    D2D1_SIZE_F const size_f =
+        D2D1::SizeF(static_cast<float>(cache_width), static_cast<float>(cache_height));
+    return SUCCEEDED(hwnd_rt->CreateCompatibleRenderTarget(
+        &size_f, nullptr, &pf, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+        draft_stroke_rt.ReleaseAndGetAddressOf()));
+}
+
+bool D2DOverlayResources::Ensure_draft_stroke_body_rt() {
+    if (draft_stroke_body_rt) {
+        return true;
+    }
+    if (!hwnd_rt || cache_width <= 0 || cache_height <= 0) {
+        return false;
+    }
+    D2D1_PIXEL_FORMAT pf{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
+    D2D1_SIZE_F const size_f =
+        D2D1::SizeF(static_cast<float>(cache_width), static_cast<float>(cache_height));
+    return SUCCEEDED(hwnd_rt->CreateCompatibleRenderTarget(
+        &size_f, nullptr, &pf, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+        draft_stroke_body_rt.ReleaseAndGetAddressOf()));
+}
+
+bool D2DOverlayResources::Ensure_base_composite_bitmap() {
+    if (base_composite_bitmap) {
+        return true;
+    }
+    if (!hwnd_rt || cache_width <= 0 || cache_height <= 0) {
+        return false;
+    }
+    D2D1_BITMAP_PROPERTIES pf{};
+    pf.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    pf.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    pf.dpiX = Target_dpi();
+    pf.dpiY = Target_dpi();
+    return SUCCEEDED(hwnd_rt->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(cache_width),
+                    static_cast<UINT32>(cache_height)),
+        nullptr, 0, pf, base_composite_bitmap.ReleaseAndGetAddressOf()));
+}
+
+bool D2DOverlayResources::Ensure_edit_below_bitmap() {
+    if (edit_below_bitmap) {
+        return true;
+    }
+    if (!hwnd_rt || cache_width <= 0 || cache_height <= 0) {
+        return false;
+    }
+    D2D1_BITMAP_PROPERTIES pf{};
+    pf.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    pf.pixelFormat.alphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    pf.dpiX = Target_dpi();
+    pf.dpiY = Target_dpi();
+    return SUCCEEDED(hwnd_rt->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(cache_width),
+                    static_cast<UINT32>(cache_height)),
+        nullptr, 0, pf, edit_below_bitmap.ReleaseAndGetAddressOf()));
 }
 
 bool D2DOverlayResources::Upload_glyph_bitmaps(
@@ -762,11 +925,14 @@ D2DOverlayResources::Toolbar_glyph_bitmap(OverlayToolbarGlyphId glyph) const noe
 
 void D2DOverlayResources::Invalidate_annotations() noexcept {
     edit_cache = {};
+    annotations_valid = false;
+    frozen_valid = false;
+}
+
+void D2DOverlayResources::Clear_annotation_bitmap_caches() noexcept {
     obfuscate_bitmaps.clear();
     text_bitmaps.clear();
     bubble_bitmaps.clear();
-    annotations_valid = false;
-    frozen_valid = false;
 }
 
 void D2DOverlayResources::Invalidate_frozen() noexcept { frozen_valid = false; }
@@ -778,6 +944,7 @@ void D2DOverlayResources::Apply_overlay_action(core::OverlayAction action) noexc
 }
 
 void D2DOverlayResources::Release_device_resources() {
+    Clear_effect_inputs();
     screenshot.Reset();
     lifted_window_capture.Reset();
     annotations_rt.Reset();
@@ -799,11 +966,15 @@ void D2DOverlayResources::Release_device_resources() {
     lifted_crop_effect.Reset();
     lifted_base_effect.Reset();
     lifted_view = {};
+    frozen_lifted_view = {};
     solid_brush.Reset();
     round_cap_style.Reset();
     flat_cap_style.Reset();
     dashed_style.Reset();
     crosshair_stipple_brush.Reset();
+    marquee_h_brush.Reset();
+    marquee_v_brush.Reset();
+    magnifier_checker_brush.Reset();
     text_dim.Reset();
     text_center.Reset();
     text_hint.Reset();
@@ -814,9 +985,12 @@ void D2DOverlayResources::Release_device_resources() {
     for (auto &glyph : toolbar_glyphs) {
         glyph.Reset();
     }
-    obfuscate_bitmaps.clear();
-    text_bitmaps.clear();
-    bubble_bitmaps.clear();
+    Clear_annotation_bitmap_caches();
+    selection_wheel_cache = {};
+    draft_text_cache = {};
+    last_frame_snapshot = {};
+    cache_width = 0;
+    cache_height = 0;
     Release_targets();
     hwnd_rt.Reset();
     d2d_device.Reset();
@@ -827,7 +1001,9 @@ void D2DOverlayResources::Release_device_resources() {
 
 void D2DOverlayResources::Release_all() {
     Release_device_resources();
+    magnifier_clip_geometry.Reset();
     text_cursor_preview_cache.reset();
+    arrow_cursor_preview_cache = {};
     dwrite_factory.Reset();
     factory.Reset();
 }
