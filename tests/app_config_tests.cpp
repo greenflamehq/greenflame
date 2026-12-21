@@ -1029,7 +1029,9 @@ TEST(app_config_json, Parse_RejectsTruncatedStringsAndDeepNestingSafely) {
         Parse_app_config_json_with_diagnostics(deeply_nested);
     ASSERT_TRUE(nested_result.Has_error());
     ASSERT_TRUE(nested_result.diagnostic.has_value());
-    EXPECT_EQ(nested_result.diagnostic->kind, AppConfigDiagnosticKind::Parse);
+    if (nested_result.diagnostic.has_value()) {
+        EXPECT_EQ(nested_result.diagnostic->kind, AppConfigDiagnosticKind::Parse);
+    }
 }
 
 TEST(app_config_json, Parse_HandlesNonNullTerminatedSlice) {
@@ -1038,7 +1040,9 @@ TEST(app_config_json, Parse_HandlesNonNullTerminatedSlice) {
     std::string_view const slice(padded.data(), padded.find("TRAILING"));
     std::optional<AppConfig> const parsed = Parse_app_config_json(slice);
     ASSERT_TRUE(parsed.has_value());
-    EXPECT_FALSE(parsed->show_balloons);
+    if (parsed.has_value()) {
+        EXPECT_FALSE(parsed->show_balloons);
+    }
 }
 
 TEST(app_config_json, Parse_RejectsUnsafeFilenamePatterns) {
