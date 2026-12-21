@@ -41,4 +41,4 @@
 #include <stringapiset.h>
 #include <windef.h>
 
-#include <easyjson.h>
+#include <yyjson.h>

@@ -13,21 +13,36 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ([string]::IsNullOrWhiteSpace($Entry) -or $Entry.Contains(";")) {
+    throw "PATH entry must be non-empty and must not contain ';'."
+}
+
 if ($Scope -eq "Machine") {
     $env_key = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+    $env_hive = [Microsoft.Win32.Registry]::LocalMachine
+    $env_subkey = "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
     $uninstall_key = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\greenflame"
 } else {
     $env_key = "HKCU:\Environment"
+    $env_hive = [Microsoft.Win32.Registry]::CurrentUser
+    $env_subkey = "Environment"
     $uninstall_key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\greenflame"
 }
 
 function Get-PathValue {
-    $path_value = Get-ItemProperty -Path $env_key -Name Path -ErrorAction SilentlyContinue
-    if ($null -eq $path_value) {
+    $key = $env_hive.OpenSubKey($env_subkey, $false)
+    if ($null -eq $key) {
         return ""
     }
-
-    return [string] $path_value.Path
+    try {
+        $raw_value = $key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $raw_value) {
+            return ""
+        }
+        return [string] $raw_value
+    } finally {
+        $key.Dispose()
+    }
 }
 
 function Set-PathValue {

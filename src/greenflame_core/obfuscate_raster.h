@@ -28,6 +28,10 @@ struct BgraBitmap final {
 [[nodiscard]] BgraBitmap Rasterize_obfuscate(BgraBitmap const &source,
                                              int32_t block_size);
 
+// Securely wipes and frees the thread-local blur scratch buffers so redacted
+// pixels do not remain resident in memory after an overlay session closes.
+void Clear_obfuscate_blur_scratch() noexcept;
+
 // A content hash of raster bytes. Never 0, which marks a raster with no known hash.
 [[nodiscard]] uint64_t Hash_raster_pixels(std::span<const uint8_t> pixels) noexcept;
 

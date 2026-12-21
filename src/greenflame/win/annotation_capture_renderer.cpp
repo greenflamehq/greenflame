@@ -22,28 +22,39 @@ Is_highlighter_annotation(core::Annotation const &annotation) noexcept {
            freehand->freehand_tip_shape == core::FreehandTipShape::Square;
 }
 
-[[nodiscard]] core::RectPx
-Annotation_local_bounds(core::Annotation const &annotation,
-                        core::RectPx target_bounds) noexcept {
-    core::RectPx const bounds = core::Annotation_visual_bounds(annotation);
+[[nodiscard]] std::optional<core::RectPx>
+Clip_screen_bounds_to_local(core::RectPx screen_bounds, core::RectPx target_bounds,
+                            int width, int height) noexcept {
+    if (width <= 0 || height <= 0) {
+        return std::nullopt;
+    }
+    core::RectPx const normalized = screen_bounds.Normalized();
+    int64_t const local_left = static_cast<int64_t>(normalized.left) -
+                               static_cast<int64_t>(target_bounds.left);
+    int64_t const local_top =
+        static_cast<int64_t>(normalized.top) - static_cast<int64_t>(target_bounds.top);
+    int64_t const local_right = static_cast<int64_t>(normalized.right) -
+                                static_cast<int64_t>(target_bounds.left);
+    int64_t const local_bottom = static_cast<int64_t>(normalized.bottom) -
+                                 static_cast<int64_t>(target_bounds.top);
+    int64_t const clipped_left = std::max<int64_t>(local_left, 0);
+    int64_t const clipped_top = std::max<int64_t>(local_top, 0);
+    int64_t const clipped_right =
+        std::min<int64_t>(local_right, static_cast<int64_t>(width));
+    int64_t const clipped_bottom =
+        std::min<int64_t>(local_bottom, static_cast<int64_t>(height));
+    if (clipped_left >= clipped_right || clipped_top >= clipped_bottom) {
+        return std::nullopt;
+    }
     return core::RectPx::From_ltrb(
-        bounds.left - target_bounds.left, bounds.top - target_bounds.top,
-        bounds.right - target_bounds.left, bounds.bottom - target_bounds.top);
+        static_cast<int32_t>(clipped_left), static_cast<int32_t>(clipped_top),
+        static_cast<int32_t>(clipped_right), static_cast<int32_t>(clipped_bottom));
 }
 
 struct DynamicObfuscateLayer final {
     core::RectPx bounds = {};
     core::BgraBitmap bitmap = {};
 };
-
-[[nodiscard]] core::RectPx
-Local_bounds_for_obfuscate(core::ObfuscateAnnotation const &annotation,
-                           core::RectPx target_bounds) noexcept {
-    core::RectPx const bounds = annotation.bounds.Normalized();
-    return core::RectPx::From_ltrb(
-        bounds.left - target_bounds.left, bounds.top - target_bounds.top,
-        bounds.right - target_bounds.left, bounds.bottom - target_bounds.top);
-}
 
 [[nodiscard]] std::optional<core::BgraBitmap>
 Extract_bitmap_from_pixels(std::span<const uint8_t> pixels, int width, int height,
@@ -100,10 +111,8 @@ Extract_bitmap_from_pixels(std::span<const uint8_t> pixels, int width, int heigh
 [[nodiscard]] std::optional<DynamicObfuscateLayer> Build_dynamic_obfuscate_layer(
     std::span<const uint8_t> pixels, int width, int height, int row_bytes,
     core::ObfuscateAnnotation const &annotation, core::RectPx target_bounds) {
-    core::RectPx const local_bounds =
-        Local_bounds_for_obfuscate(annotation, target_bounds);
     std::optional<core::RectPx> const clipped_bounds =
-        core::RectPx::Clip(local_bounds, core::RectPx::From_ltrb(0, 0, width, height));
+        Clip_screen_bounds_to_local(annotation.bounds, target_bounds, width, height);
     if (!clipped_bounds.has_value()) {
         return std::nullopt;
     }
@@ -267,8 +276,6 @@ bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
             D2D1::Matrix3x2F::Translation(-static_cast<float>(target_bounds.left),
                                           -static_cast<float>(target_bounds.top));
         D2D1_MATRIX_3X2_F const identity_transform = D2D1::Matrix3x2F::Identity();
-        core::RectPx const capture_rect =
-            core::RectPx::From_ltrb(0, 0, capture.width, capture.height);
 
         for (core::Annotation const &annotation : annotations) {
             core::ObfuscateAnnotation const *const obfuscate =
@@ -278,13 +285,16 @@ bool AnnotationCaptureRenderer::Render(GdiCaptureResult &capture,
             // Each layer is composited only inside these bounds (the dynamic layer is
             // cut to them, the blends clip to them), so a layer that misses the
             // capture writes nothing: skip drawing it.
-            core::RectPx const layer_bounds =
-                dynamic_obfuscate
-                    ? Local_bounds_for_obfuscate(*obfuscate, target_bounds)
-                    : Annotation_local_bounds(annotation, target_bounds);
-            if (!core::RectPx::Intersect(layer_bounds, capture_rect).has_value()) {
+            core::RectPx const screen_bounds =
+                dynamic_obfuscate ? obfuscate->bounds
+                                  : core::Annotation_visual_bounds(annotation);
+            std::optional<core::RectPx> const clipped_layer_bounds =
+                Clip_screen_bounds_to_local(screen_bounds, target_bounds, capture.width,
+                                            capture.height);
+            if (!clipped_layer_bounds.has_value()) {
                 continue;
             }
+            core::RectPx const layer_bounds = *clipped_layer_bounds;
             if (dynamic_obfuscate) {
                 std::optional<DynamicObfuscateLayer> const layer =
                     Build_dynamic_obfuscate_layer(pixels, capture.width, capture.height,

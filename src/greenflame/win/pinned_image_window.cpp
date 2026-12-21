@@ -13,6 +13,8 @@ constexpr int kHaloCornerRadiusPx = 6;
 constexpr float kZoomStepFactor = 1.1f;
 constexpr float kMinScale = 0.25f;
 constexpr float kMaxScale = 8.f;
+constexpr int kMaxPinnedWindowDimensionPx = 16384;
+constexpr uint64_t kMaxPinnedSurfaceBytes = 256ull * 1024ull * 1024ull;
 constexpr int kMinOpacityPercent = 20;
 constexpr int kMaxOpacityPercent = 100;
 constexpr int kOpacityStepPercent = 10;
@@ -137,13 +139,17 @@ void Calculate_display_dimensions(greenflame::GdiCaptureResult const &capture,
                                   float scale, int quarter_turns, int &oriented_width,
                                   int &oriented_height) {
     float const clamped_scale = std::clamp(scale, kMinScale, kMaxScale);
-    float const scaled_width_value = static_cast<float>(capture.width) * clamped_scale;
-    float const scaled_height_value =
-        static_cast<float>(capture.height) * clamped_scale;
-    int const scaled_width =
-        std::max(1, static_cast<int>(std::lround(scaled_width_value)));
-    int const scaled_height =
-        std::max(1, static_cast<int>(std::lround(scaled_height_value)));
+    double const scaled_width_value =
+        static_cast<double>(capture.width) * static_cast<double>(clamped_scale);
+    double const scaled_height_value =
+        static_cast<double>(capture.height) * static_cast<double>(clamped_scale);
+    constexpr double max_dim = static_cast<double>(INT32_MAX);
+    int const scaled_width = std::max(
+        1,
+        static_cast<int>(std::llround(std::clamp(scaled_width_value, 1.0, max_dim))));
+    int const scaled_height = std::max(
+        1,
+        static_cast<int>(std::llround(std::clamp(scaled_height_value, 1.0, max_dim))));
     if (Quarter_turns_swap_dimensions(quarter_turns)) {
         oriented_width = scaled_height;
         oriented_height = scaled_width;
@@ -152,6 +158,36 @@ void Calculate_display_dimensions(greenflame::GdiCaptureResult const &capture,
     oriented_width = scaled_width;
     oriented_height = scaled_height;
 }
+
+[[nodiscard]] bool Is_valid_pinned_surface_size(int window_width,
+                                                int window_height) noexcept {
+    if (window_width <= 0 || window_height <= 0 ||
+        window_width > kMaxPinnedWindowDimensionPx ||
+        window_height > kMaxPinnedWindowDimensionPx) {
+        return false;
+    }
+    int const row_bytes = greenflame::Row_bytes32(window_width);
+    if (row_bytes <= 0) {
+        return false;
+    }
+    uint64_t const total_bytes =
+        static_cast<uint64_t>(row_bytes) * static_cast<uint64_t>(window_height);
+    return total_bytes > 0 && total_bytes <= kMaxPinnedSurfaceBytes;
+}
+
+struct ScopedPopupMenu final {
+    explicit ScopedPopupMenu(HMENU menu) noexcept : handle(menu) {}
+    ~ScopedPopupMenu() {
+        if (handle != nullptr) {
+            DestroyMenu(handle);
+        }
+    }
+
+    ScopedPopupMenu(ScopedPopupMenu const &) = delete;
+    ScopedPopupMenu &operator=(ScopedPopupMenu const &) = delete;
+
+    HMENU handle = nullptr;
+};
 
 void Draw_halo(Gdiplus::Graphics &graphics, Gdiplus::RectF image_rect, bool active) {
     struct HaloLayer final {
@@ -267,8 +303,15 @@ struct LayeredBitmapSurface final {
     LayeredBitmapSurface &operator=(LayeredBitmapSurface const &) = delete;
 
     [[nodiscard]] bool Create(int surface_width, int surface_height) {
+        if (!Is_valid_pinned_surface_size(surface_width, surface_height)) {
+            return false;
+        }
         width = surface_width;
         height = surface_height;
+        int const row_bytes = greenflame::Row_bytes32(width);
+        if (row_bytes <= 0) {
+            return false;
+        }
         screen_dc = GetDC(nullptr);
         if (screen_dc == nullptr) {
             return false;
@@ -293,8 +336,7 @@ struct LayeredBitmapSurface final {
         }
 
         std::fill_n(static_cast<uint8_t *>(bits),
-                    static_cast<size_t>(greenflame::Row_bytes32(width)) *
-                        static_cast<size_t>(height),
+                    static_cast<size_t>(row_bytes) * static_cast<size_t>(height),
                     static_cast<uint8_t>(0));
         return true;
     }
@@ -309,6 +351,9 @@ PinnedImageWindow::PinnedImageWindow(IPinnedImageWindowEvents *events,
     : events_(events), config_(config) {}
 
 PinnedImageWindow::~PinnedImageWindow() {
+    if (alive_) {
+        *alive_ = false;
+    }
     Destroy();
     capture_.Free();
 }
@@ -427,8 +472,15 @@ bool PinnedImageWindow::Refresh_layered_window(
     int content_height = 0;
     Calculate_display_dimensions(capture_, scale_, quarter_turns_clockwise_,
                                  content_width, content_height);
+    if (content_width > kMaxPinnedWindowDimensionPx - (kHaloPaddingPx * 2) ||
+        content_height > kMaxPinnedWindowDimensionPx - (kHaloPaddingPx * 2)) {
+        return false;
+    }
     int const window_width = content_width + (kHaloPaddingPx * 2);
     int const window_height = content_height + (kHaloPaddingPx * 2);
+    if (!Is_valid_pinned_surface_size(window_width, window_height)) {
+        return false;
+    }
 
     core::PointPx top_left = {};
     if (preserve_center_screen.has_value()) {
@@ -532,6 +584,7 @@ bool PinnedImageWindow::Build_export_capture(GdiCaptureResult &out) const {
 }
 
 void PinnedImageWindow::Copy_to_clipboard() {
+    std::shared_ptr<bool> const alive = alive_;
     GdiCaptureResult export_capture = {};
     if (!Build_export_capture(export_capture)) {
         MessageBoxW(hwnd_, kCopyPinnedImageFailedMessage, L"Greenflame",
@@ -541,6 +594,9 @@ void PinnedImageWindow::Copy_to_clipboard() {
 
     bool const copied = Copy_capture_to_clipboard(export_capture, hwnd_);
     export_capture.Free();
+    if (!*alive) {
+        return;
+    }
     if (!copied) {
         MessageBoxW(hwnd_, kCopyPinnedImageFailedMessage, L"Greenflame",
                     MB_OK | MB_ICONWARNING);
@@ -548,6 +604,7 @@ void PinnedImageWindow::Copy_to_clipboard() {
 }
 
 void PinnedImageWindow::Save_to_file() {
+    std::shared_ptr<bool> const alive = alive_;
     GdiCaptureResult export_capture = {};
     if (!Build_export_capture(export_capture)) {
         MessageBoxW(hwnd_, kSavePinnedImageFailedMessage, L"Greenflame",
@@ -588,6 +645,10 @@ void PinnedImageWindow::Save_to_file() {
         export_capture.Free();
         return;
     }
+    if (!*alive) {
+        export_capture.Free();
+        return;
+    }
 
     std::wstring const resolved_path = core::Ensure_image_save_extension(
         std::wstring_view(path_buffer.data()), ofn.nFilterIndex);
@@ -620,11 +681,14 @@ void PinnedImageWindow::Rotate(int32_t delta_quarter_turns) {
         return;
     }
 
+    int const previous_turns = quarter_turns_clockwise_;
     quarter_turns_clockwise_ = (quarter_turns_clockwise_ + delta_quarter_turns) % 4;
     if (quarter_turns_clockwise_ < 0) {
         quarter_turns_clockwise_ += 4;
     }
-    (void)Refresh_layered_window(Current_window_center_screen());
+    if (!Refresh_layered_window(Current_window_center_screen())) {
+        quarter_turns_clockwise_ = previous_turns;
+    }
 }
 
 void PinnedImageWindow::Zoom(int32_t delta_steps) {
@@ -647,8 +711,11 @@ void PinnedImageWindow::Zoom(int32_t delta_steps) {
         return;
     }
 
+    float const previous_scale = scale_;
     scale_ = new_scale;
-    (void)Refresh_layered_window(Current_window_center_screen());
+    if (!Refresh_layered_window(Current_window_center_screen())) {
+        scale_ = previous_scale;
+    }
 }
 
 void PinnedImageWindow::Adjust_opacity(int32_t delta_steps) {
@@ -663,8 +730,11 @@ void PinnedImageWindow::Adjust_opacity(int32_t delta_steps) {
         return;
     }
 
+    int const previous_opacity = opacity_percent_;
     opacity_percent_ = new_opacity;
-    (void)Refresh_layered_window();
+    if (!Refresh_layered_window()) {
+        opacity_percent_ = previous_opacity;
+    }
 }
 
 void PinnedImageWindow::Start_drag(core::PointPx cursor_screen) {
@@ -714,40 +784,44 @@ void PinnedImageWindow::Show_context_menu(POINT screen_point) {
         screen_point.y = window_rect.top + ((window_rect.bottom - window_rect.top) / 2);
     }
 
-    HMENU const menu = CreatePopupMenu();
-    if (menu == nullptr) {
+    ScopedPopupMenu const menu(CreatePopupMenu());
+    if (menu.handle == nullptr) {
         return;
     }
 
-    AppendMenuW(menu, MF_STRING, CopyToClipboard, L"Copy to clipboard\tCtrl+C");
-    AppendMenuW(menu, MF_STRING, SaveToFile, L"Save to file\tCtrl+S");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, RotateRight, L"Rotate Right\tCtrl+Right");
-    AppendMenuW(menu, MF_STRING, RotateLeft, L"Rotate Left\tCtrl+Left");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu.handle, MF_STRING, CopyToClipboard, L"Copy to clipboard\tCtrl+C");
+    AppendMenuW(menu.handle, MF_STRING, SaveToFile, L"Save to file\tCtrl+S");
+    AppendMenuW(menu.handle, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu.handle, MF_STRING, RotateRight, L"Rotate Right\tCtrl+Right");
+    AppendMenuW(menu.handle, MF_STRING, RotateLeft, L"Rotate Left\tCtrl+Left");
+    AppendMenuW(menu.handle, MF_SEPARATOR, 0, nullptr);
 
     UINT increase_opacity_flags = MF_STRING;
     if (opacity_percent_ >= kMaxOpacityPercent) {
         increase_opacity_flags |= MF_GRAYED;
     }
-    AppendMenuW(menu, increase_opacity_flags, IncreaseOpacity,
+    AppendMenuW(menu.handle, increase_opacity_flags, IncreaseOpacity,
                 L"Increase Opacity\tCtrl+Up");
 
     UINT decrease_opacity_flags = MF_STRING;
     if (opacity_percent_ <= kMinOpacityPercent) {
         decrease_opacity_flags |= MF_GRAYED;
     }
-    AppendMenuW(menu, decrease_opacity_flags, DecreaseOpacity,
+    AppendMenuW(menu.handle, decrease_opacity_flags, DecreaseOpacity,
                 L"Decrease Opacity\tCtrl+Down");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, Close, L"Close\tEsc");
+    AppendMenuW(menu.handle, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu.handle, MF_STRING, Close, L"Close\tEsc");
 
+    std::shared_ptr<bool> const alive = alive_;
     context_menu_visible_ = true;
     Set_active(true);
     SetForegroundWindow(hwnd_);
     int const command =
-        TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+        TrackPopupMenuEx(menu.handle, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                          screen_point.x, screen_point.y, hwnd_, nullptr);
+    if (!*alive || !Is_open()) {
+        return;
+    }
     context_menu_visible_ = false;
     Set_active(GetForegroundWindow() == hwnd_ || GetActiveWindow() == hwnd_);
 
@@ -776,8 +850,6 @@ void PinnedImageWindow::Show_context_menu(POINT screen_point) {
     default:
         break;
     }
-
-    DestroyMenu(menu);
 }
 
 LRESULT CALLBACK PinnedImageWindow::Static_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,

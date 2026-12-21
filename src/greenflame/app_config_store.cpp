@@ -17,15 +17,44 @@ namespace {
     return path;
 }
 
+constexpr uintmax_t kMaxConfigFileBytes = 4ull * 1024ull * 1024ull;
+
 [[nodiscard]] std::optional<std::string>
 Read_text_file(std::filesystem::path const &path) {
+    std::error_code size_ec;
+    uintmax_t const file_size = std::filesystem::file_size(path, size_ec);
+    if (!size_ec && file_size > kMaxConfigFileBytes) {
+        return std::nullopt;
+    }
+
     std::ifstream file(path, std::ios::binary);
     if (!file) {
         return std::nullopt;
     }
 
-    return std::string((std::istreambuf_iterator<char>(file)),
-                       std::istreambuf_iterator<char>());
+    try {
+        std::string content;
+        constexpr size_t chunk_size = 64ull * 1024ull;
+        std::array<char, chunk_size> buffer = {};
+        while (file) {
+            file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+            std::streamsize const got = file.gcount();
+            if (got <= 0) {
+                break;
+            }
+            size_t const got_u = static_cast<size_t>(got);
+            if (got_u > static_cast<size_t>(kMaxConfigFileBytes) - content.size()) {
+                return std::nullopt;
+            }
+            content.append(buffer.data(), got_u);
+        }
+        if (file.bad()) {
+            return std::nullopt;
+        }
+        return content;
+    } catch (std::bad_alloc const &) {
+        return std::nullopt;
+    }
 }
 
 [[nodiscard]] std::wstring

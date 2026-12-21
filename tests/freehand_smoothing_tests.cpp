@@ -285,3 +285,24 @@ TEST(freehand_smoothing, Incremental_ResetStartsANewStroke) {
     EXPECT_EQ(Concatenated(smoother),
               Smooth_freehand_points(second, FreehandSmoothingMode::Smooth, 4));
 }
+
+TEST(freehand_smoothing, SmoothMode_CapsHugeCoordinateJumpsWithoutOverflowOrOom) {
+    std::vector<PointPx> const huge_span = {{0, 0}, {1000000000, 0}, {2000000000, 0}};
+    std::vector<PointPx> const smoothed =
+        Smooth_freehand_points(huge_span, FreehandSmoothingMode::Smooth, 4);
+    ASSERT_GE(smoothed.size(), 3u);
+    EXPECT_LE(smoothed.size(), 16384u);
+    EXPECT_EQ(smoothed.front(), huge_span.front());
+    EXPECT_EQ(smoothed.back(), huge_span.back());
+
+    std::vector<PointPx> const opposite_extremes = {
+        {-1500000000, -1500000000}, {1500000000, 1500000000}, {0, 0}};
+    std::vector<PointPx> const smoothed_extremes =
+        Smooth_freehand_points(opposite_extremes, FreehandSmoothingMode::Smooth, 4);
+    ASSERT_GE(smoothed_extremes.size(), 3u);
+    EXPECT_LE(smoothed_extremes.size(), 16384u);
+    EXPECT_EQ(smoothed_extremes.front(), opposite_extremes.front());
+    EXPECT_EQ(smoothed_extremes.back(), opposite_extremes.back());
+
+    Expect_incremental_matches_batch(huge_span, FreehandSmoothingMode::Smooth, 4, 1);
+}

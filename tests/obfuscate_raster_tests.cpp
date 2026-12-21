@@ -619,3 +619,51 @@ TEST(obfuscate_raster, BlurMode_DrawsOnlyPixelsWithASource) {
         }
     }
 }
+
+TEST(obfuscate_raster, BlurMode_DoesNotLeakOnNarrowPresentProtrusions) {
+    constexpr int32_t size = 60;
+    BgraBitmap source{
+        .width_px = size,
+        .height_px = size,
+        .row_bytes = size * 4,
+        .premultiplied_bgra =
+            std::vector<uint8_t>(static_cast<size_t>(size) * 4u * size, 0),
+    };
+    // Place a 1x1 isolated pixel at the center and a 2x2 corner island: with radius 10
+    // and 4 box-blur passes, uint8 intermediate coverage would truncate to 0.
+    auto set_opaque = [&](int32_t x, int32_t y, uint8_t b, uint8_t g, uint8_t r) {
+        size_t const at = Byte_offset(y, source.row_bytes, x * 4);
+        source.premultiplied_bgra[at] = b;
+        source.premultiplied_bgra[at + 1u] = g;
+        source.premultiplied_bgra[at + 2u] = r;
+        source.premultiplied_bgra[at + 3u] = 255u;
+    };
+    set_opaque(30, 30, 120, 180, 240);
+    set_opaque(0, 0, 50, 100, 150);
+    set_opaque(1, 0, 50, 100, 150);
+    set_opaque(0, 1, 50, 100, 150);
+    set_opaque(1, 1, 50, 100, 150);
+
+    BgraBitmap const blurred = Rasterize_obfuscate(source, 1);
+    Expect_only_present_pixels_drawn(source, blurred);
+    EXPECT_EQ(
+        blurred.premultiplied_bgra[Byte_offset(30, blurred.row_bytes, 30 * 4) + 3u],
+        255u);
+    EXPECT_EQ(blurred.premultiplied_bgra[Byte_offset(0, blurred.row_bytes, 0) + 3u],
+              255u);
+
+    Clear_obfuscate_blur_scratch();
+    BgraBitmap const after_clear = Rasterize_obfuscate(source, 1);
+    EXPECT_EQ(after_clear, blurred);
+    Clear_obfuscate_blur_scratch();
+}
+
+TEST(obfuscate_raster, BgraBitmapIsValid_RejectsSignedRowBytesOverflow) {
+    BgraBitmap overflow_bitmap{
+        .width_px = std::numeric_limits<int32_t>::max() / 2,
+        .height_px = 1,
+        .row_bytes = 4,
+        .premultiplied_bgra = std::vector<uint8_t>(4, 255),
+    };
+    EXPECT_FALSE(overflow_bitmap.Is_valid());
+}

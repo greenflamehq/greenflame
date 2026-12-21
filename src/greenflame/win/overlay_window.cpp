@@ -9,6 +9,7 @@
 #include "greenflame_core/frame_stats.h"
 #include "greenflame_core/modification_command.h"
 #include "greenflame_core/monitor_rules.h"
+#include "greenflame_core/obfuscate_raster.h"
 #include "greenflame_core/pixel_ops.h"
 #include "greenflame_core/profiling.h"
 #include "greenflame_core/rect_px.h"
@@ -192,6 +193,79 @@ Create_thumbnail_from_capture(greenflame::GdiCaptureResult const &capture) {
     return result;
 }
 
+constexpr size_t kMaxClipboardTextChars = 1024ull * 1024ull;
+constexpr size_t kMaxClipboardBytes = 4ull * 1024ull * 1024ull;
+
+class ScopedClipboardOpen final {
+  public:
+    explicit ScopedClipboardOpen(HWND owner) noexcept
+        : open_(OpenClipboard(owner) != 0) {}
+    ~ScopedClipboardOpen() {
+        if (open_) {
+            CloseClipboard();
+        }
+    }
+
+    ScopedClipboardOpen(ScopedClipboardOpen const &) = delete;
+    ScopedClipboardOpen &operator=(ScopedClipboardOpen const &) = delete;
+
+    [[nodiscard]] bool Is_open() const noexcept { return open_; }
+
+  private:
+    bool open_ = false;
+};
+
+class ScopedGlobalLock final {
+  public:
+    explicit ScopedGlobalLock(HGLOBAL handle) noexcept
+        : handle_(handle), data_(handle != nullptr ? GlobalLock(handle) : nullptr) {}
+    ~ScopedGlobalLock() {
+        if (data_ != nullptr) {
+            GlobalUnlock(handle_);
+        }
+    }
+
+    ScopedGlobalLock(ScopedGlobalLock const &) = delete;
+    ScopedGlobalLock &operator=(ScopedGlobalLock const &) = delete;
+
+    [[nodiscard]] void *Get() const noexcept { return data_; }
+
+  private:
+    HGLOBAL handle_ = nullptr;
+    void *data_ = nullptr;
+};
+
+class ScopedGlobalAlloc final {
+  public:
+    ScopedGlobalAlloc() = default;
+    explicit ScopedGlobalAlloc(HGLOBAL handle) noexcept : handle_(handle) {}
+    ~ScopedGlobalAlloc() {
+        if (handle_ != nullptr) {
+            GlobalFree(handle_);
+        }
+    }
+
+    ScopedGlobalAlloc(ScopedGlobalAlloc const &) = delete;
+    ScopedGlobalAlloc &operator=(ScopedGlobalAlloc const &) = delete;
+    ScopedGlobalAlloc(ScopedGlobalAlloc &&other) noexcept
+        : handle_(std::exchange(other.handle_, nullptr)) {}
+    ScopedGlobalAlloc &operator=(ScopedGlobalAlloc &&other) noexcept {
+        if (this != &other) {
+            if (handle_ != nullptr) {
+                GlobalFree(handle_);
+            }
+            handle_ = std::exchange(other.handle_, nullptr);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] HGLOBAL Get() const noexcept { return handle_; }
+    [[nodiscard]] HGLOBAL Release() noexcept { return std::exchange(handle_, nullptr); }
+
+  private:
+    HGLOBAL handle_ = nullptr;
+};
+
 [[nodiscard]] bool Copy_file_path_to_clipboard(std::wstring_view path,
                                                HWND owner_window) {
     std::wstring const absolute_path = Resolve_absolute_path(path);
@@ -201,50 +275,47 @@ Create_thumbnail_from_capture(greenflame::GdiCaptureResult const &capture) {
 
     size_t const path_chars = absolute_path.size();
     size_t const bytes = sizeof(DROPFILES) + (path_chars + 2) * sizeof(wchar_t);
-    HGLOBAL file_list_memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (file_list_memory == nullptr) {
+    ScopedGlobalAlloc file_list_memory(GlobalAlloc(GMEM_MOVEABLE, bytes));
+    if (file_list_memory.Get() == nullptr) {
         return false;
     }
 
-    void *const raw = GlobalLock(file_list_memory);
-    if (raw == nullptr) {
-        GlobalFree(file_list_memory);
-        return false;
+    {
+        ScopedGlobalLock const lock(file_list_memory.Get());
+        if (lock.Get() == nullptr) {
+            return false;
+        }
+
+        DROPFILES *const dropfiles = static_cast<DROPFILES *>(lock.Get());
+        *dropfiles = {};
+        dropfiles->pFiles = sizeof(DROPFILES);
+        dropfiles->fWide = TRUE;
+
+        CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage")
+        wchar_t *const dest = reinterpret_cast<wchar_t *>(
+            static_cast<uint8_t *>(lock.Get()) + dropfiles->pFiles);
+        CLANG_WARN_IGNORE_POP()
+        CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage-in-container")
+        std::span<wchar_t> const dest_span(dest, path_chars + 2);
+        CLANG_WARN_IGNORE_POP()
+        std::copy_n(absolute_path.c_str(), path_chars, dest_span.begin());
+        dest_span[path_chars] = L'\0';
+        dest_span[path_chars + 1] = L'\0';
     }
 
-    DROPFILES *dropfiles = static_cast<DROPFILES *>(raw);
-    *dropfiles = {};
-    dropfiles->pFiles = sizeof(DROPFILES);
-    dropfiles->fWide = TRUE;
-
-    std::vector<wchar_t> file_buf(path_chars + 2);
-    std::span<wchar_t> files(file_buf);
-    std::copy_n(absolute_path.c_str(), path_chars, files.data());
-    files[path_chars] = L'\0';
-    files[path_chars + 1] = L'\0';
-    CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage")
-    wchar_t *const dest =
-        reinterpret_cast<wchar_t *>(static_cast<uint8_t *>(raw) + dropfiles->pFiles);
-    CLANG_WARN_IGNORE_POP()
-    std::copy(file_buf.begin(), file_buf.end(), dest);
-    GlobalUnlock(file_list_memory);
-
-    bool copied = false;
     HWND const clipboard_owner =
         (owner_window != nullptr && IsWindow(owner_window) != 0) ? owner_window
                                                                  : nullptr;
-    if (OpenClipboard(clipboard_owner) != 0) {
-        if (EmptyClipboard() != 0 &&
-            SetClipboardData(CF_HDROP, file_list_memory) != nullptr) {
-            copied = true;
-            file_list_memory = nullptr; // Clipboard owns memory after success.
-        }
-        CloseClipboard();
+    ScopedClipboardOpen const clipboard(clipboard_owner);
+    if (!clipboard.Is_open()) {
+        return false;
     }
-    if (file_list_memory != nullptr) {
-        GlobalFree(file_list_memory);
+    if (EmptyClipboard() != 0 &&
+        SetClipboardData(CF_HDROP, file_list_memory.Get()) != nullptr) {
+        (void)file_list_memory.Release(); // Clipboard owns memory after success.
+        return true;
     }
-    return copied;
+    return false;
 }
 
 #if defined(GREENFLAME_LOG)
@@ -874,6 +945,7 @@ class OverlayWindow::ModalScope final {
         if (owner_.modal_depth_ == 0 && owner_.close_after_modal_ &&
             owner_.primary_hwnd_ != nullptr) {
             owner_.close_after_modal_ = false;
+            owner_.close_after_modal_posted_ = true;
             (void)PostMessageW(owner_.primary_hwnd_, WM_CLOSE, 0, 0);
         }
     }
@@ -892,7 +964,33 @@ OverlayWindow::OverlayWindow(IOverlayEvents *events, core::AppConfig *config,
       resources_(std::make_unique<OverlayResources>()),
       obfuscate_source_provider_(std::make_unique<ObfuscateSourceProvider>(this)) {}
 
-OverlayWindow::~OverlayWindow() { Destroy(); }
+OverlayWindow::~OverlayWindow() {
+    Destroy();
+    if (!Is_open()) {
+        return;
+    }
+    // Force teardown if destroyed while a modal dialog was still active (e.g. WM_QUIT).
+    modal_depth_ = 0;
+    closing_ = true;
+    Release_mouse_capture();
+    if (d2d_resources_) {
+        d2d_resources_->Release_all();
+        d2d_resources_.reset();
+    }
+    for (OverlaySurface const &surface : surfaces_) {
+        if (surface.hwnd != nullptr && IsWindow(surface.hwnd) != 0) {
+            SetWindowLongPtrW(surface.hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(surface.hwnd);
+        }
+    }
+    if (primary_hwnd_ != nullptr && IsWindow(primary_hwnd_) != 0) {
+        SetWindowLongPtrW(primary_hwnd_, GWLP_USERDATA, 0);
+        DestroyWindow(primary_hwnd_);
+    }
+    surfaces_.clear();
+    primary_hwnd_ = nullptr;
+    closing_ = false;
+}
 
 void OverlayWindow::Set_hotkey_help_content(
     core::OverlayHelpContent const *content) noexcept {
@@ -1908,6 +2006,9 @@ void OverlayWindow::Post_fail_close(std::wstring_view reason) {
     if (!fail_close_posted_) {
         fail_close_posted_ =
             PostMessageW(primary_hwnd_, kOverlayFailCloseMessage, 0, 0) != FALSE;
+        if (!fail_close_posted_) {
+            fail_close_pending_ = true;
+        }
     }
 }
 
@@ -1947,7 +2048,8 @@ void OverlayWindow::End_modal_dialog() const {
 }
 
 bool OverlayWindow::Close_requested() const noexcept {
-    return fail_close_pending_ || fail_close_posted_ || close_after_modal_;
+    return fail_close_pending_ || fail_close_posted_ || close_after_modal_ ||
+           close_after_modal_posted_;
 }
 
 bool OverlayWindow::Presentation_paused() const noexcept {
@@ -2375,38 +2477,38 @@ bool OverlayWindow::Read_clipboard_text(std::wstring &out) const {
     HWND const clipboard_owner =
         (primary_hwnd_ != nullptr && IsWindow(primary_hwnd_) != 0) ? primary_hwnd_
                                                                    : nullptr;
-    if (OpenClipboard(clipboard_owner) == 0) {
+    ScopedClipboardOpen const clipboard(clipboard_owner);
+    if (!clipboard.Is_open() || IsClipboardFormatAvailable(CF_UNICODETEXT) == 0) {
         return false;
     }
 
-    bool read_text = false;
-    HGLOBAL clipboard_data = nullptr;
-    do {
-        if (IsClipboardFormatAvailable(CF_UNICODETEXT) == 0) {
-            break;
-        }
-        clipboard_data = GetClipboardData(CF_UNICODETEXT);
-        if (clipboard_data == nullptr) {
-            break;
-        }
-        void const *const raw = GlobalLock(clipboard_data);
-        if (raw == nullptr) {
-            break;
-        }
+    HGLOBAL const clipboard_data = GetClipboardData(CF_UNICODETEXT);
+    if (clipboard_data == nullptr) {
+        return false;
+    }
+    ScopedGlobalLock const lock(clipboard_data);
+    if (lock.Get() == nullptr) {
+        return false;
+    }
 
-        size_t const wchar_capacity = GlobalSize(clipboard_data) / sizeof(wchar_t);
-        std::vector<wchar_t> chars(wchar_capacity);
-        std::copy_n(static_cast<wchar_t const *>(raw), wchar_capacity, chars.begin());
-        auto const terminator = std::find(chars.begin(), chars.end(), L'\0');
-        out = Normalize_text_from_clipboard(std::wstring_view(
-            chars.data(),
-            static_cast<size_t>(std::distance(chars.begin(), terminator))));
-        GlobalUnlock(clipboard_data);
-        read_text = true;
-    } while (false);
+    size_t const total_wchars = GlobalSize(clipboard_data) / sizeof(wchar_t);
+    size_t const scan_wchars = std::min(total_wchars, kMaxClipboardTextChars + 1u);
+    std::wstring_view const raw_view(static_cast<wchar_t const *>(lock.Get()),
+                                     scan_wchars);
+    size_t const nul_pos = raw_view.find(L'\0');
+    size_t const text_length =
+        (nul_pos != std::wstring_view::npos) ? nul_pos : scan_wchars;
+    if (text_length > kMaxClipboardTextChars) {
+        return false;
+    }
 
-    CloseClipboard();
-    return read_text;
+    try {
+        out = Normalize_text_from_clipboard(raw_view.substr(0, text_length));
+        return true;
+    } catch (std::bad_alloc const &) {
+        out.clear();
+        return false;
+    }
 }
 
 void OverlayWindow::Write_clipboard_text(std::wstring_view text) const {
@@ -2416,71 +2518,65 @@ void OverlayWindow::Write_clipboard_text(std::wstring_view text) const {
 
     std::wstring const clipboard_text = Normalize_text_for_clipboard(text);
     size_t const bytes = (clipboard_text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL clipboard_data = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (clipboard_data == nullptr) {
+    ScopedGlobalAlloc clipboard_data(GlobalAlloc(GMEM_MOVEABLE, bytes));
+    if (clipboard_data.Get() == nullptr) {
         return;
     }
 
-    void *const raw = GlobalLock(clipboard_data);
-    if (raw == nullptr) {
-        GlobalFree(clipboard_data);
-        return;
+    {
+        ScopedGlobalLock const lock(clipboard_data.Get());
+        if (lock.Get() == nullptr) {
+            return;
+        }
+        std::copy_n(clipboard_text.c_str(), clipboard_text.size() + 1,
+                    static_cast<wchar_t *>(lock.Get()));
     }
-
-    std::copy_n(clipboard_text.c_str(), clipboard_text.size() + 1,
-                static_cast<wchar_t *>(raw));
-    GlobalUnlock(clipboard_data);
 
     HWND const clipboard_owner =
         (primary_hwnd_ != nullptr && IsWindow(primary_hwnd_) != 0) ? primary_hwnd_
                                                                    : nullptr;
-    if (OpenClipboard(clipboard_owner) == 0) {
-        GlobalFree(clipboard_data);
+    ScopedClipboardOpen const clipboard(clipboard_owner);
+    if (!clipboard.Is_open()) {
         return;
     }
 
     if (EmptyClipboard() != 0 &&
-        SetClipboardData(CF_UNICODETEXT, clipboard_data) != nullptr) {
-        clipboard_data = nullptr;
-    }
-    CloseClipboard();
-    if (clipboard_data != nullptr) {
-        GlobalFree(clipboard_data);
+        SetClipboardData(CF_UNICODETEXT, clipboard_data.Get()) != nullptr) {
+        (void)clipboard_data.Release();
     }
 }
 
-// Allocates a movable HGLOBAL and copies str (including null terminator) into it.
-// Returns nullptr on failure; caller owns the block and must GlobalFree it if unused.
-[[nodiscard]] static HGLOBAL Alloc_clipboard_bytes(std::string_view data) {
-    std::string const buf(data);
-    size_t const byte_count = buf.size() + 1;
-    HGLOBAL const hglobal = GlobalAlloc(GMEM_MOVEABLE, byte_count);
-    if (hglobal == nullptr) {
-        return nullptr;
+// Allocates a movable HGLOBAL and copies data (including null terminator) into it.
+// Returns an empty ScopedGlobalAlloc on failure.
+[[nodiscard]] static ScopedGlobalAlloc Alloc_clipboard_bytes(std::string_view data) {
+    size_t const byte_count = data.size() + 1;
+    ScopedGlobalAlloc hglobal(GlobalAlloc(GMEM_MOVEABLE, byte_count));
+    if (hglobal.Get() == nullptr) {
+        return {};
     }
-    void *const raw = GlobalLock(hglobal);
-    if (raw == nullptr) {
-        GlobalFree(hglobal);
-        return nullptr;
+    ScopedGlobalLock const lock(hglobal.Get());
+    if (lock.Get() == nullptr) {
+        return {};
     }
-    std::copy_n(buf.c_str(), byte_count, static_cast<char *>(raw));
-    GlobalUnlock(hglobal);
+    CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage-in-container")
+    std::span<char> const dest(static_cast<char *>(lock.Get()), byte_count);
+    CLANG_WARN_IGNORE_POP()
+    std::copy_n(data.data(), data.size(), dest.begin());
+    dest[data.size()] = '\0';
     return hglobal;
 }
 
-[[nodiscard]] static HGLOBAL Alloc_clipboard_wide(std::wstring const &data) {
+[[nodiscard]] static ScopedGlobalAlloc Alloc_clipboard_wide(std::wstring const &data) {
     size_t const byte_count = (data.size() + 1) * sizeof(wchar_t);
-    HGLOBAL const hglobal = GlobalAlloc(GMEM_MOVEABLE, byte_count);
-    if (hglobal == nullptr) {
-        return nullptr;
+    ScopedGlobalAlloc hglobal(GlobalAlloc(GMEM_MOVEABLE, byte_count));
+    if (hglobal.Get() == nullptr) {
+        return {};
     }
-    void *const raw = GlobalLock(hglobal);
-    if (raw == nullptr) {
-        GlobalFree(hglobal);
-        return nullptr;
+    ScopedGlobalLock const lock(hglobal.Get());
+    if (lock.Get() == nullptr) {
+        return {};
     }
-    std::copy_n(data.c_str(), data.size() + 1, static_cast<wchar_t *>(raw));
-    GlobalUnlock(hglobal);
+    std::copy_n(data.c_str(), data.size() + 1, static_cast<wchar_t *>(lock.Get()));
     return hglobal;
 }
 
@@ -2496,28 +2592,23 @@ void OverlayWindow::Write_clipboard_rich_text(std::wstring_view plain_text,
 
     // All HGLOBAL blocks must be allocated before OpenClipboard is called.
     std::wstring const clipboard_text = Normalize_text_for_clipboard(plain_text);
-    HGLOBAL hglobal_text = Alloc_clipboard_wide(clipboard_text);
-    if (hglobal_text == nullptr) {
+    ScopedGlobalAlloc hglobal_text = Alloc_clipboard_wide(clipboard_text);
+    if (hglobal_text.Get() == nullptr) {
         return;
     }
 
-    HGLOBAL hglobal_rtf = nullptr;
+    ScopedGlobalAlloc hglobal_rtf;
     if (!rtf.empty() && kCfRtf != 0) {
         hglobal_rtf = Alloc_clipboard_bytes(rtf);
-        if (hglobal_rtf == nullptr) {
-            GlobalFree(hglobal_text);
+        if (hglobal_rtf.Get() == nullptr) {
             return;
         }
     }
 
-    HGLOBAL hglobal_html = nullptr;
+    ScopedGlobalAlloc hglobal_html;
     if (!html.empty() && kCfHtmlFormat != 0) {
         hglobal_html = Alloc_clipboard_bytes(html);
-        if (hglobal_html == nullptr) {
-            if (hglobal_rtf != nullptr) {
-                GlobalFree(hglobal_rtf);
-            }
-            GlobalFree(hglobal_text);
+        if (hglobal_html.Get() == nullptr) {
             return;
         }
     }
@@ -2525,40 +2616,23 @@ void OverlayWindow::Write_clipboard_rich_text(std::wstring_view plain_text,
     HWND const clipboard_owner =
         (primary_hwnd_ != nullptr && IsWindow(primary_hwnd_) != 0) ? primary_hwnd_
                                                                    : nullptr;
-    if (OpenClipboard(clipboard_owner) == 0) {
-        if (hglobal_html != nullptr) {
-            GlobalFree(hglobal_html);
-        }
-        if (hglobal_rtf != nullptr) {
-            GlobalFree(hglobal_rtf);
-        }
-        GlobalFree(hglobal_text);
+    ScopedClipboardOpen const clipboard(clipboard_owner);
+    if (!clipboard.Is_open()) {
         return;
     }
 
     if (EmptyClipboard() != 0) {
-        if (SetClipboardData(CF_UNICODETEXT, hglobal_text) != nullptr) {
-            hglobal_text = nullptr;
+        if (SetClipboardData(CF_UNICODETEXT, hglobal_text.Get()) != nullptr) {
+            (void)hglobal_text.Release();
         }
-        if (hglobal_rtf != nullptr &&
-            SetClipboardData(kCfRtf, hglobal_rtf) != nullptr) {
-            hglobal_rtf = nullptr;
+        if (hglobal_rtf.Get() != nullptr &&
+            SetClipboardData(kCfRtf, hglobal_rtf.Get()) != nullptr) {
+            (void)hglobal_rtf.Release();
         }
-        if (hglobal_html != nullptr &&
-            SetClipboardData(kCfHtmlFormat, hglobal_html) != nullptr) {
-            hglobal_html = nullptr;
+        if (hglobal_html.Get() != nullptr &&
+            SetClipboardData(kCfHtmlFormat, hglobal_html.Get()) != nullptr) {
+            (void)hglobal_html.Release();
         }
-    }
-    CloseClipboard();
-
-    if (hglobal_text != nullptr) {
-        GlobalFree(hglobal_text);
-    }
-    if (hglobal_rtf != nullptr) {
-        GlobalFree(hglobal_rtf);
-    }
-    if (hglobal_html != nullptr) {
-        GlobalFree(hglobal_html);
     }
 }
 
@@ -2567,32 +2641,37 @@ bool OverlayWindow::Read_clipboard_bytes(UINT fmt, std::string &out) const {
     HWND const clipboard_owner =
         (primary_hwnd_ != nullptr && IsWindow(primary_hwnd_) != 0) ? primary_hwnd_
                                                                    : nullptr;
-    if (OpenClipboard(clipboard_owner) == 0) {
+    ScopedClipboardOpen const clipboard(clipboard_owner);
+    if (!clipboard.Is_open()) {
         return false;
     }
 
-    bool read_ok = false;
-    do {
-        HGLOBAL const clipboard_data = GetClipboardData(fmt);
-        if (clipboard_data == nullptr) {
-            break;
-        }
-        void const *const raw = GlobalLock(clipboard_data);
-        if (raw == nullptr) {
-            break;
-        }
-        size_t const byte_count = GlobalSize(clipboard_data);
-        std::string_view const view(static_cast<char const *>(raw), byte_count);
-        size_t const nul_pos = view.find('\0');
-        size_t const copy_length =
-            (nul_pos != std::string_view::npos) ? nul_pos : byte_count;
-        out.assign(view.substr(0, copy_length));
-        GlobalUnlock(clipboard_data);
-        read_ok = !out.empty();
-    } while (false);
+    HGLOBAL const clipboard_data = GetClipboardData(fmt);
+    if (clipboard_data == nullptr) {
+        return false;
+    }
+    ScopedGlobalLock const lock(clipboard_data);
+    if (lock.Get() == nullptr) {
+        return false;
+    }
 
-    CloseClipboard();
-    return read_ok;
+    size_t const total_bytes = GlobalSize(clipboard_data);
+    size_t const scan_bytes = std::min(total_bytes, kMaxClipboardBytes + 1u);
+    std::string_view const view(static_cast<char const *>(lock.Get()), scan_bytes);
+    size_t const nul_pos = view.find('\0');
+    size_t const copy_length =
+        (nul_pos != std::string_view::npos) ? nul_pos : scan_bytes;
+    if (copy_length == 0 || copy_length > kMaxClipboardBytes) {
+        return false;
+    }
+
+    try {
+        out.assign(view.substr(0, copy_length));
+        return !out.empty();
+    } catch (std::bad_alloc const &) {
+        out.clear();
+        return false;
+    }
 }
 
 bool OverlayWindow::Read_clipboard_rtf(std::string &out) const {
@@ -5236,6 +5315,7 @@ LRESULT OverlayWindow::On_destroy() {
     fail_close_posted_ = false;
     fail_close_reason_.clear();
     close_after_modal_ = false;
+    close_after_modal_posted_ = false;
     if (primary_hwnd_ != nullptr) {
         (void)WTSUnRegisterSessionNotification(primary_hwnd_);
     }
@@ -5252,6 +5332,7 @@ LRESULT OverlayWindow::On_destroy() {
     debug_force_wait_timeouts_ = 0;
 #endif
     obfuscate_patch_cache_.Clear();
+    core::Clear_obfuscate_blur_scratch();
 #if defined(GREENFLAME_LOG)
     gesture_frames_active_ = false;
 #endif

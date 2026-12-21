@@ -1,15 +1,13 @@
 #include "greenflame_core/app_config_json.h"
 #include "greenflame_core/annotation_types.h"
 #include "greenflame_core/freehand_smoothing.h"
+#include "greenflame_core/save_image_policy.h"
 #include "greenflame_core/selection_wheel.h"
 #include "greenflame_core/text_annotation_types.h"
 
 namespace greenflame::core {
 
 namespace {
-
-using Json = easyjson::JSON;
-using JsonClass = easyjson::JSON::Class;
 
 constexpr size_t kHexColorTextLength = 7;
 constexpr size_t kHexColorComponentLength = 2;
@@ -21,6 +19,7 @@ constexpr uint8_t kHexLowNibbleMask = 0x0F;
 constexpr size_t kMaxConfigPathChars = 259;
 constexpr size_t kMaxFilenamePatternChars = 256;
 constexpr size_t kMaxTextFontFamilyChars = 128;
+constexpr size_t kMaxJsonNestingDepth = 64;
 constexpr int32_t kMinToolSize = 1;
 constexpr int32_t kMaxToolSize = 50;
 constexpr int32_t kMinColorIndex = 0;
@@ -56,6 +55,21 @@ constexpr std::array<std::string_view, 8> kSaveKeys = {
      "filename_pattern_window"}};
 constexpr std::array<std::string_view, 2> kObfuscateKeys = {
     {"block_size", "risk_acknowledged"}};
+
+struct JsonDocDeleter final {
+    void operator()(yyjson_doc *doc) const noexcept { yyjson_doc_free(doc); }
+};
+using ScopedJsonDoc = std::unique_ptr<yyjson_doc, JsonDocDeleter>;
+
+struct JsonMutDocDeleter final {
+    void operator()(yyjson_mut_doc *doc) const noexcept { yyjson_mut_doc_free(doc); }
+};
+using ScopedJsonMutDoc = std::unique_ptr<yyjson_mut_doc, JsonMutDocDeleter>;
+
+struct CFreeDeleter final {
+    void operator()(char *ptr) const noexcept { std::free(ptr); }
+};
+using ScopedJsonText = std::unique_ptr<char, CFreeDeleter>;
 
 [[nodiscard]] bool Contains_key(std::span<const std::string_view> allowed_keys,
                                 std::string_view key) noexcept {
@@ -116,13 +130,21 @@ constexpr std::array<std::string_view, 2> kObfuscateKeys = {
     return true;
 }
 
-// Returns the decoded string stored by easyjson for a String-type node.
-// easyjson::to_string() re-encodes the stored value with json_escape(), which
-// would double backslashes on every round trip. We bypass that by reading the
-// internal storage directly.
-[[nodiscard]] std::string Get_json_string(Json const &value) noexcept {
-    return value.Internal.String.has_value() ? *(value.Internal.String.value())
-                                             : std::string{};
+[[nodiscard]] std::string_view Get_json_string(yyjson_val *value) noexcept {
+    if (value == nullptr || !yyjson_is_str(value)) {
+        return {};
+    }
+    char const *const str = yyjson_get_str(value);
+    return str != nullptr ? std::string_view(str, yyjson_get_len(value))
+                          : std::string_view{};
+}
+
+[[nodiscard]] yyjson_val *Get_json_member(yyjson_val *object,
+                                          std::string_view key) noexcept {
+    if (object == nullptr || !yyjson_is_obj(object)) {
+        return nullptr;
+    }
+    return yyjson_obj_getn(object, key.data(), key.size());
 }
 
 [[nodiscard]] bool Try_parse_color(std::string_view value, COLORREF &out) noexcept {
@@ -151,6 +173,9 @@ constexpr std::array<std::string_view, 2> kObfuscateKeys = {
         out.clear();
         return true;
     }
+    if (value.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        return false;
+    }
 
     int const required_chars =
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
@@ -159,7 +184,12 @@ constexpr std::array<std::string_view, 2> kObfuscateKeys = {
         return false;
     }
 
-    out.resize(static_cast<size_t>(required_chars));
+    try {
+        out.resize(static_cast<size_t>(required_chars));
+    } catch (...) {
+        out.clear();
+        return false;
+    }
     int const converted_chars =
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
                             static_cast<int>(value.size()), out.data(), required_chars);
@@ -236,17 +266,25 @@ constexpr std::array<std::string_view, 2> kObfuscateKeys = {
     return false;
 }
 
-[[nodiscard]] bool Try_read_int32(Json const &value, int32_t &out) noexcept {
-    if (value.JSON_type() != JsonClass::Integral) {
+[[nodiscard]] bool Try_read_int32(yyjson_val *value, int32_t &out) noexcept {
+    if (value == nullptr || !yyjson_is_int(value)) {
         return false;
     }
 
-    long long const parsed = static_cast<long long>(value.to_int());
-    if (parsed < static_cast<long long>(std::numeric_limits<int32_t>::min()) ||
-        parsed > static_cast<long long>(std::numeric_limits<int32_t>::max())) {
-        return false;
+    if (yyjson_is_sint(value)) {
+        int64_t const parsed = yyjson_get_sint(value);
+        if (parsed < static_cast<int64_t>(std::numeric_limits<int32_t>::min()) ||
+            parsed > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+            return false;
+        }
+        out = static_cast<int32_t>(parsed);
+        return true;
     }
 
+    uint64_t const parsed = yyjson_get_uint(value);
+    if (parsed > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        return false;
+    }
     out = static_cast<int32_t>(parsed);
     return true;
 }
@@ -255,7 +293,7 @@ class JsonSyntaxChecker final {
   public:
     explicit JsonSyntaxChecker(std::string_view text) : text_(text) {}
 
-    [[nodiscard]] std::optional<AppConfigDiagnostic> Check() noexcept {
+    [[nodiscard]] std::optional<AppConfigDiagnostic> Check() {
         Skip_whitespace();
         if (!Parse_value()) {
             return diagnostic_;
@@ -269,6 +307,17 @@ class JsonSyntaxChecker final {
     }
 
   private:
+    struct DepthGuard final {
+        explicit DepthGuard(size_t &depth) noexcept : depth_(depth) { ++depth_; }
+        ~DepthGuard() { --depth_; }
+
+        DepthGuard(DepthGuard const &) = delete;
+        DepthGuard &operator=(DepthGuard const &) = delete;
+
+      private:
+        size_t &depth_;
+    };
+
     [[nodiscard]] bool At_end() const noexcept { return index_ >= text_.size(); }
 
     [[nodiscard]] char Peek() const noexcept { return At_end() ? '\0' : text_[index_]; }
@@ -293,7 +342,7 @@ class JsonSyntaxChecker final {
         }
     }
 
-    bool Fail(std::wstring_view message) noexcept {
+    bool Fail(std::wstring_view message) {
         if (!diagnostic_.has_value()) {
             diagnostic_ = AppConfigDiagnostic{AppConfigDiagnosticKind::Parse,
                                               std::wstring(message), line_, column_};
@@ -301,7 +350,7 @@ class JsonSyntaxChecker final {
         return false;
     }
 
-    bool Parse_value() noexcept {
+    bool Parse_value() {
         Skip_whitespace();
         if (At_end()) {
             return Fail(L"Unexpected end of file.");
@@ -331,7 +380,12 @@ class JsonSyntaxChecker final {
         return Fail(L"Unexpected character while parsing a JSON value.");
     }
 
-    bool Parse_object() noexcept {
+    bool Parse_object() {
+        if (depth_ >= kMaxJsonNestingDepth) {
+            return Fail(L"JSON nesting depth exceeds maximum allowed limit.");
+        }
+        DepthGuard const depth_guard(depth_);
+
         (void)Advance();
         Skip_whitespace();
         if (At_end()) {
@@ -382,7 +436,12 @@ class JsonSyntaxChecker final {
         }
     }
 
-    bool Parse_array() noexcept {
+    bool Parse_array() {
+        if (depth_ >= kMaxJsonNestingDepth) {
+            return Fail(L"JSON nesting depth exceeds maximum allowed limit.");
+        }
+        DepthGuard const depth_guard(depth_);
+
         (void)Advance();
         Skip_whitespace();
         if (At_end()) {
@@ -417,7 +476,7 @@ class JsonSyntaxChecker final {
         }
     }
 
-    bool Parse_string() noexcept {
+    bool Parse_string() {
         if (Peek() != '"') {
             return Fail(L"Expected a string.");
         }
@@ -471,7 +530,7 @@ class JsonSyntaxChecker final {
         return Fail(L"Unexpected end of file inside a string.");
     }
 
-    bool Parse_number() noexcept {
+    bool Parse_number() {
         if (Peek() == '-') {
             (void)Advance();
             if (At_end()) {
@@ -518,7 +577,7 @@ class JsonSyntaxChecker final {
         return true;
     }
 
-    bool Parse_literal(std::string_view literal, std::wstring_view expected) noexcept {
+    bool Parse_literal(std::string_view literal, std::wstring_view expected) {
         for (char const expected_char : literal) {
             if (At_end()) {
                 return Fail(L"Unexpected end of file while parsing a literal.");
@@ -538,42 +597,22 @@ class JsonSyntaxChecker final {
     size_t index_ = 0;
     size_t line_ = 1;
     size_t column_ = 1;
+    size_t depth_ = 0;
     std::optional<AppConfigDiagnostic> diagnostic_ = std::nullopt;
 };
 
-class QuietCerrCapture final {
-  public:
-    QuietCerrCapture() : old_buffer_(std::cerr.rdbuf(stream_.rdbuf())) {}
-
-    QuietCerrCapture(QuietCerrCapture const &) = delete;
-    QuietCerrCapture &operator=(QuietCerrCapture const &) = delete;
-
-    ~QuietCerrCapture() { std::cerr.rdbuf(old_buffer_); }
-
-  private:
-    std::ostringstream stream_ = {};
-    std::streambuf *old_buffer_ = nullptr;
-};
-
-[[nodiscard]] Json Load_json_silently(std::string_view json_text) noexcept {
+[[nodiscard]] ScopedJsonDoc Load_json_document(std::string_view json_text) noexcept {
     if (json_text.empty()) {
-        return Json{};
+        return {};
     }
-
-    QuietCerrCapture quiet_cerr;
-    try {
-        std::string const json_copy(json_text);
-        return Json::load(json_copy);
-    } catch (...) {
-        return Json{};
-    }
+    return ScopedJsonDoc(yyjson_read(json_text.data(), json_text.size(),
+                                     YYJSON_READ_ALLOW_INVALID_UNICODE));
 }
 
 struct ParseContext final {
     AppConfigParseResult result = {};
 
-    void Report_schema_error(std::wstring_view path,
-                             std::wstring_view detail) noexcept {
+    void Report_schema_error(std::wstring_view path, std::wstring_view detail) {
         if (result.diagnostic.has_value()) {
             return;
         }
@@ -590,14 +629,16 @@ struct ParseContext final {
     }
 };
 
-void Report_unknown_keys(Json const &object,
+void Report_unknown_keys(yyjson_val *object,
                          std::span<const std::string_view> allowed_keys,
                          std::wstring_view path, ParseContext &ctx) {
-    if (object.JSON_type() != JsonClass::Object) {
+    if (object == nullptr || !yyjson_is_obj(object)) {
         return;
     }
 
-    for (auto const &[key, _] : object.object_range()) {
+    yyjson_obj_iter iter = yyjson_obj_iter_with(object);
+    while (yyjson_val *const key_val = yyjson_obj_iter_next(&iter)) {
+        std::string_view const key = Get_json_string(key_val);
         if (!Contains_key(allowed_keys, key)) {
             ctx.Report_schema_error(Join_path(path, key), L"Unknown property.");
         }
@@ -620,15 +661,16 @@ void Report_unknown_keys(Json const &object,
     return message;
 }
 
-void Apply_integer_property(Json const &object, char const *key, std::wstring_view path,
-                            int32_t min_value, int32_t max_value, int32_t &target,
-                            ParseContext &ctx) {
-    if (!object.has_key(key)) {
+void Apply_integer_property(yyjson_val *object, std::string_view key,
+                            std::wstring_view path, int32_t min_value,
+                            int32_t max_value, int32_t &target, ParseContext &ctx) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         return;
     }
 
     int32_t parsed = 0;
-    if (!Try_read_int32(object[key], parsed)) {
+    if (!Try_read_int32(member, parsed)) {
         ctx.Report_schema_error(Join_path(path, key), L"Must be an integer.");
         return;
     }
@@ -641,32 +683,34 @@ void Apply_integer_property(Json const &object, char const *key, std::wstring_vi
     target = parsed;
 }
 
-void Apply_bool_property(Json const &object, char const *key, std::wstring_view path,
-                         bool &target, ParseContext &ctx) {
-    if (!object.has_key(key)) {
+void Apply_bool_property(yyjson_val *object, std::string_view key,
+                         std::wstring_view path, bool &target, ParseContext &ctx) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         return;
     }
-    if (object[key].JSON_type() != JsonClass::Boolean) {
+    if (!yyjson_is_bool(member)) {
         ctx.Report_schema_error(Join_path(path, key), L"Must be a boolean.");
         return;
     }
 
-    target = object[key].to_bool();
+    target = yyjson_get_bool(member);
 }
 
-void Apply_non_empty_string_property(Json const &object, char const *key,
+void Apply_non_empty_string_property(yyjson_val *object, std::string_view key,
                                      std::wstring_view path, size_t max_chars,
                                      std::wstring &target, bool require_non_whitespace,
                                      ParseContext &ctx) {
-    if (!object.has_key(key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         return;
     }
-    if (object[key].JSON_type() != JsonClass::String) {
+    if (!yyjson_is_str(member)) {
         ctx.Report_schema_error(Join_path(path, key), L"Must be a string.");
         return;
     }
 
-    std::string const utf8_value = Get_json_string(object[key]);
+    std::string_view const utf8_value = Get_json_string(member);
     if (utf8_value.empty()) {
         ctx.Report_schema_error(Join_path(path, key), L"Must not be empty.");
         return;
@@ -679,6 +723,11 @@ void Apply_non_empty_string_property(Json const &object, char const *key,
     }
     if (decoded.empty()) {
         ctx.Report_schema_error(Join_path(path, key), L"Must not be empty.");
+        return;
+    }
+    if (decoded.find(L'\0') != std::wstring::npos) {
+        ctx.Report_schema_error(Join_path(path, key),
+                                L"Must not contain NUL characters.");
         return;
     }
     if (decoded.size() > max_chars) {
@@ -694,18 +743,61 @@ void Apply_non_empty_string_property(Json const &object, char const *key,
     target = std::move(decoded);
 }
 
-void Apply_font_choice_property(Json const &object, char const *key,
-                                std::wstring_view path, TextFontChoice &target,
-                                ParseContext &ctx) {
-    if (!object.has_key(key)) {
+void Apply_filename_pattern_property(yyjson_val *object, std::string_view key,
+                                     std::wstring_view path, std::wstring &target,
+                                     ParseContext &ctx) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         return;
     }
-    if (object[key].JSON_type() != JsonClass::String) {
+    if (!yyjson_is_str(member)) {
         ctx.Report_schema_error(Join_path(path, key), L"Must be a string.");
         return;
     }
 
-    std::string const value = Get_json_string(object[key]);
+    std::string_view const utf8_value = Get_json_string(member);
+    if (utf8_value.empty()) {
+        ctx.Report_schema_error(Join_path(path, key), L"Must not be empty.");
+        return;
+    }
+
+    std::wstring decoded = {};
+    if (!Try_decode_utf8(utf8_value, decoded)) {
+        ctx.Report_schema_error(Join_path(path, key), L"Must be valid UTF-8.");
+        return;
+    }
+    if (decoded.empty()) {
+        ctx.Report_schema_error(Join_path(path, key), L"Must not be empty.");
+        return;
+    }
+    if (decoded.size() > kMaxFilenamePatternChars) {
+        ctx.Report_schema_error(Join_path(path, key),
+                                Max_length_message(kMaxFilenamePatternChars));
+        return;
+    }
+    if (!Is_valid_filename_pattern(decoded)) {
+        ctx.Report_schema_error(Join_path(path, key),
+                                L"Must be a valid filename pattern without path "
+                                L"separators, ':', '..', or reserved device names.");
+        return;
+    }
+
+    target = std::move(decoded);
+}
+
+void Apply_font_choice_property(yyjson_val *object, std::string_view key,
+                                std::wstring_view path, TextFontChoice &target,
+                                ParseContext &ctx) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
+        return;
+    }
+    if (!yyjson_is_str(member)) {
+        ctx.Report_schema_error(Join_path(path, key), L"Must be a string.");
+        return;
+    }
+
+    std::string_view const value = Get_json_string(member);
     if (value == "sans") {
         target = TextFontChoice::Sans;
         return;
@@ -727,19 +819,20 @@ void Apply_font_choice_property(Json const &object, char const *key,
                             L"Must be one of: sans, serif, mono, art.");
 }
 
-void Apply_smoothing_mode_property(Json const &object, char const *key,
+void Apply_smoothing_mode_property(yyjson_val *object, std::string_view key,
                                    std::wstring_view path,
                                    FreehandSmoothingMode &target, ParseContext &ctx) {
-    if (!object.has_key(key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         return;
     }
-    if (object[key].JSON_type() != JsonClass::String) {
+    if (!yyjson_is_str(member)) {
         ctx.Report_schema_error(Join_path(path, key), L"Must be a string.");
         return;
     }
 
     std::optional<FreehandSmoothingMode> const mode =
-        Freehand_smoothing_mode_from_token(Get_json_string(object[key]));
+        Freehand_smoothing_mode_from_token(Get_json_string(member));
     if (!mode.has_value()) {
         ctx.Report_schema_error(Join_path(path, key),
                                 Freehand_smoothing_mode_message());
@@ -749,35 +842,38 @@ void Apply_smoothing_mode_property(Json const &object, char const *key,
 }
 
 template <size_t SlotCount>
-void Apply_color_map_property(Json const &object, char const *key,
+void Apply_color_map_property(yyjson_val *object, std::string_view key,
                               std::wstring_view path,
                               std::array<COLORREF, SlotCount> &target,
                               ParseContext &ctx) {
-    if (!object.has_key(key)) {
+    yyjson_val *const colors = Get_json_member(object, key);
+    if (colors == nullptr) {
         return;
     }
 
-    Json const &colors = object[key];
     std::wstring const colors_path = Join_path(path, key);
-    if (colors.JSON_type() != JsonClass::Object) {
+    if (!yyjson_is_obj(colors)) {
         ctx.Report_schema_error(colors_path, L"Must be an object.");
         return;
     }
 
-    for (auto const &[slot_key, slot_value] : colors.object_range()) {
+    yyjson_obj_iter iter = yyjson_obj_iter_with(colors);
+    while (yyjson_val *const slot_key_val = yyjson_obj_iter_next(&iter)) {
+        yyjson_val *const slot_value = yyjson_obj_iter_get_val(slot_key_val);
+        std::string_view const slot_key = Get_json_string(slot_key_val);
         if (slot_key.size() != 1 || slot_key[0] < '0' ||
             slot_key[0] >= static_cast<char>('0' + SlotCount)) {
             ctx.Report_schema_error(Join_path(colors_path, slot_key),
                                     L"Unknown color slot.");
             continue;
         }
-        if (slot_value.JSON_type() != JsonClass::String) {
+        if (!yyjson_is_str(slot_value)) {
             ctx.Report_schema_error(Join_path(colors_path, slot_key),
                                     L"Must be a #rrggbb color string.");
             continue;
         }
 
-        std::string const color_text = Get_json_string(slot_value);
+        std::string_view const color_text = Get_json_string(slot_value);
         COLORREF parsed = 0;
         if (!Try_parse_color(color_text, parsed)) {
             ctx.Report_schema_error(Join_path(colors_path, slot_key),
@@ -789,10 +885,10 @@ void Apply_color_map_property(Json const &object, char const *key,
     }
 }
 
-void Apply_freehand_tool_object(Json const &object, std::wstring_view path,
+void Apply_freehand_tool_object(yyjson_val *object, std::wstring_view path,
                                 int32_t &size_target,
                                 FreehandSmoothingMode &mode_target, ParseContext &ctx) {
-    if (object.JSON_type() != JsonClass::Object) {
+    if (!yyjson_is_obj(object)) {
         ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
@@ -803,9 +899,9 @@ void Apply_freehand_tool_object(Json const &object, std::wstring_view path,
     Apply_smoothing_mode_property(object, "smoothing_mode", path, mode_target, ctx);
 }
 
-void Apply_size_only_object(Json const &object, std::wstring_view path, int32_t &target,
+void Apply_size_only_object(yyjson_val *object, std::wstring_view path, int32_t &target,
                             ParseContext &ctx) {
-    if (object.JSON_type() != JsonClass::Object) {
+    if (!yyjson_is_obj(object)) {
         ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
@@ -815,107 +911,107 @@ void Apply_size_only_object(Json const &object, std::wstring_view path, int32_t 
                            ctx);
 }
 
-void Apply_obfuscate_object(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"tools.obfuscate";
+void Apply_obfuscate_object(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"tools.obfuscate";
 
-    if (object.JSON_type() != JsonClass::Object) {
-        ctx.Report_schema_error(k_path, L"Must be an object.");
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
 
-    Report_unknown_keys(object, kObfuscateKeys, k_path, ctx);
-    Apply_integer_property(object, "block_size", k_path, kMinToolSize, kMaxToolSize,
+    Report_unknown_keys(object, kObfuscateKeys, path, ctx);
+    Apply_integer_property(object, "block_size", path, kMinToolSize, kMaxToolSize,
                            ctx.result.config.obfuscate_block_size, ctx);
-    Apply_bool_property(object, "risk_acknowledged", k_path,
+    Apply_bool_property(object, "risk_acknowledged", path,
                         ctx.result.config.obfuscate_risk_acknowledged, ctx);
 }
 
-void Apply_capture_object(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"capture";
+void Apply_capture_object(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"capture";
 
-    if (object.JSON_type() != JsonClass::Object) {
-        ctx.Report_schema_error(k_path, L"Must be an object.");
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
 
-    Report_unknown_keys(object, kCaptureKeys, k_path, ctx);
-    Apply_bool_property(object, "include_cursor", k_path,
+    Report_unknown_keys(object, kCaptureKeys, path, ctx);
+    Apply_bool_property(object, "include_cursor", path,
                         ctx.result.config.include_cursor, ctx);
 }
 
-void Apply_ui_object(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"ui";
+void Apply_ui_object(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"ui";
 
-    if (object.JSON_type() != JsonClass::Object) {
-        ctx.Report_schema_error(k_path, L"Must be an object.");
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
 
-    Report_unknown_keys(object, kUiKeys, k_path, ctx);
-    Apply_bool_property(object, "show_balloons", k_path,
-                        ctx.result.config.show_balloons, ctx);
-    Apply_bool_property(object, "show_selection_size_side_labels", k_path,
+    Report_unknown_keys(object, kUiKeys, path, ctx);
+    Apply_bool_property(object, "show_balloons", path, ctx.result.config.show_balloons,
+                        ctx);
+    Apply_bool_property(object, "show_selection_size_side_labels", path,
                         ctx.result.config.show_selection_size_side_labels, ctx);
-    Apply_bool_property(object, "show_selection_size_center_label", k_path,
+    Apply_bool_property(object, "show_selection_size_center_label", path,
                         ctx.result.config.show_selection_size_center_label, ctx);
-    Apply_integer_property(object, "tool_size_overlay_duration_ms", k_path, 0,
+    Apply_integer_property(object, "tool_size_overlay_duration_ms", path, 0,
                            std::numeric_limits<int32_t>::max(),
                            ctx.result.config.tool_size_overlay_duration_ms, ctx);
-    Apply_bool_property(object, "overlay_window_per_monitor", k_path,
+    Apply_bool_property(object, "overlay_window_per_monitor", path,
                         ctx.result.config.overlay_window_per_monitor, ctx);
 }
 
-void Apply_font_object(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"tools.font";
+void Apply_font_object(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"tools.font";
 
-    if (object.JSON_type() != JsonClass::Object) {
-        ctx.Report_schema_error(k_path, L"Must be an object.");
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
 
-    Report_unknown_keys(object, kFontKeys, k_path, ctx);
-    Apply_non_empty_string_property(object, "sans", k_path, kMaxTextFontFamilyChars,
+    Report_unknown_keys(object, kFontKeys, path, ctx);
+    Apply_non_empty_string_property(object, "sans", path, kMaxTextFontFamilyChars,
                                     ctx.result.config.text_font_sans, true, ctx);
-    Apply_non_empty_string_property(object, "serif", k_path, kMaxTextFontFamilyChars,
+    Apply_non_empty_string_property(object, "serif", path, kMaxTextFontFamilyChars,
                                     ctx.result.config.text_font_serif, true, ctx);
-    Apply_non_empty_string_property(object, "mono", k_path, kMaxTextFontFamilyChars,
+    Apply_non_empty_string_property(object, "mono", path, kMaxTextFontFamilyChars,
                                     ctx.result.config.text_font_mono, true, ctx);
-    Apply_non_empty_string_property(object, "art", k_path, kMaxTextFontFamilyChars,
+    Apply_non_empty_string_property(object, "art", path, kMaxTextFontFamilyChars,
                                     ctx.result.config.text_font_art, true, ctx);
 }
 
-void Apply_highlighter_object(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"tools.highlighter";
+void Apply_highlighter_object(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"tools.highlighter";
 
-    if (object.JSON_type() != JsonClass::Object) {
-        ctx.Report_schema_error(k_path, L"Must be an object.");
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
 
-    Report_unknown_keys(object, kHighlighterKeys, k_path, ctx);
-    Apply_integer_property(object, "size", k_path, kMinToolSize, kMaxToolSize,
+    Report_unknown_keys(object, kHighlighterKeys, path, ctx);
+    Apply_integer_property(object, "size", path, kMinToolSize, kMaxToolSize,
                            ctx.result.config.highlighter_size, ctx);
-    Apply_smoothing_mode_property(object, "smoothing_mode", k_path,
+    Apply_smoothing_mode_property(object, "smoothing_mode", path,
                                   ctx.result.config.highlighter_smoothing_mode, ctx);
-    Apply_color_map_property(object, "colors", k_path,
+    Apply_color_map_property(object, "colors", path,
                              ctx.result.config.highlighter_colors, ctx);
-    Apply_integer_property(object, "current_color", k_path, kMinColorIndex,
+    Apply_integer_property(object, "current_color", path, kMinColorIndex,
                            kMaxHighlighterColorIndex,
                            ctx.result.config.current_highlighter_color_index, ctx);
-    Apply_integer_property(object, "opacity_percent", k_path,
+    Apply_integer_property(object, "opacity_percent", path,
                            StrokeStyle::kMinOpacityPercent,
                            StrokeStyle::kMaxOpacityPercent,
                            ctx.result.config.highlighter_opacity_percent, ctx);
-    Apply_integer_property(object, "pause_straighten_ms", k_path, 0,
+    Apply_integer_property(object, "pause_straighten_ms", path, 0,
                            std::numeric_limits<int32_t>::max(),
                            ctx.result.config.highlighter_pause_straighten_ms, ctx);
-    Apply_integer_property(object, "pause_straighten_deadzone_px", k_path, 0,
+    Apply_integer_property(object, "pause_straighten_deadzone_px", path, 0,
                            std::numeric_limits<int32_t>::max(),
                            ctx.result.config.highlighter_pause_straighten_deadzone_px,
                            ctx);
 }
 
-void Apply_text_tool_object(Json const &object, std::wstring_view path,
+void Apply_text_tool_object(yyjson_val *object, std::wstring_view path,
                             std::span<const std::string_view> allowed_keys,
                             int32_t &size_target, TextFontChoice &font_target,
                             std::vector<std::wstring> *spell_check_languages,
@@ -923,7 +1019,7 @@ void Apply_text_tool_object(Json const &object, std::wstring_view path,
     constexpr size_t max_spell_check_language_chars = 64;
     constexpr size_t max_spell_check_language_count = 8;
 
-    if (object.JSON_type() != JsonClass::Object) {
+    if (!yyjson_is_obj(object)) {
         ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
@@ -932,25 +1028,28 @@ void Apply_text_tool_object(Json const &object, std::wstring_view path,
     Apply_integer_property(object, "size", path, kMinToolSize, kMaxToolSize,
                            size_target, ctx);
     Apply_font_choice_property(object, "current_font", path, font_target, ctx);
-    if (spell_check_languages != nullptr && object.has_key("spell_check_languages")) {
+    yyjson_val *const arr = spell_check_languages != nullptr
+                                ? Get_json_member(object, "spell_check_languages")
+                                : nullptr;
+    if (arr != nullptr) {
         std::wstring_view const langs_path = L"tools.text.spell_check_languages";
-        Json const &arr = object["spell_check_languages"];
-        if (arr.JSON_type() != JsonClass::Array) {
+        if (!yyjson_is_arr(arr)) {
             ctx.Report_schema_error(langs_path,
                                     L"Must be an array of BCP-47 language strings.");
-        } else if (arr.size() > max_spell_check_language_count) {
+        } else if (yyjson_arr_size(arr) > max_spell_check_language_count) {
             ctx.Report_schema_error(langs_path, L"Too many languages (max 8).");
         } else {
             std::vector<std::wstring> langs;
             bool ok = true;
-            for (Json const &element : arr.array_range()) {
-                if (element.JSON_type() != JsonClass::String) {
+            yyjson_arr_iter iter = yyjson_arr_iter_with(arr);
+            while (yyjson_val *const element = yyjson_arr_iter_next(&iter)) {
+                if (!yyjson_is_str(element)) {
                     ctx.Report_schema_error(langs_path,
                                             L"Each entry must be a string.");
                     ok = false;
                     break;
                 }
-                std::string const utf8_tag = Get_json_string(element);
+                std::string_view const utf8_tag = Get_json_string(element);
                 if (utf8_tag.empty() ||
                     utf8_tag.size() > max_spell_check_language_chars) {
                     ctx.Report_schema_error(
@@ -959,7 +1058,8 @@ void Apply_text_tool_object(Json const &object, std::wstring_view path,
                     break;
                 }
                 std::wstring decoded;
-                if (!Try_decode_utf8(utf8_tag, decoded) || decoded.empty()) {
+                if (!Try_decode_utf8(utf8_tag, decoded) || decoded.empty() ||
+                    decoded.find(L'\0') != std::wstring::npos) {
                     ctx.Report_schema_error(langs_path,
                                             L"Each entry must be valid UTF-8.");
                     ok = false;
@@ -974,138 +1074,156 @@ void Apply_text_tool_object(Json const &object, std::wstring_view path,
     }
 }
 
-void Apply_tools_object(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"tools";
+void Apply_tools_object(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"tools";
 
-    if (object.JSON_type() != JsonClass::Object) {
-        ctx.Report_schema_error(k_path, L"Must be an object.");
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
 
-    Report_unknown_keys(object, kToolsKeys, k_path, ctx);
+    Report_unknown_keys(object, kToolsKeys, path, ctx);
 
-    if (object.has_key("brush")) {
-        Apply_freehand_tool_object(object["brush"], L"tools.brush",
-                                   ctx.result.config.brush_size,
+    if (yyjson_val *const brush = Get_json_member(object, "brush")) {
+        Apply_freehand_tool_object(brush, L"tools.brush", ctx.result.config.brush_size,
                                    ctx.result.config.brush_smoothing_mode, ctx);
     }
-    if (object.has_key("line")) {
-        Apply_size_only_object(object["line"], L"tools.line",
-                               ctx.result.config.line_size, ctx);
+    if (yyjson_val *const line = Get_json_member(object, "line")) {
+        Apply_size_only_object(line, L"tools.line", ctx.result.config.line_size, ctx);
     }
-    if (object.has_key("arrow")) {
-        Apply_size_only_object(object["arrow"], L"tools.arrow",
-                               ctx.result.config.arrow_size, ctx);
+    if (yyjson_val *const arrow = Get_json_member(object, "arrow")) {
+        Apply_size_only_object(arrow, L"tools.arrow", ctx.result.config.arrow_size,
+                               ctx);
     }
-    if (object.has_key("rect")) {
-        Apply_size_only_object(object["rect"], L"tools.rect",
-                               ctx.result.config.rect_size, ctx);
+    if (yyjson_val *const rect = Get_json_member(object, "rect")) {
+        Apply_size_only_object(rect, L"tools.rect", ctx.result.config.rect_size, ctx);
     }
-    if (object.has_key("ellipse")) {
-        Apply_size_only_object(object["ellipse"], L"tools.ellipse",
+    if (yyjson_val *const ellipse = Get_json_member(object, "ellipse")) {
+        Apply_size_only_object(ellipse, L"tools.ellipse",
                                ctx.result.config.ellipse_size, ctx);
     }
 
-    Apply_color_map_property(object, "colors", k_path,
+    Apply_color_map_property(object, "colors", path,
                              ctx.result.config.annotation_colors, ctx);
-    Apply_integer_property(object, "current_color", k_path, kMinColorIndex,
+    Apply_integer_property(object, "current_color", path, kMinColorIndex,
                            kMaxAnnotationColorIndex,
                            ctx.result.config.current_annotation_color_index, ctx);
 
-    if (object.has_key("font")) {
-        Apply_font_object(object["font"], ctx);
+    if (yyjson_val *const font = Get_json_member(object, "font")) {
+        Apply_font_object(font, ctx);
     }
-    if (object.has_key("highlighter")) {
-        Apply_highlighter_object(object["highlighter"], ctx);
+    if (yyjson_val *const highlighter = Get_json_member(object, "highlighter")) {
+        Apply_highlighter_object(highlighter, ctx);
     }
-    if (object.has_key("text")) {
-        Apply_text_tool_object(object["text"], L"tools.text", kTextAnnotationToolKeys,
+    if (yyjson_val *const text = Get_json_member(object, "text")) {
+        Apply_text_tool_object(text, L"tools.text", kTextAnnotationToolKeys,
                                ctx.result.config.text_size,
                                ctx.result.config.text_current_font,
                                &ctx.result.config.spell_check_languages, ctx);
     }
-    if (object.has_key("bubble")) {
-        Apply_text_tool_object(object["bubble"], L"tools.bubble", kBubbleToolKeys,
+    if (yyjson_val *const bubble = Get_json_member(object, "bubble")) {
+        Apply_text_tool_object(bubble, L"tools.bubble", kBubbleToolKeys,
                                ctx.result.config.bubble_size,
                                ctx.result.config.bubble_current_font, nullptr, ctx);
     }
-    if (object.has_key("obfuscate")) {
-        Apply_obfuscate_object(object["obfuscate"], ctx);
+    if (yyjson_val *const obfuscate = Get_json_member(object, "obfuscate")) {
+        Apply_obfuscate_object(obfuscate, ctx);
     }
 }
 
-void Apply_default_save_format_property(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"save.default_save_format";
+void Apply_default_save_format_property(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"save.default_save_format";
 
-    if (!object.has_key("default_save_format")) {
+    yyjson_val *const member = Get_json_member(object, "default_save_format");
+    if (member == nullptr) {
         return;
     }
-    if (object["default_save_format"].JSON_type() != JsonClass::String) {
-        ctx.Report_schema_error(k_path, L"Must be a string.");
+    if (!yyjson_is_str(member)) {
+        ctx.Report_schema_error(path, L"Must be a string.");
         return;
     }
 
-    std::string const format = Get_json_string(object["default_save_format"]);
+    std::string_view const format = Get_json_string(member);
     if (format != "png" && format != "jpg" && format != "bmp") {
-        ctx.Report_schema_error(k_path, L"Must be one of: png, jpg, bmp.");
+        ctx.Report_schema_error(path, L"Must be one of: png, jpg, bmp.");
         return;
     }
 
     if (!Try_decode_utf8(format, ctx.result.config.default_save_format)) {
-        ctx.Report_schema_error(k_path, L"Must be valid UTF-8.");
+        ctx.Report_schema_error(path, L"Must be valid UTF-8.");
     }
 }
 
-void Apply_padding_color_property(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"save.padding_color";
+void Apply_padding_color_property(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"save.padding_color";
 
-    if (!object.has_key("padding_color")) {
+    yyjson_val *const member = Get_json_member(object, "padding_color");
+    if (member == nullptr) {
         return;
     }
-    if (object["padding_color"].JSON_type() != JsonClass::String) {
-        ctx.Report_schema_error(k_path, L"Must be a #rrggbb color string.");
+    if (!yyjson_is_str(member)) {
+        ctx.Report_schema_error(path, L"Must be a #rrggbb color string.");
         return;
     }
 
-    std::string const color_text = Get_json_string(object["padding_color"]);
+    std::string_view const color_text = Get_json_string(member);
     COLORREF parsed = 0;
     if (!Try_parse_color(color_text, parsed)) {
-        ctx.Report_schema_error(k_path, L"Must be a #rrggbb color string.");
+        ctx.Report_schema_error(path, L"Must be a #rrggbb color string.");
         return;
     }
 
     ctx.result.config.padding_color = parsed;
 }
 
-void Apply_save_object(Json const &object, ParseContext &ctx) {
-    constexpr std::wstring_view k_path = L"save";
+void Apply_save_object(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"save";
 
-    if (object.JSON_type() != JsonClass::Object) {
-        ctx.Report_schema_error(k_path, L"Must be an object.");
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
         return;
     }
 
-    Report_unknown_keys(object, kSaveKeys, k_path, ctx);
-    Apply_non_empty_string_property(object, "default_save_dir", k_path,
+    Report_unknown_keys(object, kSaveKeys, path, ctx);
+    Apply_non_empty_string_property(object, "default_save_dir", path,
                                     kMaxConfigPathChars,
                                     ctx.result.config.default_save_dir, false, ctx);
-    Apply_non_empty_string_property(object, "last_save_as_dir", k_path,
+    Apply_non_empty_string_property(object, "last_save_as_dir", path,
                                     kMaxConfigPathChars,
                                     ctx.result.config.last_save_as_dir, false, ctx);
-    Apply_non_empty_string_property(
-        object, "filename_pattern_region", k_path, kMaxFilenamePatternChars,
-        ctx.result.config.filename_pattern_region, false, ctx);
-    Apply_non_empty_string_property(
-        object, "filename_pattern_desktop", k_path, kMaxFilenamePatternChars,
-        ctx.result.config.filename_pattern_desktop, false, ctx);
-    Apply_non_empty_string_property(
-        object, "filename_pattern_monitor", k_path, kMaxFilenamePatternChars,
-        ctx.result.config.filename_pattern_monitor, false, ctx);
-    Apply_non_empty_string_property(
-        object, "filename_pattern_window", k_path, kMaxFilenamePatternChars,
-        ctx.result.config.filename_pattern_window, false, ctx);
+    Apply_filename_pattern_property(object, "filename_pattern_region", path,
+                                    ctx.result.config.filename_pattern_region, ctx);
+    Apply_filename_pattern_property(object, "filename_pattern_desktop", path,
+                                    ctx.result.config.filename_pattern_desktop, ctx);
+    Apply_filename_pattern_property(object, "filename_pattern_monitor", path,
+                                    ctx.result.config.filename_pattern_monitor, ctx);
+    Apply_filename_pattern_property(object, "filename_pattern_window", path,
+                                    ctx.result.config.filename_pattern_window, ctx);
     Apply_default_save_format_property(object, ctx);
     Apply_padding_color_property(object, ctx);
+}
+
+[[nodiscard]] yyjson_mut_val *
+Add_mut_object(yyjson_mut_doc *doc, yyjson_mut_val *parent, char const *key) noexcept {
+    yyjson_mut_val *const child = yyjson_mut_obj(doc);
+    if (child != nullptr) {
+        (void)yyjson_mut_obj_add_val(doc, parent, key, child);
+    }
+    return child;
+}
+
+void Add_mut_string(yyjson_mut_doc *doc, yyjson_mut_val *parent, char const *key,
+                    std::string_view value) noexcept {
+    (void)yyjson_mut_obj_add_strncpy(doc, parent, key, value.data(), value.size());
+}
+
+void Add_mut_dynamic_string(yyjson_mut_doc *doc, yyjson_mut_val *parent,
+                            std::string_view key, std::string_view value) noexcept {
+    yyjson_mut_val *const key_val = yyjson_mut_strncpy(doc, key.data(), key.size());
+    yyjson_mut_val *const str_val = yyjson_mut_strncpy(doc, value.data(), value.size());
+    if (key_val != nullptr && str_val != nullptr) {
+        (void)yyjson_mut_obj_add(parent, key_val, str_val);
+    }
 }
 
 } // namespace
@@ -1113,34 +1231,52 @@ void Apply_save_object(Json const &object, ParseContext &ctx) {
 AppConfigParseResult
 Parse_app_config_json_with_diagnostics(std::string_view json_text) noexcept {
     ParseContext ctx = {};
-    if (std::optional<AppConfigDiagnostic> parse_error =
-            JsonSyntaxChecker(json_text).Check()) {
-        ctx.result.diagnostic = std::move(parse_error);
-    }
-
-    Json const root = Load_json_silently(json_text);
-    if (root.JSON_type() != JsonClass::Object) {
-        if (!ctx.result.diagnostic.has_value()) {
-            ctx.Report_schema_error(L"", L"Top-level JSON value must be an object.");
+    try {
+        if (std::optional<AppConfigDiagnostic> parse_error =
+                JsonSyntaxChecker(json_text).Check()) {
+            ctx.result.diagnostic = std::move(parse_error);
+            return ctx.result;
         }
-        return ctx.result;
-    }
 
-    Report_unknown_keys(root, kRootKeys, L"", ctx);
-    if (root.has_key("$schema") && root["$schema"].JSON_type() != JsonClass::String) {
-        ctx.Report_schema_error(L"$schema", L"Must be a string.");
-    }
-    if (root.has_key("capture")) {
-        Apply_capture_object(root["capture"], ctx);
-    }
-    if (root.has_key("ui")) {
-        Apply_ui_object(root["ui"], ctx);
-    }
-    if (root.has_key("tools")) {
-        Apply_tools_object(root["tools"], ctx);
-    }
-    if (root.has_key("save")) {
-        Apply_save_object(root["save"], ctx);
+        ScopedJsonDoc const doc = Load_json_document(json_text);
+        yyjson_val *const root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+        if (root == nullptr) {
+            ctx.result.diagnostic = AppConfigDiagnostic{
+                AppConfigDiagnosticKind::Parse, L"Failed to parse JSON document.",
+                std::nullopt, std::nullopt};
+            return ctx.result;
+        }
+        if (!yyjson_is_obj(root)) {
+            ctx.Report_schema_error(L"", L"Top-level JSON value must be an object.");
+            return ctx.result;
+        }
+
+        Report_unknown_keys(root, kRootKeys, L"", ctx);
+        if (yyjson_val *const schema = Get_json_member(root, "$schema");
+            schema != nullptr && !yyjson_is_str(schema)) {
+            ctx.Report_schema_error(L"$schema", L"Must be a string.");
+        }
+        if (yyjson_val *const capture = Get_json_member(root, "capture")) {
+            Apply_capture_object(capture, ctx);
+        }
+        if (yyjson_val *const ui = Get_json_member(root, "ui")) {
+            Apply_ui_object(ui, ctx);
+        }
+        if (yyjson_val *const tools = Get_json_member(root, "tools")) {
+            Apply_tools_object(tools, ctx);
+        }
+        if (yyjson_val *const save = Get_json_member(root, "save")) {
+            Apply_save_object(save, ctx);
+        }
+    } catch (...) {
+        ctx.result = {};
+        try {
+            ctx.result.diagnostic = AppConfigDiagnostic{
+                AppConfigDiagnosticKind::Parse, L"Failed to parse JSON document.",
+                std::nullopt, std::nullopt};
+        } catch (...) {
+            ctx.result.diagnostic = std::nullopt;
+        }
     }
 
     return ctx.result;
@@ -1157,11 +1293,23 @@ std::optional<AppConfig> Parse_app_config_json(std::string_view json_text) noexc
 
 std::string Serialize_app_config_json(AppConfig const &config) {
     AppConfig const defaults{};
-    easyjson::JSON root = easyjson::object();
+    ScopedJsonMutDoc const doc(yyjson_mut_doc_new(nullptr));
+    if (!doc) {
+        return "{}";
+    }
+
+    yyjson_mut_val *const root = yyjson_mut_obj(doc.get());
+    if (root == nullptr) {
+        return "{}";
+    }
+    yyjson_mut_doc_set_root(doc.get(), root);
 
     if (config.include_cursor != defaults.include_cursor) {
-        root["capture"] = easyjson::object();
-        root["capture"]["include_cursor"] = config.include_cursor;
+        if (yyjson_mut_val *const capture =
+                Add_mut_object(doc.get(), root, "capture")) {
+            (void)yyjson_mut_obj_add_bool(doc.get(), capture, "include_cursor",
+                                          config.include_cursor);
+        }
     }
 
     if (!config.show_balloons || !config.show_selection_size_side_labels ||
@@ -1169,24 +1317,30 @@ std::string Serialize_app_config_json(AppConfig const &config) {
         config.tool_size_overlay_duration_ms !=
             defaults.tool_size_overlay_duration_ms ||
         config.overlay_window_per_monitor != defaults.overlay_window_per_monitor) {
-        root["ui"] = easyjson::object();
-        if (!config.show_balloons) {
-            root["ui"]["show_balloons"] = false;
-        }
-        if (!config.show_selection_size_side_labels) {
-            root["ui"]["show_selection_size_side_labels"] = false;
-        }
-        if (!config.show_selection_size_center_label) {
-            root["ui"]["show_selection_size_center_label"] = false;
-        }
-        if (config.tool_size_overlay_duration_ms !=
-            defaults.tool_size_overlay_duration_ms) {
-            root["ui"]["tool_size_overlay_duration_ms"] =
-                config.tool_size_overlay_duration_ms;
-        }
-        if (config.overlay_window_per_monitor != defaults.overlay_window_per_monitor) {
-            root["ui"]["overlay_window_per_monitor"] =
-                config.overlay_window_per_monitor;
+        if (yyjson_mut_val *const ui = Add_mut_object(doc.get(), root, "ui")) {
+            if (!config.show_balloons) {
+                (void)yyjson_mut_obj_add_bool(doc.get(), ui, "show_balloons", false);
+            }
+            if (!config.show_selection_size_side_labels) {
+                (void)yyjson_mut_obj_add_bool(doc.get(), ui,
+                                              "show_selection_size_side_labels", false);
+            }
+            if (!config.show_selection_size_center_label) {
+                (void)yyjson_mut_obj_add_bool(
+                    doc.get(), ui, "show_selection_size_center_label", false);
+            }
+            if (config.tool_size_overlay_duration_ms !=
+                defaults.tool_size_overlay_duration_ms) {
+                (void)yyjson_mut_obj_add_int(doc.get(), ui,
+                                             "tool_size_overlay_duration_ms",
+                                             config.tool_size_overlay_duration_ms);
+            }
+            if (config.overlay_window_per_monitor !=
+                defaults.overlay_window_per_monitor) {
+                (void)yyjson_mut_obj_add_bool(doc.get(), ui,
+                                              "overlay_window_per_monitor",
+                                              config.overlay_window_per_monitor);
+            }
         }
     }
 
@@ -1223,147 +1377,208 @@ std::string Serialize_app_config_json(AppConfig const &config) {
         !config.spell_check_languages.empty();
 
     if (wrote_tools) {
-        root["tools"] = easyjson::object();
-        if (config.brush_size != defaults.brush_size ||
-            config.brush_smoothing_mode != defaults.brush_smoothing_mode) {
-            root["tools"]["brush"] = easyjson::object();
-            if (config.brush_size != defaults.brush_size) {
-                root["tools"]["brush"]["size"] = config.brush_size;
-            }
-            if (config.brush_smoothing_mode != defaults.brush_smoothing_mode) {
-                root["tools"]["brush"]["smoothing_mode"] = std::string(
-                    Freehand_smoothing_mode_token(config.brush_smoothing_mode));
-            }
-        }
-        if (config.line_size != defaults.line_size) {
-            root["tools"]["line"]["size"] = config.line_size;
-        }
-        if (config.arrow_size != defaults.arrow_size) {
-            root["tools"]["arrow"]["size"] = config.arrow_size;
-        }
-        if (config.rect_size != defaults.rect_size) {
-            root["tools"]["rect"]["size"] = config.rect_size;
-        }
-        if (config.ellipse_size != defaults.ellipse_size) {
-            root["tools"]["ellipse"]["size"] = config.ellipse_size;
-        }
-        if (config.annotation_colors != defaults.annotation_colors) {
-            easyjson::JSON colors_obj = easyjson::object();
-            for (size_t i = 0; i < kAnnotationColorSlotCount; ++i) {
-                if (config.annotation_colors[i] != defaults.annotation_colors[i]) {
-                    colors_obj[std::to_string(i)] =
-                        To_hex_color(config.annotation_colors[i]);
-                }
-            }
-            root["tools"]["colors"] = colors_obj;
-        }
-        if (config.current_annotation_color_index !=
-            defaults.current_annotation_color_index) {
-            root["tools"]["current_color"] = config.current_annotation_color_index;
-        }
-        if (config.text_font_sans != defaults.text_font_sans ||
-            config.text_font_serif != defaults.text_font_serif ||
-            config.text_font_mono != defaults.text_font_mono ||
-            config.text_font_art != defaults.text_font_art) {
-            root["tools"]["font"] = easyjson::object();
-            root["tools"]["font"]["sans"] = To_utf8(config.text_font_sans);
-            root["tools"]["font"]["serif"] = To_utf8(config.text_font_serif);
-            root["tools"]["font"]["mono"] = To_utf8(config.text_font_mono);
-            root["tools"]["font"]["art"] = To_utf8(config.text_font_art);
-        }
-        if (config.highlighter_size != defaults.highlighter_size ||
-            config.highlighter_colors != defaults.highlighter_colors ||
-            config.current_highlighter_color_index !=
-                defaults.current_highlighter_color_index ||
-            config.highlighter_smoothing_mode != defaults.highlighter_smoothing_mode ||
-            config.highlighter_opacity_percent !=
-                defaults.highlighter_opacity_percent ||
-            config.highlighter_pause_straighten_ms !=
-                defaults.highlighter_pause_straighten_ms ||
-            config.highlighter_pause_straighten_deadzone_px !=
-                defaults.highlighter_pause_straighten_deadzone_px) {
-            root["tools"]["highlighter"] = easyjson::object();
-            if (config.highlighter_size != defaults.highlighter_size) {
-                root["tools"]["highlighter"]["size"] = config.highlighter_size;
-            }
-            if (config.highlighter_smoothing_mode !=
-                defaults.highlighter_smoothing_mode) {
-                root["tools"]["highlighter"]["smoothing_mode"] = std::string(
-                    Freehand_smoothing_mode_token(config.highlighter_smoothing_mode));
-            }
-            if (config.highlighter_colors != defaults.highlighter_colors) {
-                easyjson::JSON highlighter_colors = easyjson::object();
-                for (size_t i = 0; i < kHighlighterColorSlotCount; ++i) {
-                    if (config.highlighter_colors[i] !=
-                        defaults.highlighter_colors[i]) {
-                        highlighter_colors[std::to_string(i)] =
-                            To_hex_color(config.highlighter_colors[i]);
+        if (yyjson_mut_val *const tools = Add_mut_object(doc.get(), root, "tools")) {
+            if (config.brush_size != defaults.brush_size ||
+                config.brush_smoothing_mode != defaults.brush_smoothing_mode) {
+                if (yyjson_mut_val *const brush =
+                        Add_mut_object(doc.get(), tools, "brush")) {
+                    if (config.brush_size != defaults.brush_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), brush, "size",
+                                                     config.brush_size);
+                    }
+                    if (config.brush_smoothing_mode != defaults.brush_smoothing_mode) {
+                        Add_mut_string(
+                            doc.get(), brush, "smoothing_mode",
+                            Freehand_smoothing_mode_token(config.brush_smoothing_mode));
                     }
                 }
-                root["tools"]["highlighter"]["colors"] = highlighter_colors;
             }
-            if (config.current_highlighter_color_index !=
-                defaults.current_highlighter_color_index) {
-                root["tools"]["highlighter"]["current_color"] =
-                    config.current_highlighter_color_index;
-            }
-            if (config.highlighter_opacity_percent !=
-                defaults.highlighter_opacity_percent) {
-                root["tools"]["highlighter"]["opacity_percent"] =
-                    config.highlighter_opacity_percent;
-            }
-            if (config.highlighter_pause_straighten_ms !=
-                defaults.highlighter_pause_straighten_ms) {
-                root["tools"]["highlighter"]["pause_straighten_ms"] =
-                    config.highlighter_pause_straighten_ms;
-            }
-            if (config.highlighter_pause_straighten_deadzone_px !=
-                defaults.highlighter_pause_straighten_deadzone_px) {
-                root["tools"]["highlighter"]["pause_straighten_deadzone_px"] =
-                    config.highlighter_pause_straighten_deadzone_px;
-            }
-        }
-        if (config.text_size != defaults.text_size ||
-            config.text_current_font != defaults.text_current_font ||
-            !config.spell_check_languages.empty()) {
-            root["tools"]["text"] = easyjson::object();
-            if (config.text_size != defaults.text_size) {
-                root["tools"]["text"]["size"] = config.text_size;
-            }
-            if (config.text_current_font != defaults.text_current_font) {
-                root["tools"]["text"]["current_font"] =
-                    std::string(Text_font_choice_token(config.text_current_font));
-            }
-            if (!config.spell_check_languages.empty()) {
-                Json langs = easyjson::array();
-                for (std::wstring const &tag : config.spell_check_languages) {
-                    langs.append(To_utf8(tag));
+            if (config.line_size != defaults.line_size) {
+                if (yyjson_mut_val *const line =
+                        Add_mut_object(doc.get(), tools, "line")) {
+                    (void)yyjson_mut_obj_add_int(doc.get(), line, "size",
+                                                 config.line_size);
                 }
-                root["tools"]["text"]["spell_check_languages"] = std::move(langs);
             }
-        }
-        if (config.bubble_size != defaults.bubble_size ||
-            config.bubble_current_font != defaults.bubble_current_font) {
-            root["tools"]["bubble"] = easyjson::object();
-            if (config.bubble_size != defaults.bubble_size) {
-                root["tools"]["bubble"]["size"] = config.bubble_size;
+            if (config.arrow_size != defaults.arrow_size) {
+                if (yyjson_mut_val *const arrow =
+                        Add_mut_object(doc.get(), tools, "arrow")) {
+                    (void)yyjson_mut_obj_add_int(doc.get(), arrow, "size",
+                                                 config.arrow_size);
+                }
             }
-            if (config.bubble_current_font != defaults.bubble_current_font) {
-                root["tools"]["bubble"]["current_font"] =
-                    std::string(Text_font_choice_token(config.bubble_current_font));
+            if (config.rect_size != defaults.rect_size) {
+                if (yyjson_mut_val *const rect =
+                        Add_mut_object(doc.get(), tools, "rect")) {
+                    (void)yyjson_mut_obj_add_int(doc.get(), rect, "size",
+                                                 config.rect_size);
+                }
             }
-        }
-        if (config.obfuscate_block_size != defaults.obfuscate_block_size ||
-            config.obfuscate_risk_acknowledged !=
-                defaults.obfuscate_risk_acknowledged) {
-            root["tools"]["obfuscate"] = easyjson::object();
-            if (config.obfuscate_block_size != defaults.obfuscate_block_size) {
-                root["tools"]["obfuscate"]["block_size"] = config.obfuscate_block_size;
+            if (config.ellipse_size != defaults.ellipse_size) {
+                if (yyjson_mut_val *const ellipse =
+                        Add_mut_object(doc.get(), tools, "ellipse")) {
+                    (void)yyjson_mut_obj_add_int(doc.get(), ellipse, "size",
+                                                 config.ellipse_size);
+                }
             }
-            if (config.obfuscate_risk_acknowledged !=
-                defaults.obfuscate_risk_acknowledged) {
-                root["tools"]["obfuscate"]["risk_acknowledged"] =
-                    config.obfuscate_risk_acknowledged;
+            if (config.annotation_colors != defaults.annotation_colors) {
+                if (yyjson_mut_val *const colors_obj =
+                        Add_mut_object(doc.get(), tools, "colors")) {
+                    for (size_t i = 0; i < kAnnotationColorSlotCount; ++i) {
+                        if (config.annotation_colors[i] !=
+                            defaults.annotation_colors[i]) {
+                            Add_mut_dynamic_string(
+                                doc.get(), colors_obj, std::to_string(i),
+                                To_hex_color(config.annotation_colors[i]));
+                        }
+                    }
+                }
+            }
+            if (config.current_annotation_color_index !=
+                defaults.current_annotation_color_index) {
+                (void)yyjson_mut_obj_add_int(doc.get(), tools, "current_color",
+                                             config.current_annotation_color_index);
+            }
+            if (config.text_font_sans != defaults.text_font_sans ||
+                config.text_font_serif != defaults.text_font_serif ||
+                config.text_font_mono != defaults.text_font_mono ||
+                config.text_font_art != defaults.text_font_art) {
+                if (yyjson_mut_val *const font =
+                        Add_mut_object(doc.get(), tools, "font")) {
+                    Add_mut_string(doc.get(), font, "sans",
+                                   To_utf8(config.text_font_sans));
+                    Add_mut_string(doc.get(), font, "serif",
+                                   To_utf8(config.text_font_serif));
+                    Add_mut_string(doc.get(), font, "mono",
+                                   To_utf8(config.text_font_mono));
+                    Add_mut_string(doc.get(), font, "art",
+                                   To_utf8(config.text_font_art));
+                }
+            }
+            if (config.highlighter_size != defaults.highlighter_size ||
+                config.highlighter_colors != defaults.highlighter_colors ||
+                config.current_highlighter_color_index !=
+                    defaults.current_highlighter_color_index ||
+                config.highlighter_smoothing_mode !=
+                    defaults.highlighter_smoothing_mode ||
+                config.highlighter_opacity_percent !=
+                    defaults.highlighter_opacity_percent ||
+                config.highlighter_pause_straighten_ms !=
+                    defaults.highlighter_pause_straighten_ms ||
+                config.highlighter_pause_straighten_deadzone_px !=
+                    defaults.highlighter_pause_straighten_deadzone_px) {
+                if (yyjson_mut_val *const highlighter =
+                        Add_mut_object(doc.get(), tools, "highlighter")) {
+                    if (config.highlighter_size != defaults.highlighter_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), highlighter, "size",
+                                                     config.highlighter_size);
+                    }
+                    if (config.highlighter_smoothing_mode !=
+                        defaults.highlighter_smoothing_mode) {
+                        Add_mut_string(doc.get(), highlighter, "smoothing_mode",
+                                       Freehand_smoothing_mode_token(
+                                           config.highlighter_smoothing_mode));
+                    }
+                    if (config.highlighter_colors != defaults.highlighter_colors) {
+                        if (yyjson_mut_val *const highlighter_colors =
+                                Add_mut_object(doc.get(), highlighter, "colors")) {
+                            for (size_t i = 0; i < kHighlighterColorSlotCount; ++i) {
+                                if (config.highlighter_colors[i] !=
+                                    defaults.highlighter_colors[i]) {
+                                    Add_mut_dynamic_string(
+                                        doc.get(), highlighter_colors,
+                                        std::to_string(i),
+                                        To_hex_color(config.highlighter_colors[i]));
+                                }
+                            }
+                        }
+                    }
+                    if (config.current_highlighter_color_index !=
+                        defaults.current_highlighter_color_index) {
+                        (void)yyjson_mut_obj_add_int(
+                            doc.get(), highlighter, "current_color",
+                            config.current_highlighter_color_index);
+                    }
+                    if (config.highlighter_opacity_percent !=
+                        defaults.highlighter_opacity_percent) {
+                        (void)yyjson_mut_obj_add_int(
+                            doc.get(), highlighter, "opacity_percent",
+                            config.highlighter_opacity_percent);
+                    }
+                    if (config.highlighter_pause_straighten_ms !=
+                        defaults.highlighter_pause_straighten_ms) {
+                        (void)yyjson_mut_obj_add_int(
+                            doc.get(), highlighter, "pause_straighten_ms",
+                            config.highlighter_pause_straighten_ms);
+                    }
+                    if (config.highlighter_pause_straighten_deadzone_px !=
+                        defaults.highlighter_pause_straighten_deadzone_px) {
+                        (void)yyjson_mut_obj_add_int(
+                            doc.get(), highlighter, "pause_straighten_deadzone_px",
+                            config.highlighter_pause_straighten_deadzone_px);
+                    }
+                }
+            }
+            if (config.text_size != defaults.text_size ||
+                config.text_current_font != defaults.text_current_font ||
+                !config.spell_check_languages.empty()) {
+                if (yyjson_mut_val *const text =
+                        Add_mut_object(doc.get(), tools, "text")) {
+                    if (config.text_size != defaults.text_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), text, "size",
+                                                     config.text_size);
+                    }
+                    if (config.text_current_font != defaults.text_current_font) {
+                        Add_mut_string(
+                            doc.get(), text, "current_font",
+                            Text_font_choice_token(config.text_current_font));
+                    }
+                    if (!config.spell_check_languages.empty()) {
+                        yyjson_mut_val *const langs = yyjson_mut_arr(doc.get());
+                        if (langs != nullptr) {
+                            for (std::wstring const &tag :
+                                 config.spell_check_languages) {
+                                std::string const utf8 = To_utf8(tag);
+                                (void)yyjson_mut_arr_add_strncpy(
+                                    doc.get(), langs, utf8.data(), utf8.size());
+                            }
+                            (void)yyjson_mut_obj_add_val(
+                                doc.get(), text, "spell_check_languages", langs);
+                        }
+                    }
+                }
+            }
+            if (config.bubble_size != defaults.bubble_size ||
+                config.bubble_current_font != defaults.bubble_current_font) {
+                if (yyjson_mut_val *const bubble =
+                        Add_mut_object(doc.get(), tools, "bubble")) {
+                    if (config.bubble_size != defaults.bubble_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), bubble, "size",
+                                                     config.bubble_size);
+                    }
+                    if (config.bubble_current_font != defaults.bubble_current_font) {
+                        Add_mut_string(
+                            doc.get(), bubble, "current_font",
+                            Text_font_choice_token(config.bubble_current_font));
+                    }
+                }
+            }
+            if (config.obfuscate_block_size != defaults.obfuscate_block_size ||
+                config.obfuscate_risk_acknowledged !=
+                    defaults.obfuscate_risk_acknowledged) {
+                if (yyjson_mut_val *const obfuscate =
+                        Add_mut_object(doc.get(), tools, "obfuscate")) {
+                    if (config.obfuscate_block_size != defaults.obfuscate_block_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), obfuscate, "block_size",
+                                                     config.obfuscate_block_size);
+                    }
+                    if (config.obfuscate_risk_acknowledged !=
+                        defaults.obfuscate_risk_acknowledged) {
+                        (void)yyjson_mut_obj_add_bool(
+                            doc.get(), obfuscate, "risk_acknowledged",
+                            config.obfuscate_risk_acknowledged);
+                    }
+                }
             }
         }
     }
@@ -1378,38 +1593,49 @@ std::string Serialize_app_config_json(AppConfig const &config) {
                             config.padding_color != defaults.padding_color;
 
     if (wrote_save) {
-        root["save"] = easyjson::object();
-        if (!config.default_save_dir.empty()) {
-            root["save"]["default_save_dir"] = To_utf8(config.default_save_dir);
-        }
-        if (!config.last_save_as_dir.empty()) {
-            root["save"]["last_save_as_dir"] = To_utf8(config.last_save_as_dir);
-        }
-        if (!config.filename_pattern_region.empty()) {
-            root["save"]["filename_pattern_region"] =
-                To_utf8(config.filename_pattern_region);
-        }
-        if (!config.filename_pattern_desktop.empty()) {
-            root["save"]["filename_pattern_desktop"] =
-                To_utf8(config.filename_pattern_desktop);
-        }
-        if (!config.filename_pattern_monitor.empty()) {
-            root["save"]["filename_pattern_monitor"] =
-                To_utf8(config.filename_pattern_monitor);
-        }
-        if (!config.filename_pattern_window.empty()) {
-            root["save"]["filename_pattern_window"] =
-                To_utf8(config.filename_pattern_window);
-        }
-        if (!config.default_save_format.empty()) {
-            root["save"]["default_save_format"] = To_utf8(config.default_save_format);
-        }
-        if (config.padding_color != defaults.padding_color) {
-            root["save"]["padding_color"] = To_hex_color(config.padding_color);
+        if (yyjson_mut_val *const save = Add_mut_object(doc.get(), root, "save")) {
+            if (!config.default_save_dir.empty()) {
+                Add_mut_string(doc.get(), save, "default_save_dir",
+                               To_utf8(config.default_save_dir));
+            }
+            if (!config.last_save_as_dir.empty()) {
+                Add_mut_string(doc.get(), save, "last_save_as_dir",
+                               To_utf8(config.last_save_as_dir));
+            }
+            if (!config.filename_pattern_region.empty()) {
+                Add_mut_string(doc.get(), save, "filename_pattern_region",
+                               To_utf8(config.filename_pattern_region));
+            }
+            if (!config.filename_pattern_desktop.empty()) {
+                Add_mut_string(doc.get(), save, "filename_pattern_desktop",
+                               To_utf8(config.filename_pattern_desktop));
+            }
+            if (!config.filename_pattern_monitor.empty()) {
+                Add_mut_string(doc.get(), save, "filename_pattern_monitor",
+                               To_utf8(config.filename_pattern_monitor));
+            }
+            if (!config.filename_pattern_window.empty()) {
+                Add_mut_string(doc.get(), save, "filename_pattern_window",
+                               To_utf8(config.filename_pattern_window));
+            }
+            if (!config.default_save_format.empty()) {
+                Add_mut_string(doc.get(), save, "default_save_format",
+                               To_utf8(config.default_save_format));
+            }
+            if (config.padding_color != defaults.padding_color) {
+                Add_mut_string(doc.get(), save, "padding_color",
+                               To_hex_color(config.padding_color));
+            }
         }
     }
 
-    return root.dump();
+    size_t out_len = 0;
+    ScopedJsonText const rendered(
+        yyjson_mut_write(doc.get(), YYJSON_WRITE_PRETTY_TWO_SPACES, &out_len));
+    if (!rendered) {
+        return "{}";
+    }
+    return std::string(rendered.get(), out_len);
 }
 
 } // namespace greenflame::core

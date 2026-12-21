@@ -8,6 +8,31 @@ namespace greenflame::core {
 
 namespace {
 constexpr size_t kMaxWindowTitleChars = 50;
+constexpr size_t kMaxFilenamePatternChars = 256;
+
+[[nodiscard]] bool Is_ascii_digit_1_to_9(wchar_t ch) noexcept {
+    return ch >= L'1' && ch <= L'9';
+}
+
+[[nodiscard]] wchar_t To_upper_ascii(wchar_t ch) noexcept {
+    if (ch >= L'a' && ch <= L'z') {
+        return static_cast<wchar_t>(ch - L'a' + L'A');
+    }
+    return ch;
+}
+
+[[nodiscard]] bool Equals_upper_ascii(std::wstring_view value,
+                                      std::wstring_view upper_literal) noexcept {
+    if (value.size() != upper_literal.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (To_upper_ascii(value[i]) != upper_literal[i]) {
+            return false;
+        }
+    }
+    return true;
+}
 
 [[nodiscard]] std::wstring Pad_unsigned(unsigned value, size_t width) {
     auto s = std::to_wstring(value);
@@ -82,6 +107,49 @@ constexpr size_t kMaxWindowTitleChars = 50;
 
 } // namespace
 
+bool Is_windows_reserved_device_name(std::wstring_view name) noexcept {
+    while (!name.empty() && (name.back() == L' ' || name.back() == L'.')) {
+        name.remove_suffix(1);
+    }
+    size_t const first_dot = name.find(L'.');
+    if (first_dot != std::wstring_view::npos) {
+        name = name.substr(0, first_dot);
+    }
+    while (!name.empty() && name.back() == L' ') {
+        name.remove_suffix(1);
+    }
+    if (name.size() == 3) {
+        return Equals_upper_ascii(name, L"CON") || Equals_upper_ascii(name, L"PRN") ||
+               Equals_upper_ascii(name, L"AUX") || Equals_upper_ascii(name, L"NUL");
+    }
+    if (name.size() == 4 && Is_ascii_digit_1_to_9(name[3])) {
+        std::wstring_view const prefix = name.substr(0, 3);
+        return Equals_upper_ascii(prefix, L"COM") || Equals_upper_ascii(prefix, L"LPT");
+    }
+    return false;
+}
+
+bool Is_valid_filename_pattern(std::wstring_view pattern) noexcept {
+    if (pattern.empty() || pattern.size() > kMaxFilenamePatternChars) {
+        return false;
+    }
+    if (pattern == L"." || pattern.find(L"..") != std::wstring_view::npos) {
+        return false;
+    }
+    if (pattern.back() == L'.' || pattern.back() == L' ') {
+        return false;
+    }
+    for (wchar_t const ch : pattern) {
+        if (Is_invalid_filename_char(ch)) {
+            return false;
+        }
+    }
+    if (Is_windows_reserved_device_name(pattern)) {
+        return false;
+    }
+    return true;
+}
+
 std::wstring Sanitize_filename_segment(std::wstring_view input, size_t max_chars) {
     if (max_chars == 0) return L"";
     size_t const out_size = input.size() < max_chars ? input.size() : max_chars;
@@ -90,6 +158,22 @@ std::wstring Sanitize_filename_segment(std::wstring_view input, size_t max_chars
     for (size_t i = 0; i < out_size; ++i) {
         wchar_t const ch = input[i];
         out.push_back(Is_invalid_filename_char(ch) || std::iswspace(ch) ? L'_' : ch);
+    }
+    for (size_t i = out.size(); i > 0 && out[i - 1] == L'.'; --i) {
+        out[i - 1] = L'_';
+    }
+    if (out == L"." || out == L".." || Is_windows_reserved_device_name(out)) {
+        if (max_chars == 1) {
+            out = L"_";
+        } else {
+            out.insert(out.begin(), L'_');
+            if (out.size() > max_chars) {
+                out.resize(max_chars);
+            }
+            for (size_t i = out.size(); i > 0 && out[i - 1] == L'.'; --i) {
+                out[i - 1] = L'_';
+            }
+        }
     }
     return out;
 }
@@ -169,10 +253,19 @@ std::wstring_view Default_filename_pattern(SaveSelectionSource source) {
 std::wstring Build_default_save_name(SaveSelectionSource selection_source,
                                      FilenamePatternContext const &context,
                                      std::wstring_view pattern_override) {
-    std::wstring_view const pattern = pattern_override.empty()
-                                          ? Default_filename_pattern(selection_source)
-                                          : pattern_override;
-    return Expand_filename_pattern(pattern, context);
+    bool const use_override =
+        !pattern_override.empty() && Is_valid_filename_pattern(pattern_override);
+    std::wstring_view const pattern =
+        use_override ? pattern_override : Default_filename_pattern(selection_source);
+    std::wstring result = Expand_filename_pattern(pattern, context);
+    while (!result.empty() && (result.back() == L'.' || result.back() == L' ')) {
+        result.back() = L'_';
+    }
+    if (result.empty() || result == L"." || result == L".." ||
+        Is_windows_reserved_device_name(result)) {
+        result.insert(result.begin(), L'_');
+    }
+    return result;
 }
 
 std::wstring Ensure_image_save_extension(std::wstring_view path,

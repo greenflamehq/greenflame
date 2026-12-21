@@ -41,7 +41,8 @@ VIAddVersionKey "ProductVersion" "@GREENFLAME_PRODUCT_VERSION@"
 !define MUI_FINISHPAGE_TITLE "greenflame has been installed"
 !define MUI_FINISHPAGE_TEXT "greenflame has been installed on your computer.$\r$\n$\r$\nIf you added greenflame to PATH, new terminal windows will use the updated PATH. Already-open terminals must be reopened."
 !define MUI_FINISHPAGE_TEXT_LARGE
-!define MUI_FINISHPAGE_RUN "$INSTDIR\greenflame.exe"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION "LaunchGreenflameNonElevated"
 !define MUI_FINISHPAGE_RUN_TEXT "Start greenflame now"
 !define MUI_FINISHPAGE_NOREBOOTSUPPORT
 
@@ -181,6 +182,16 @@ Function SetInstallShellContext
         SetShellVarContext all
     ${Else}
         SetShellVarContext current
+    ${EndIf}
+FunctionEnd
+
+Function LaunchGreenflameNonElevated
+    ; Avoid leaving greenflame running elevated after an admin install.
+    ; When elevated, delegate launch to explorer.exe so it starts at medium IL.
+    ${If} $CanInstallAllUsers == "1"
+        Exec '"$WINDIR\explorer.exe" "$INSTDIR\greenflame.exe"'
+    ${Else}
+        Exec '"$INSTDIR\greenflame.exe"'
     ${EndIf}
 FunctionEnd
 

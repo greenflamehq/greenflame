@@ -14,6 +14,8 @@ constexpr float kCentripetalAlpha = 0.5F;
 constexpr int32_t kMinPreviewTailLengthPx = 12;
 constexpr int32_t kPreviewTailLengthPerStrokePx = 3;
 constexpr int32_t kMaxPreviewTailLengthPx = 48;
+constexpr int32_t kMaxSubdivisionsPerSegment = 4096;
+constexpr size_t kMaxSmoothedPoints = 250000;
 
 struct PointF final {
     float x = 0.0F;
@@ -24,19 +26,30 @@ struct PointF final {
     return PointF{static_cast<float>(point.x), static_cast<float>(point.y)};
 }
 
+[[nodiscard]] int32_t Clamp_float_to_int32(float value) noexcept {
+    if (!std::isfinite(value)) {
+        return 0;
+    }
+    constexpr double min_val = static_cast<double>(std::numeric_limits<int32_t>::min());
+    constexpr double max_val = static_cast<double>(std::numeric_limits<int32_t>::max());
+    double const clamped = std::clamp(static_cast<double>(value), min_val, max_val);
+    return static_cast<int32_t>(std::llround(clamped));
+}
+
 [[nodiscard]] PointPx To_point_px(PointF point) noexcept {
-    return PointPx{static_cast<int32_t>(std::lround(point.x)),
-                   static_cast<int32_t>(std::lround(point.y))};
+    return PointPx{Clamp_float_to_int32(point.x), Clamp_float_to_int32(point.y)};
 }
 
 [[nodiscard]] PointF Lerp(PointF a, PointF b, float t) noexcept {
     return PointF{a.x + ((b.x - a.x) * t), a.y + ((b.y - a.y) * t)};
 }
 
-[[nodiscard]] float Distance_between(PointPx a, PointPx b) noexcept {
-    float const dx = static_cast<float>(b.x - a.x);
-    float const dy = static_cast<float>(b.y - a.y);
-    return std::sqrt((dx * dx) + (dy * dy));
+[[nodiscard]] double Distance_between(PointPx a, PointPx b) noexcept {
+    double const dx =
+        static_cast<double>(static_cast<int64_t>(b.x) - static_cast<int64_t>(a.x));
+    double const dy =
+        static_cast<double>(static_cast<int64_t>(b.y) - static_cast<int64_t>(a.y));
+    return std::hypot(dx, dy);
 }
 
 [[nodiscard]] int64_t Distance_squared(PointPx a, PointPx b) noexcept {
@@ -59,18 +72,23 @@ struct PointF final {
 
 [[nodiscard]] bool Is_corner_anchor(PointPx prev, PointPx current,
                                     PointPx next) noexcept {
-    float const in_x = static_cast<float>(current.x - prev.x);
-    float const in_y = static_cast<float>(current.y - prev.y);
-    float const out_x = static_cast<float>(next.x - current.x);
-    float const out_y = static_cast<float>(next.y - current.y);
-    float const in_length = std::sqrt((in_x * in_x) + (in_y * in_y));
-    float const out_length = std::sqrt((out_x * out_x) + (out_y * out_y));
-    if (in_length < kMinSplineSegmentLength || out_length < kMinSplineSegmentLength) {
+    double const in_x = static_cast<double>(static_cast<int64_t>(current.x) -
+                                            static_cast<int64_t>(prev.x));
+    double const in_y = static_cast<double>(static_cast<int64_t>(current.y) -
+                                            static_cast<int64_t>(prev.y));
+    double const out_x = static_cast<double>(static_cast<int64_t>(next.x) -
+                                             static_cast<int64_t>(current.x));
+    double const out_y = static_cast<double>(static_cast<int64_t>(next.y) -
+                                             static_cast<int64_t>(current.y));
+    double const in_length = std::hypot(in_x, in_y);
+    double const out_length = std::hypot(out_x, out_y);
+    if (in_length < static_cast<double>(kMinSplineSegmentLength) ||
+        out_length < static_cast<double>(kMinSplineSegmentLength)) {
         return false;
     }
 
-    float const cosine = ((in_x * out_x) + (in_y * out_y)) / (in_length * out_length);
-    return cosine <= kCornerAnchorCosThreshold;
+    double const cosine = ((in_x * out_x) + (in_y * out_y)) / (in_length * out_length);
+    return cosine <= static_cast<double>(kCornerAnchorCosThreshold);
 }
 
 [[nodiscard]] std::vector<uint8_t> Build_anchor_flags(std::span<const PointPx> points) {
@@ -139,8 +157,16 @@ struct PointF final {
 struct PointSink final {
     std::vector<PointPx> *out = nullptr;
     std::optional<PointPx> last = std::nullopt;
+    size_t existing_count = 0;
+
+    [[nodiscard]] bool Is_full() const noexcept {
+        return existing_count + out->size() >= kMaxSmoothedPoints;
+    }
 
     void Push(PointPx point) {
+        if (Is_full()) {
+            return;
+        }
         if (last.has_value() && *last == point) {
             return;
         }
@@ -176,9 +202,15 @@ void Emit_catmull_segment(std::optional<PointPx> before, PointPx a, PointPx b,
     PointF const p1 = To_pointf(a);
     PointF const p2 = To_pointf(b);
     PointF const p3 = after.has_value() ? To_pointf(*after) : Mirror_endpoint(b, a);
-    float const segment_length = Distance_between(a, b);
+    double const segment_length = Distance_between(a, b);
+    double const raw_subdivisions =
+        std::ceil(segment_length / static_cast<double>(spacing_px));
     int32_t const subdivision_count =
-        std::max(1, static_cast<int32_t>(std::ceil(segment_length / spacing_px)));
+        std::isfinite(raw_subdivisions)
+            ? static_cast<int32_t>(
+                  std::clamp(raw_subdivisions, 1.0,
+                             static_cast<double>(kMaxSubdivisionsPerSegment)))
+            : kMaxSubdivisionsPerSegment;
 
     if (subdivision_count > 1) {
         // Knot distances depend on the segment, not on its resampled points.
@@ -208,7 +240,7 @@ void Emit_catmull_segment(std::optional<PointPx> before, PointPx a, PointPx b,
             return Lerp(b1, b2, (sample_t - t1) / (t2 - t1));
         };
 
-        for (int32_t step = 1; step < subdivision_count; ++step) {
+        for (int32_t step = 1; step < subdivision_count && !sink.Is_full(); ++step) {
             float const t =
                 static_cast<float>(step) / static_cast<float>(subdivision_count);
             sink.Push(To_point_px(sample_point(t)));
@@ -245,8 +277,8 @@ void Emit_catmull_segment_at(std::span<const PointPx> points, size_t index,
     float const spacing_px = Smooth_resample_spacing_px(stroke_width_px);
     std::vector<PointPx> smoothed = {};
     smoothed.reserve(points.size() * 2);
-    PointSink sink{&smoothed};
-    for (size_t index = 0; index + 1 < points.size(); ++index) {
+    PointSink sink{&smoothed, std::nullopt, 0};
+    for (size_t index = 0; index + 1 < points.size() && !sink.Is_full(); ++index) {
         Emit_catmull_segment_at(points, index, spacing_px, sink);
     }
     return smoothed;
@@ -265,12 +297,12 @@ void Emit_catmull_segment_at(std::span<const PointPx> points, size_t index,
 
     int32_t const tail_length_px = Preview_tail_length_px(stroke_width_px);
     size_t tail_start = points.size() - 1;
-    float accumulated_length = 0.0F;
+    double accumulated_length = 0.0;
     while (tail_start > 0) {
         accumulated_length +=
             Distance_between(points[tail_start - 1], points[tail_start]);
         --tail_start;
-        if (accumulated_length >= static_cast<float>(tail_length_px)) {
+        if (accumulated_length >= static_cast<double>(tail_length_px)) {
             break;
         }
     }
@@ -408,7 +440,7 @@ void FreehandIncrementalSmoother::Append_point(PointPx point) {
 
     // A segment is fixed once the decimated points two past its end are fixed.
     float const spacing_px = Smooth_resample_spacing_px(stroke_width_px_);
-    PointSink sink{&final_, Last_point(final_)};
+    PointSink sink{&final_, Last_point(final_), 0};
     while (next_segment_index_ + 3 <= decimated_.size()) {
         Emit_catmull_segment_at(decimated_, next_segment_index_, spacing_px, sink);
         ++next_segment_index_;
@@ -446,9 +478,9 @@ void FreehandIncrementalSmoother::Update_provisional() {
     }
 
     float const spacing_px = Smooth_resample_spacing_px(stroke_width_px_);
-    PointSink sink{&provisional_, Last_point(final_)};
-    for (size_t index = next_segment_index_ - window_begin; index + 1 < window.size();
-         ++index) {
+    PointSink sink{&provisional_, Last_point(final_), final_.size()};
+    for (size_t index = next_segment_index_ - window_begin;
+         index + 1 < window.size() && !sink.Is_full(); ++index) {
         Emit_catmull_segment_at(window, index, spacing_px, sink);
     }
 }

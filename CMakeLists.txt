@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.26)
-project(greenflame VERSION 1.0.0 LANGUAGES CXX)
+project(greenflame VERSION 1.0.0 LANGUAGES C CXX)
 
 # So the IDE (and clangd) can find includes for all targets, including tests.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -49,9 +49,8 @@ if(GREENFLAME_ENABLE_SUPERLUMINAL)
     )
 endif()
 
-# cmake-scripts (pulled by Catch2/CPM) sets CMAKE_COMPILE_WARNING_AS_ERROR=ON
-# which adds /WX globally, breaking builds on warnings in third-party headers.
-# We control warnings per-target already, so disable it.
+# We control warnings per-target already, so keep the global flag disabled
+# to avoid breaking builds on third-party code.
 set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
@@ -378,7 +377,7 @@ target_precompile_headers(greenflame_core PRIVATE
 )
 
 target_link_libraries(greenflame_core PRIVATE
-    easyjson
+    yyjson
 )
 
 if(GREENFLAME_ENABLE_SUPERLUMINAL)
@@ -434,24 +433,25 @@ if(BUILD_TESTING)
 endif()
 
 # -----------------------------
-# easyjson (header-only JSON)
+# yyjson (strict RFC-8259 JSON)
 # -----------------------------
 include(FetchContent)
-# easyjson's CPM asks for cmake-scripts tag 24.04, which upstream deleted
-# (only 24.04.1 exists). FetchContent keeps the first declaration of a name,
-# so declare it here, pinned to the 24.04.1 commit, before easyjson does.
+set(YYJSON_INSTALL OFF CACHE BOOL "" FORCE)
+set(YYJSON_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(YYJSON_DISABLE_NON_STANDARD OFF CACHE BOOL "" FORCE)
+set(YYJSON_DISABLE_UTILS ON CACHE BOOL "" FORCE)
+set(YYJSON_DISABLE_FILE ON CACHE BOOL "" FORCE)
 FetchContent_Declare(
-    cmake-scripts
-    GIT_REPOSITORY https://github.com/StableCoder/cmake-scripts.git
-    GIT_TAG        45f72fdc2d715030c6cb61e3d5977811ea45abda # 24.04.1
+    yyjson
+    GIT_REPOSITORY https://github.com/ibireme/yyjson.git
+    GIT_TAG        6447536015f3d600f3d65323b10976103b337ca7 # 0.13.0
+    SYSTEM
 )
-FetchContent_Declare(
-    easyjson
-    GIT_REPOSITORY https://github.com/jahan-addison/easyjson.git
-    GIT_TAG        v1.2.1
-    GIT_SHALLOW    TRUE
+FetchContent_MakeAvailable(yyjson)
+target_compile_definitions(yyjson PRIVATE
+    YYJSON_READER_DEPTH_LIMIT=64
+    YYJSON_WRITER_DEPTH_LIMIT=64
 )
-FetchContent_MakeAvailable(easyjson)
 
 # -----------------------------
 # greenflame_render (Direct2D overlay paint; linked by the app and the bench)
@@ -507,7 +507,6 @@ greenflame_set_warnings(greenflame_render)
 
 target_link_libraries(greenflame_render PUBLIC
     greenflame_core
-    easyjson
     d2d1
     dwrite
     d3d11
@@ -593,7 +592,6 @@ greenflame_set_warnings(greenflame)
 target_link_libraries(greenflame PRIVATE
     greenflame_render
     greenflame_core
-    easyjson
 
     # Win32 basics
     user32
@@ -613,6 +611,13 @@ target_link_libraries(greenflame PRIVATE
     dxgi
     dxguid  # CLSID_D2D1ArithmeticComposite and other D2D effect GUIDs
     windowsapp
+)
+
+target_link_options(greenflame PRIVATE
+    /DEPENDENTLOADFLAG:0x800
+    /DYNAMICBASE
+    /NXCOMPAT
+    /HIGHENTROPYVA
 )
 
 if(GREENFLAME_ENABLE_SUPERLUMINAL)

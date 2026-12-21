@@ -79,3 +79,26 @@ TEST(output_path, Resolve_explicit_output_path_RejectsUnsupportedExtension) {
     EXPECT_NE(resolved.error_message.find(L"unsupported extension"),
               std::wstring::npos);
 }
+
+TEST(output_path,
+     Resolve_explicit_output_path_RejectsTrailingSlashAdsAndReservedNames) {
+    ResolveExplicitPathResult const dir_slash = Resolve_explicit_output_path(
+        L"C:\\shots\\", ImageSaveFormat::Png, std::nullopt);
+    EXPECT_FALSE(dir_slash.ok);
+
+    ResolveExplicitPathResult const ads_path = Resolve_explicit_output_path(
+        L"C:\\shots\\victim.txt:hidden.png", ImageSaveFormat::Png, std::nullopt);
+    EXPECT_FALSE(ads_path.ok);
+
+    ResolveExplicitPathResult const rel_ads = Resolve_explicit_output_path(
+        L"victim.txt:ads", ImageSaveFormat::Png, std::nullopt);
+    EXPECT_FALSE(rel_ads.ok);
+
+    ResolveExplicitPathResult const reserved_nul = Resolve_explicit_output_path(
+        L"C:\\shots\\NUL.png", ImageSaveFormat::Png, std::nullopt);
+    EXPECT_FALSE(reserved_nul.ok);
+
+    ResolveExplicitPathResult const reserved_com =
+        Resolve_explicit_output_path(L"com1", ImageSaveFormat::Png, std::nullopt);
+    EXPECT_FALSE(reserved_com.ok);
+}

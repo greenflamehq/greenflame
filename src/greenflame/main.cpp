@@ -88,6 +88,7 @@ Acquire_tray_single_instance_lock(ScopedHandle &lock) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
+    (void)SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     GREENFLAME_INSTALL_DEBUG_CRASH_LOGGING();
 
     std::vector<std::wstring> const args = Command_line_args_without_program();

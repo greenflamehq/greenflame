@@ -58,6 +58,7 @@ class PinnedImageWindow final {
 
     IPinnedImageWindowEvents *events_ = nullptr;
     core::AppConfig *config_ = nullptr;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     HWND hwnd_ = nullptr;
     HINSTANCE hinstance_ = nullptr;
     GdiCaptureResult capture_ = {};

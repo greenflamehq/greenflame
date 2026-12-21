@@ -886,3 +886,57 @@ TEST(cli_annotation_import, parse_rejects_coordinate_and_bounds_overflows) {
         R"({"annotations":[{"type":"bubble","center":{"x":5,"y":0},"size":4}]})",
         Make_context(config, near_edge_rect), L"overflows screen-space coordinates.");
 }
+
+TEST(cli_annotation_import, parse_handles_extreme_numbers_nesting_and_non_nul_slices) {
+    AppConfig const config = Make_config();
+    CliAnnotationParseContext const context = Make_context(config);
+
+    Expect_parse_error_contains(
+        R"({"annotations":[{"type":"line","start":{"x":9999999999,"y":0},"end":{"x":1,"y":1}}]})",
+        context, L"must be an integer.");
+    Expect_parse_error_contains(
+        R"({"annotations":[{"type":"line","start":{"x":1e5,"y":0},"end":{"x":1,"y":1}}]})",
+        context, L"must be an integer.");
+    Expect_parse_error_contains(
+        R"({"annotations":[{"type":"line","start":{"x":1e-5,"y":0},"end":{"x":1,"y":1}}]})",
+        context, L"must be an integer.");
+    Expect_parse_error_contains(
+        R"({"annotations":[{"type":"line","start":{"x":1e+400,"y":0},"end":{"x":1,"y":1}}]})",
+        context, L"--annotate:");
+
+    constexpr size_t nesting_depth = 80;
+    std::string deeply_nested;
+    for (size_t i = 0; i < nesting_depth; ++i) {
+        deeply_nested.push_back('[');
+    }
+    deeply_nested.append(nesting_depth, ']');
+    Expect_parse_error_contains(deeply_nested, context, L"nesting depth");
+
+    std::string const padded = R"({"annotations":[]}EXTRA_BYTES)";
+    std::string_view const slice(padded.data(), padded.find("EXTRA"));
+    CliAnnotationParseResult const parsed = Parse_cli_annotations_json(slice, context);
+    EXPECT_TRUE(parsed.ok);
+    EXPECT_TRUE(parsed.annotations.empty());
+}
+
+TEST(cli_annotation_import, parse_caps_huge_freehand_span_and_excessive_text) {
+    AppConfig config = Make_config();
+    config.brush_smoothing_mode = FreehandSmoothingMode::Smooth;
+    CliAnnotationParseContext const context = Make_context(config);
+
+    CliAnnotationParseResult const brush_result = Parse_cli_annotations_json(
+        R"({"annotations":[{"type":"brush","points":[{"x":0,"y":0},{"x":1000000000,"y":0},{"x":2000000000,"y":0}]}]})",
+        context);
+    ASSERT_TRUE(brush_result.ok);
+    ASSERT_EQ(brush_result.annotations.size(), 1u);
+    auto const *stroke =
+        std::get_if<FreehandStrokeAnnotation>(&brush_result.annotations[0].data);
+    ASSERT_NE(stroke, nullptr);
+    EXPECT_LE(stroke->points.size(), 16384u);
+
+    std::string const huge_text(70000u, 'a');
+    std::string const huge_text_json =
+        R"({"annotations":[{"type":"text","origin":{"x":0,"y":0},"text":")" +
+        huge_text + R"("}]})";
+    Expect_parse_error_contains(huge_text_json, context, L"maximum allowed length");
+}

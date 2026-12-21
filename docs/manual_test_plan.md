@@ -2813,3 +2813,40 @@ gesture to `%TEMP%\greenflame-debug.log`.
   3. Exits with code `17`. `stderr` says the window is protected from screen capture by the application.
   4. Ctrl+click does not select the Signal window; either the window behind it is selected or no window preview appears.
   5. Signal's window edges do not appear as snap candidates during border dragging.
+
+## Security And Lifetime Regressions
+
+### GF-MAN-SEC-001 - Modal Dialog Teardown Without Crash
+
+- Priority: `P0`
+- Run on: `ENV-A`
+- Steps:
+  1. Pin a screenshot to the desktop, right-click the pin to open its context menu (or open its Save As dialog), then trigger tray `Exit`.
+  2. Start an interactive capture, select a region, press `Ctrl + Shift + S` to open Save As, then trigger tray `Exit` (or change display layout) while the Save As dialog or its overwrite confirmation is open.
+- Expected:
+  - Greenflame exits cleanly with no crash, access violation, or dangling window.
+  - When a close is requested during Save As, no file is written even if the dialog returns.
+
+### GF-MAN-SEC-002 - Installer De-Elevation And Unexpanded PATH Preservation
+
+- Priority: `P0`
+- Run on: `ENV-A`
+- Steps:
+  1. Confirm `HKCU\Environment\Path` or `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment\Path` contains an unexpanded `%VAR%` entry (e.g., `%SystemRoot%\system32`).
+  2. Run the NSIS installer as an administrator with `Add greenflame to PATH` and `Start greenflame now` checked.
+  3. Inspect the launched `greenflame.exe` process integrity level and inspect the raw `REG_EXPAND_SZ` `Path` registry value (using `reg query`).
+  4. Uninstall greenflame and re-check the raw `REG_EXPAND_SZ` `Path` value.
+- Expected:
+  - The launched `greenflame.exe` process runs at Medium integrity level (not elevated).
+  - Existing `%VAR%` placeholders in `REG_EXPAND_SZ` `Path` remain unexpanded after install and uninstall.
+
+### GF-MAN-SEC-003 - Oversized Clipboard And Pinned Zoom Handling
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Copy >4 MB of rich text (e.g., Word document with embedded images) to the clipboard, start an interactive text annotation, and press `Ctrl + V`. Verify other applications can still read and write the clipboard afterward.
+  2. Pin a large (4K+) capture and zoom in repeatedly with the mouse wheel to maximum scale.
+- Expected:
+  - Oversized rich clipboard payloads are rejected cleanly without locking the system clipboard.
+  - Pinned zoom stops cleanly at the surface size limit without corrupting or wedging the pin window.

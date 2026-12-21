@@ -184,6 +184,25 @@ Capture_rect_from_screen_rect(greenflame::core::RectPx screen_rect,
                                                screen_rect.bottom - virtual_bounds.top);
 }
 
+constexpr int32_t kMaxOutputDimensionPx = 32768;
+constexpr uint64_t kMaxOutputImageBytes = 256ull * 1024ull * 1024ull;
+constexpr uint64_t kMaxTextFileBytes = 16ull * 1024ull * 1024ull;
+
+struct ScopedWin32Handle final {
+    explicit ScopedWin32Handle(HANDLE handle = INVALID_HANDLE_VALUE) noexcept
+        : value(handle) {}
+    ~ScopedWin32Handle() {
+        if (value != nullptr && value != INVALID_HANDLE_VALUE) {
+            CloseHandle(value);
+        }
+    }
+
+    ScopedWin32Handle(ScopedWin32Handle const &) = delete;
+    ScopedWin32Handle &operator=(ScopedWin32Handle const &) = delete;
+
+    HANDLE value = INVALID_HANDLE_VALUE;
+};
+
 [[nodiscard]] bool
 Try_compute_render_sizes(greenflame::core::CaptureSaveRequest const &request,
                          int32_t &source_width, int32_t &source_height,
@@ -191,8 +210,16 @@ Try_compute_render_sizes(greenflame::core::CaptureSaveRequest const &request,
     if (!request.source_rect_screen.Try_get_size(source_width, source_height)) {
         return false;
     }
-    return request.padding_px.Try_expand_size(source_width, source_height, output_width,
-                                              output_height);
+    if (!request.padding_px.Try_expand_size(source_width, source_height, output_width,
+                                            output_height)) {
+        return false;
+    }
+    if (output_width > kMaxOutputDimensionPx || output_height > kMaxOutputDimensionPx) {
+        return false;
+    }
+    uint64_t const total_bytes = static_cast<uint64_t>(output_width) *
+                                 static_cast<uint64_t>(output_height) * 4ull;
+    return total_bytes > 0 && total_bytes <= kMaxOutputImageBytes;
 }
 
 [[nodiscard]] bool Try_compute_offset(int32_t clipped_start, int32_t source_start,
@@ -579,7 +606,8 @@ Make_input_save_result(greenflame::core::InputImageSaveStatus status,
         return false;
     }
 
-    if (width_u > static_cast<UINT>(INT32_MAX) / kBytesPerPixel32) {
+    if (width_u > static_cast<UINT>(kMaxOutputDimensionPx) ||
+        height_u > static_cast<UINT>(kMaxOutputDimensionPx)) {
         error_message = L"--input: unable to read image file \"" + path_string +
                         L"\": image dimensions are too large.";
         return false;
@@ -588,7 +616,8 @@ Make_input_save_result(greenflame::core::InputImageSaveStatus status,
     UINT const stride = width_u * kBytesPerPixel32;
     uint64_t const pixel_bytes64 =
         static_cast<uint64_t>(stride) * static_cast<uint64_t>(height_u);
-    if (pixel_bytes64 == 0 || pixel_bytes64 > static_cast<uint64_t>(UINT_MAX)) {
+    if (pixel_bytes64 == 0 || pixel_bytes64 > kMaxOutputImageBytes ||
+        pixel_bytes64 > static_cast<uint64_t>(UINT_MAX)) {
         error_message = L"--input: unable to read image file \"" + path_string +
                         L"\": image dimensions are too large.";
         return false;
@@ -614,7 +643,14 @@ Make_input_save_result(greenflame::core::InputImageSaveStatus status,
     decoded_image.width = static_cast<int32_t>(width_u);
     decoded_image.height = static_cast<int32_t>(height_u);
     decoded_image.row_bytes = static_cast<int>(stride);
-    decoded_image.pixels.resize(static_cast<size_t>(pixel_bytes64));
+    try {
+        decoded_image.pixels.resize(static_cast<size_t>(pixel_bytes64));
+    } catch (std::bad_alloc const &) {
+        decoded_image = {};
+        error_message = L"--input: unable to read image file \"" + path_string +
+                        L"\": out of memory.";
+        return false;
+    }
     hr = converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixel_bytes64),
                                decoded_image.pixels.data());
     if (FAILED(hr)) {
@@ -1315,27 +1351,32 @@ bool Win32FileSystemService::Try_read_text_file_utf8(
     }
 
     std::wstring const path_string(path);
-    HANDLE const handle =
-        CreateFileW(path_string.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
+    ScopedWin32Handle const handle(CreateFileW(path_string.c_str(), GENERIC_READ,
+                                               FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                               FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (handle.value == INVALID_HANDLE_VALUE) {
         error_message = Format_windows_error_message(GetLastError());
         return false;
     }
 
     LARGE_INTEGER file_size = {};
-    if (GetFileSizeEx(handle, &file_size) == 0) {
+    if (GetFileSizeEx(handle.value, &file_size) == 0) {
         error_message = Format_windows_error_message(GetLastError());
-        CloseHandle(handle);
         return false;
     }
-    if (file_size.QuadPart < 0) {
+    if (file_size.QuadPart < 0 ||
+        static_cast<uint64_t>(file_size.QuadPart) > kMaxTextFileBytes) {
         error_message = L"File is too large.";
-        CloseHandle(handle);
         return false;
     }
 
-    utf8_text.resize(static_cast<size_t>(file_size.QuadPart));
+    try {
+        utf8_text.resize(static_cast<size_t>(file_size.QuadPart));
+    } catch (std::bad_alloc const &) {
+        utf8_text.clear();
+        error_message = L"Out of memory while reading file.";
+        return false;
+    }
     size_t total_read = 0;
     std::span<char> utf8_bytes(utf8_text);
     while (total_read < utf8_text.size()) {
@@ -1343,10 +1384,9 @@ bool Win32FileSystemService::Try_read_text_file_utf8(
         DWORD const chunk_size = static_cast<DWORD>(
             std::min<size_t>(remaining_bytes.size(), static_cast<size_t>(1u << 20)));
         DWORD bytes_read = 0;
-        if (ReadFile(handle, remaining_bytes.data(), chunk_size, &bytes_read,
+        if (ReadFile(handle.value, remaining_bytes.data(), chunk_size, &bytes_read,
                      nullptr) == 0) {
             error_message = Format_windows_error_message(GetLastError());
-            CloseHandle(handle);
             utf8_text.clear();
             return false;
         }
@@ -1356,7 +1396,6 @@ bool Win32FileSystemService::Try_read_text_file_utf8(
         total_read += static_cast<size_t>(bytes_read);
     }
 
-    CloseHandle(handle);
     utf8_text.resize(total_read);
     Strip_utf8_bom(utf8_text);
     return true;

@@ -262,11 +262,7 @@ TEST(app_config_json, Parse_DecodesEscapedBackslashesInJsonStrings) {
     EXPECT_EQ(config.value().default_save_dir, L"C:\\captures\\greenflame");
 }
 
-TEST(app_config_json, Parse_UnicodeEscapesInStringsArePassedThroughVerbatim) {
-    // easyjson stores JSON unicode escapes (backslash-u + 4 hex digits) as
-    // literal characters rather than decoding them to the actual code point.
-    // The JSON escape for a space is "backslash u 0020", but after parsing it
-    // appears in the config as those 6 literal characters, not as ' '.
+TEST(app_config_json, Parse_DecodesUnicodeEscapesInStrings) {
     std::optional<AppConfig> const config = Parse_app_config_json(R"json(
 {
   "tools": {
@@ -281,7 +277,7 @@ TEST(app_config_json, Parse_UnicodeEscapesInStringsArePassedThroughVerbatim) {
     if (!config.has_value()) {
         return;
     }
-    EXPECT_EQ(config.value().text_font_sans, L"Arial\\u0020Bold");
+    EXPECT_EQ(config.value().text_font_sans, L"Arial Bold");
 }
 
 TEST(app_config_json, Serialize_RoundTripsCanonicalSaveDirectoryStably) {
@@ -293,8 +289,8 @@ TEST(app_config_json, Serialize_RoundTripsCanonicalSaveDirectoryStably) {
 }
 )json";
     std::string const expected = R"json({
-  "save" : {
-    "default_save_dir" : "C:\\captures\\greenflame"
+  "save": {
+    "default_save_dir": "C:\\captures\\greenflame"
   }
 })json";
 
@@ -446,7 +442,7 @@ TEST(app_config_json, Parse_RejectsJpegAliasInSaveFormat) {
             .has_value());
 }
 
-TEST(app_config_json, ParseWithDiagnostics_ParseErrorReportsLocationAndKeepsPrefix) {
+TEST(app_config_json, ParseWithDiagnostics_ParseErrorReportsLocationAndUsesDefaults) {
     AppConfigParseResult const result = Parse_app_config_json_with_diagnostics(R"json(
 {
   "ui": { "show_balloons": false }
@@ -465,7 +461,7 @@ TEST(app_config_json, ParseWithDiagnostics_ParseErrorReportsLocationAndKeepsPref
     EXPECT_TRUE(diagnostic.column.has_value());
     EXPECT_THAT(diagnostic.message,
                 testing::HasSubstr(L"Expected ',' or '}' after an object member."));
-    EXPECT_FALSE(result.config.show_balloons);
+    EXPECT_TRUE(result.config.show_balloons);
     EXPECT_EQ(result.config.brush_size, AppConfig::kDefaultBrushSize);
 }
 
@@ -993,4 +989,89 @@ TEST(app_config_json, Serialize_OverlayWindowPerMonitor_OnlyWhenOffAndRoundTrips
     if (parsed.has_value()) {
         EXPECT_FALSE(parsed->overlay_window_per_monitor);
     }
+}
+
+TEST(app_config_json, Parse_RejectsOutOfRangeNumbersAndScientificNotationSafely) {
+    EXPECT_FALSE(
+        Parse_app_config_json(R"json({"tools":{"brush":{"size":9999999999}}})json")
+            .has_value());
+    EXPECT_FALSE(
+        Parse_app_config_json(R"json({"tools":{"brush":{"size":-9999999999}}})json")
+            .has_value());
+    EXPECT_FALSE(Parse_app_config_json(R"json({"tools":{"brush":{"size":1e5}}})json")
+                     .has_value());
+    EXPECT_FALSE(Parse_app_config_json(R"json({"tools":{"brush":{"size":1e-5}}})json")
+                     .has_value());
+    EXPECT_FALSE(Parse_app_config_json(R"json({"tools":{"brush":{"size":1e+400}}})json")
+                     .has_value());
+}
+
+TEST(app_config_json, Parse_RejectsTruncatedStringsAndDeepNestingSafely) {
+    EXPECT_TRUE(Parse_app_config_json_with_diagnostics(
+                    R"json({"save":{"default_save_dir":"foo)json")
+                    .Has_error());
+    EXPECT_TRUE(Parse_app_config_json_with_diagnostics(
+                    R"json({"save":{"default_save_dir":"\)json")
+                    .Has_error());
+    EXPECT_TRUE(Parse_app_config_json_with_diagnostics(
+                    R"json({"save":{"default_save_dir":"\u12)json")
+                    .Has_error());
+
+    constexpr size_t nesting_depth = 80;
+    std::string deeply_nested;
+    deeply_nested.reserve(nesting_depth * 6);
+    for (size_t i = 0; i < nesting_depth; ++i) {
+        deeply_nested += R"({"a":)";
+    }
+    deeply_nested += "1";
+    deeply_nested.append(nesting_depth, '}');
+    AppConfigParseResult const nested_result =
+        Parse_app_config_json_with_diagnostics(deeply_nested);
+    ASSERT_TRUE(nested_result.Has_error());
+    ASSERT_TRUE(nested_result.diagnostic.has_value());
+    EXPECT_EQ(nested_result.diagnostic->kind, AppConfigDiagnosticKind::Parse);
+}
+
+TEST(app_config_json, Parse_HandlesNonNullTerminatedSlice) {
+    std::string const padded =
+        R"json({"ui":{"show_balloons":false}}TRAILING_GARBAGE)json";
+    std::string_view const slice(padded.data(), padded.find("TRAILING"));
+    std::optional<AppConfig> const parsed = Parse_app_config_json(slice);
+    ASSERT_TRUE(parsed.has_value());
+    EXPECT_FALSE(parsed->show_balloons);
+}
+
+TEST(app_config_json, Parse_RejectsUnsafeFilenamePatterns) {
+    constexpr std::array<char const *, 8> unsafe_patterns = {{
+        R"json({"save":{"filename_pattern_region":"..\\..\\evil"}})json",
+        R"json({"save":{"filename_pattern_region":"sub/name"}})json",
+        R"json({"save":{"filename_pattern_region":"file.txt:ads"}})json",
+        R"json({"save":{"filename_pattern_desktop":"NUL"}})json",
+        R"json({"save":{"filename_pattern_monitor":"COM1.shot"}})json",
+        R"json({"save":{"filename_pattern_window":"shot."}})json",
+        R"json({"save":{"filename_pattern_region":"a..b"}})json",
+        R"json({"save":{"filename_pattern_region":"bad*name"}})json",
+    }};
+    for (char const *const json : unsafe_patterns) {
+        AppConfigParseResult const result =
+            Parse_app_config_json_with_diagnostics(json);
+        EXPECT_TRUE(result.Has_error()) << json;
+        EXPECT_TRUE(result.config.filename_pattern_region.empty()) << json;
+        EXPECT_TRUE(result.config.filename_pattern_desktop.empty()) << json;
+        EXPECT_TRUE(result.config.filename_pattern_monitor.empty()) << json;
+        EXPECT_TRUE(result.config.filename_pattern_window.empty()) << json;
+    }
+}
+
+TEST(app_config, Normalize_ClearsUnsafeFilenamePatterns) {
+    AppConfig config{};
+    config.filename_pattern_region = L"..\\..\\evil";
+    config.filename_pattern_desktop = L"NUL";
+    config.filename_pattern_monitor = L"file:ads";
+    config.filename_pattern_window = L"valid_${title}";
+    config.Normalize();
+    EXPECT_TRUE(config.filename_pattern_region.empty());
+    EXPECT_TRUE(config.filename_pattern_desktop.empty());
+    EXPECT_TRUE(config.filename_pattern_monitor.empty());
+    EXPECT_EQ(config.filename_pattern_window, L"valid_${title}");
 }

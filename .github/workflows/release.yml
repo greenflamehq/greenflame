@@ -16,9 +16,11 @@ jobs:
       # Glob filters in GitHub Actions are not full regex; validate strictly here.
       - name: Validate tag format
         shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          if ! echo "${{ github.ref_name }}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$'; then
-            echo "::error::Tag '${{ github.ref_name }}' must match v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-<prerelease>"
+          if ! printf '%s\n' "$TAG_NAME" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$'; then
+            printf '::error::Tag '\''%s'\'' must match v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-<prerelease>\n' "$TAG_NAME"
             exit 1
           fi
 
@@ -30,8 +32,10 @@ jobs:
 
       - name: Parse tag
         shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.ref_name }}"
+          TAG="$TAG_NAME"
           VERSION="${TAG#v}"
           SEMVER="${VERSION%%-*}"
           MAJOR="${SEMVER%%.*}"
@@ -66,6 +70,8 @@ jobs:
 
       - name: Bump version in CMakeLists.txt and push
         shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           if [[ "$CURRENT_SEMVER" != "$SEMVER" ]]; then
             sed -i "s/project(greenflame VERSION [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*/project(greenflame VERSION $SEMVER/" CMakeLists.txt
@@ -74,7 +80,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add CMakeLists.txt
-          git commit -m "internal: bump version to $SEMVER tweak=$NEW_NEXT_TWEAK after ${{ github.ref_name }}"
+          git commit -m "internal: bump version to $SEMVER tweak=$NEW_NEXT_TWEAK after $TAG_NAME"
           git push origin HEAD:refs/heads/master
 
       - name: Install NSIS
@@ -85,7 +91,7 @@ jobs:
         run: |
           call scripts\gha-vs-dev-cmd.cmd
           if errorlevel 1 exit /b 1
-          cmake --preset x64-release -DGREENFLAME_VERSION_TWEAK=${{ env.BUILD_TWEAK }} "-DGREENFLAME_PRODUCT_VERSION_OVERRIDE=${{ env.PRODUCT_VERSION }}"
+          cmake --preset x64-release -DGREENFLAME_VERSION_TWEAK=%BUILD_TWEAK% "-DGREENFLAME_PRODUCT_VERSION_OVERRIDE=%PRODUCT_VERSION%"
           if errorlevel 1 exit /b 1
           cmake --build --preset x64-release
           if errorlevel 1 exit /b 1
@@ -108,7 +114,7 @@ jobs:
       - name: Create GitHub Release
         shell: bash
         run: |
-          tag_notes=$(git for-each-ref --format='%(contents)' "refs/tags/${{ github.ref_name }}")
+          tag_notes=$(git for-each-ref --format='%(contents)' "refs/tags/$TAG_NAME")
           if [ -n "$tag_notes" ]; then
             printf '%s' "$tag_notes" > .release_notes.tmp
             notes_flag="--notes-file .release_notes.tmp"
@@ -116,15 +122,16 @@ jobs:
             notes_flag="--generate-notes"
           fi
           prerelease_flag=""
-          if [[ "${{ github.ref_name }}" == *-* ]]; then
+          if [[ "$TAG_NAME" == *-* ]]; then
             prerelease_flag="--prerelease"
           fi
-          gh release create "${{ github.ref_name }}" \
+          gh release create "$TAG_NAME" \
             --draft \
-            --title "Greenflame ${{ env.PRODUCT_VERSION }}" \
+            --title "Greenflame $PRODUCT_VERSION" \
             $notes_flag \
             $prerelease_flag \
             build/x64-release/greenflame.exe \
-            "${{ env.GREENFLAME_INSTALLER_ASSET }}"
+            "$GREENFLAME_INSTALLER_ASSET"
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
