@@ -84,37 +84,38 @@ class MoveAnnotationEditInteraction final : public IAnnotationEditInteraction {
   public:
     MoveAnnotationEditInteraction(uint64_t annotation_id, size_t index,
                                   Annotation annotation_before, PointPx drag_start)
-        : annotation_id_(annotation_id), index_(index),
-          annotation_before_(std::move(annotation_before)),
-          annotation_after_(annotation_before_), drag_start_(drag_start) {}
+        : annotation_id_(annotation_id),
+          preview_{index, std::move(annotation_before), {}}, drag_start_(drag_start) {
+        preview_.annotation_after = preview_.annotation_before;
+    }
 
     [[nodiscard]] bool Update(IAnnotationEditInteractionHost &host,
                               PointPx cursor) override {
-        Annotation const *const current = host.Annotation_at(index_);
+        Annotation const *const current = host.Annotation_at(preview_.index);
         if (current == nullptr || current->id != annotation_id_) {
             return false;
         }
 
         PointPx const delta{cursor.x - drag_start_.x, cursor.y - drag_start_.y};
-        Annotation const moved = Translate_annotation(annotation_before_, delta);
+        Annotation moved = Translate_annotation(preview_.annotation_before, delta);
         if (*current == moved) {
             return false;
         }
 
-        annotation_after_ = moved;
+        preview_.annotation_after = moved;
         std::array<uint64_t, 1> const selection = {annotation_id_};
-        host.Update_annotation_at(index_, moved, selection);
+        host.Update_annotation_at(preview_.index, std::move(moved), selection);
         return true;
     }
 
     [[nodiscard]] std::optional<AnnotationEditCommandData> Commit() noexcept override {
-        if (annotation_after_ == annotation_before_) {
+        if (preview_.annotation_after == preview_.annotation_before) {
             return std::nullopt;
         }
         return AnnotationEditCommandData{
-            .index = index_,
-            .annotation_before = annotation_before_,
-            .annotation_after = annotation_after_,
+            .index = preview_.index,
+            .annotation_before = preview_.annotation_before,
+            .annotation_after = preview_.annotation_after,
             .selection_before = {annotation_id_},
             .selection_after = {annotation_id_},
             .description = "Move annotation",
@@ -122,29 +123,28 @@ class MoveAnnotationEditInteraction final : public IAnnotationEditInteraction {
     }
 
     [[nodiscard]] bool Cancel(IAnnotationEditInteractionHost &host) override {
-        Annotation const *const current = host.Annotation_at(index_);
+        Annotation const *const current = host.Annotation_at(preview_.index);
         if (current == nullptr || current->id != annotation_id_) {
             return false;
         }
 
-        annotation_after_ = annotation_before_;
+        preview_.annotation_after = preview_.annotation_before;
         std::array<uint64_t, 1> const selection = {annotation_id_};
-        host.Update_annotation_at(index_, annotation_before_, selection);
+        host.Update_annotation_at(preview_.index, preview_.annotation_before,
+                                  selection);
         return true;
     }
 
     [[nodiscard]] bool Is_move_drag() const noexcept override { return true; }
 
-    [[nodiscard]] std::vector<AnnotationEditPreview>
+    [[nodiscard]] std::span<const AnnotationEditPreview>
     Previews() const noexcept override {
-        return {{index_, annotation_before_, annotation_after_}};
+        return std::span<const AnnotationEditPreview>(&preview_, 1u);
     }
 
   private:
     uint64_t annotation_id_ = 0;
-    size_t index_ = 0;
-    Annotation annotation_before_ = {};
-    Annotation annotation_after_ = {};
+    AnnotationEditPreview preview_ = {};
     PointPx drag_start_ = {};
 };
 
@@ -157,38 +157,39 @@ class EndpointEditInteractionBase : public IAnnotationEditInteraction {
                                 Annotation annotation_before,
                                 AnnotationEditHandleKind active_handle,
                                 std::string_view description)
-        : annotation_id_(annotation_id), index_(index),
-          annotation_before_(std::move(annotation_before)),
-          annotation_after_(annotation_before_), active_handle_(active_handle),
-          description_(description) {}
+        : annotation_id_(annotation_id),
+          preview_{index, std::move(annotation_before), {}},
+          active_handle_(active_handle), description_(description) {
+        preview_.annotation_after = preview_.annotation_before;
+    }
 
     [[nodiscard]] bool Update(IAnnotationEditInteractionHost &host,
                               PointPx cursor) override {
-        Annotation const *const current = host.Annotation_at(index_);
+        Annotation const *const current = host.Annotation_at(preview_.index);
         if (current == nullptr || current->id != annotation_id_) {
             return false;
         }
-        Annotation edited = annotation_before_;
+        Annotation edited = preview_.annotation_before;
         if (!Move_endpoint(edited, active_handle_, cursor)) {
             return false;
         }
         if (*current == edited) {
             return false;
         }
-        annotation_after_ = edited;
+        preview_.annotation_after = edited;
         std::array<uint64_t, 1> const selection = {annotation_id_};
-        host.Update_annotation_at(index_, edited, selection);
+        host.Update_annotation_at(preview_.index, std::move(edited), selection);
         return true;
     }
 
     [[nodiscard]] std::optional<AnnotationEditCommandData> Commit() noexcept override {
-        if (annotation_after_ == annotation_before_) {
+        if (preview_.annotation_after == preview_.annotation_before) {
             return std::nullopt;
         }
         return AnnotationEditCommandData{
-            .index = index_,
-            .annotation_before = annotation_before_,
-            .annotation_after = annotation_after_,
+            .index = preview_.index,
+            .annotation_before = preview_.annotation_before,
+            .annotation_after = preview_.annotation_after,
             .selection_before = {annotation_id_},
             .selection_after = {annotation_id_},
             .description = description_,
@@ -196,13 +197,14 @@ class EndpointEditInteractionBase : public IAnnotationEditInteraction {
     }
 
     [[nodiscard]] bool Cancel(IAnnotationEditInteractionHost &host) override {
-        Annotation const *const current = host.Annotation_at(index_);
+        Annotation const *const current = host.Annotation_at(preview_.index);
         if (current == nullptr || current->id != annotation_id_) {
             return false;
         }
-        annotation_after_ = annotation_before_;
+        preview_.annotation_after = preview_.annotation_before;
         std::array<uint64_t, 1> const selection = {annotation_id_};
-        host.Update_annotation_at(index_, annotation_before_, selection);
+        host.Update_annotation_at(preview_.index, preview_.annotation_before,
+                                  selection);
         return true;
     }
 
@@ -211,9 +213,9 @@ class EndpointEditInteractionBase : public IAnnotationEditInteraction {
         return active_handle_;
     }
 
-    [[nodiscard]] std::vector<AnnotationEditPreview>
+    [[nodiscard]] std::span<const AnnotationEditPreview>
     Previews() const noexcept override {
-        return {{index_, annotation_before_, annotation_after_}};
+        return std::span<const AnnotationEditPreview>(&preview_, 1u);
     }
 
   protected:
@@ -225,9 +227,7 @@ class EndpointEditInteractionBase : public IAnnotationEditInteraction {
 
   private:
     uint64_t annotation_id_ = 0;
-    size_t index_ = 0;
-    Annotation annotation_before_ = {};
-    Annotation annotation_after_ = {};
+    AnnotationEditPreview preview_ = {};
     AnnotationEditHandleKind active_handle_ = AnnotationEditHandleKind::LineStart;
     std::string_view description_;
 };
@@ -289,18 +289,19 @@ class BoundsResizeEditInteraction final : public IAnnotationEditInteraction {
   public:
     BoundsResizeEditInteraction(uint64_t annotation_id, size_t index,
                                 Annotation annotation_before, SelectionHandle handle)
-        : annotation_id_(annotation_id), index_(index),
-          annotation_before_(std::move(annotation_before)),
-          annotation_after_(annotation_before_), handle_(handle) {}
+        : annotation_id_(annotation_id),
+          preview_{index, std::move(annotation_before), {}}, handle_(handle) {
+        preview_.annotation_after = preview_.annotation_before;
+    }
 
     [[nodiscard]] bool Update(IAnnotationEditInteractionHost &host,
                               PointPx cursor) override {
-        Annotation const *const current = host.Annotation_at(index_);
+        Annotation const *const current = host.Annotation_at(preview_.index);
         if (current == nullptr || current->id != annotation_id_) {
             return false;
         }
 
-        Annotation edited = annotation_before_;
+        Annotation edited = preview_.annotation_before;
         bool updated = false;
         std::visit(Overloaded{
                        [&](RectangleAnnotation &rect) noexcept {
@@ -328,26 +329,27 @@ class BoundsResizeEditInteraction final : public IAnnotationEditInteraction {
             return false;
         }
 
-        annotation_after_ = edited;
+        preview_.annotation_after = edited;
         std::array<uint64_t, 1> const selection = {annotation_id_};
-        host.Update_annotation_at(index_, edited, selection);
+        host.Update_annotation_at(preview_.index, std::move(edited), selection);
         return true;
     }
 
     [[nodiscard]] std::optional<AnnotationEditCommandData> Commit() noexcept override {
-        if (annotation_after_ == annotation_before_) {
+        if (preview_.annotation_after == preview_.annotation_before) {
             return std::nullopt;
         }
         std::string_view const description =
-            std::holds_alternative<EllipseAnnotation>(annotation_before_.data)
+            std::holds_alternative<EllipseAnnotation>(preview_.annotation_before.data)
                 ? "Resize ellipse annotation"
-                : (std::holds_alternative<ObfuscateAnnotation>(annotation_before_.data)
+                : (std::holds_alternative<ObfuscateAnnotation>(
+                       preview_.annotation_before.data)
                        ? "Resize obfuscate annotation"
                        : "Resize rectangle annotation");
         return AnnotationEditCommandData{
-            .index = index_,
-            .annotation_before = annotation_before_,
-            .annotation_after = annotation_after_,
+            .index = preview_.index,
+            .annotation_before = preview_.annotation_before,
+            .annotation_after = preview_.annotation_after,
             .selection_before = {annotation_id_},
             .selection_after = {annotation_id_},
             .description = description,
@@ -355,14 +357,15 @@ class BoundsResizeEditInteraction final : public IAnnotationEditInteraction {
     }
 
     [[nodiscard]] bool Cancel(IAnnotationEditInteractionHost &host) override {
-        Annotation const *const current = host.Annotation_at(index_);
+        Annotation const *const current = host.Annotation_at(preview_.index);
         if (current == nullptr || current->id != annotation_id_) {
             return false;
         }
 
-        annotation_after_ = annotation_before_;
+        preview_.annotation_after = preview_.annotation_before;
         std::array<uint64_t, 1> const selection = {annotation_id_};
-        host.Update_annotation_at(index_, annotation_before_, selection);
+        host.Update_annotation_at(preview_.index, preview_.annotation_before,
+                                  selection);
         return true;
     }
 
@@ -371,16 +374,14 @@ class BoundsResizeEditInteraction final : public IAnnotationEditInteraction {
         return Handle_kind_for_rectangle_handle(handle_);
     }
 
-    [[nodiscard]] std::vector<AnnotationEditPreview>
+    [[nodiscard]] std::span<const AnnotationEditPreview>
     Previews() const noexcept override {
-        return {{index_, annotation_before_, annotation_after_}};
+        return std::span<const AnnotationEditPreview>(&preview_, 1u);
     }
 
   private:
     uint64_t annotation_id_ = 0;
-    size_t index_ = 0;
-    Annotation annotation_before_ = {};
-    Annotation annotation_after_ = {};
+    AnnotationEditPreview preview_ = {};
     SelectionHandle handle_ = SelectionHandle::TopLeft;
 };
 
@@ -391,49 +392,55 @@ class SelectionMoveEditInteraction final : public IAnnotationEditInteraction {
                                  PointPx drag_start)
         : selection_ids_(selection_ids.begin(), selection_ids.end()),
           drag_start_(drag_start) {
-        entries_.reserve(selection_ids.size());
+        annotation_ids_.reserve(selection_ids.size());
+        previews_.reserve(selection_ids.size());
         for (size_t index = 0; index < annotations.size(); ++index) {
             Annotation const &annotation = annotations[index];
             if (!Selection_contains_annotation_id(selection_ids_, annotation.id)) {
                 continue;
             }
-            entries_.push_back(Entry{.annotation_id = annotation.id,
-                                     .index = index,
-                                     .annotation_before = annotation,
-                                     .annotation_after = annotation});
+            annotation_ids_.push_back(annotation.id);
+            previews_.push_back(AnnotationEditPreview{
+                .index = index,
+                .annotation_before = annotation,
+                .annotation_after = annotation,
+            });
         }
     }
 
     [[nodiscard]] bool Update(IAnnotationEditInteractionHost &host,
                               PointPx cursor) override {
-        if (entries_.empty()) {
+        if (previews_.empty()) {
             return false;
         }
 
         PointPx const delta{cursor.x - drag_start_.x, cursor.y - drag_start_.y};
         bool changed = false;
-        for (Entry &entry : entries_) {
-            Annotation const *const current = host.Annotation_at(entry.index);
-            if (current == nullptr || current->id != entry.annotation_id) {
+        for (size_t i = 0; i < previews_.size(); ++i) {
+            AnnotationEditPreview &preview = previews_[i];
+            Annotation const *const current = host.Annotation_at(preview.index);
+            if (current == nullptr || current->id != annotation_ids_[i]) {
                 return false;
             }
 
-            Annotation const moved =
-                Translate_annotation(entry.annotation_before, delta);
+            Annotation moved = Translate_annotation(preview.annotation_before, delta);
             if (*current != moved) {
                 changed = true;
             }
-            entry.annotation_after = moved;
+            preview.annotation_after = std::move(moved);
         }
 
         if (!changed) {
             return false;
         }
 
-        for (Entry const &entry : entries_) {
-            host.Update_annotation_at(entry.index, entry.annotation_after,
-                                      selection_ids_);
+        std::vector<AnnotationBatchUpdate> updates;
+        updates.reserve(previews_.size());
+        for (AnnotationEditPreview const &preview : previews_) {
+            updates.push_back(
+                AnnotationBatchUpdate{preview.index, preview.annotation_after});
         }
+        host.Update_annotations_batch(updates, selection_ids_);
         return true;
     }
 
@@ -444,15 +451,15 @@ class SelectionMoveEditInteraction final : public IAnnotationEditInteraction {
     [[nodiscard]] std::vector<AnnotationEditCommandData>
     Commit_all() noexcept override {
         std::vector<AnnotationEditCommandData> commands = {};
-        commands.reserve(entries_.size());
-        for (Entry const &entry : entries_) {
-            if (entry.annotation_after == entry.annotation_before) {
+        commands.reserve(previews_.size());
+        for (AnnotationEditPreview const &preview : previews_) {
+            if (preview.annotation_after == preview.annotation_before) {
                 continue;
             }
             commands.push_back(AnnotationEditCommandData{
-                .index = entry.index,
-                .annotation_before = entry.annotation_before,
-                .annotation_after = entry.annotation_after,
+                .index = preview.index,
+                .annotation_before = preview.annotation_before,
+                .annotation_after = preview.annotation_after,
                 .selection_before = selection_ids_,
                 .selection_after = selection_ids_,
                 .description = "Move annotations",
@@ -462,56 +469,48 @@ class SelectionMoveEditInteraction final : public IAnnotationEditInteraction {
     }
 
     [[nodiscard]] bool Cancel(IAnnotationEditInteractionHost &host) override {
-        if (entries_.empty()) {
+        if (previews_.empty()) {
             return false;
         }
 
         bool changed = false;
-        for (Entry &entry : entries_) {
-            Annotation const *const current = host.Annotation_at(entry.index);
-            if (current == nullptr || current->id != entry.annotation_id) {
+        for (size_t i = 0; i < previews_.size(); ++i) {
+            AnnotationEditPreview &preview = previews_[i];
+            Annotation const *const current = host.Annotation_at(preview.index);
+            if (current == nullptr || current->id != annotation_ids_[i]) {
                 return false;
             }
-            if (*current != entry.annotation_before) {
+            if (*current != preview.annotation_before) {
                 changed = true;
             }
-            entry.annotation_after = entry.annotation_before;
+            preview.annotation_after = preview.annotation_before;
         }
 
         if (!changed) {
             return false;
         }
 
-        for (Entry const &entry : entries_) {
-            host.Update_annotation_at(entry.index, entry.annotation_before,
-                                      selection_ids_);
+        std::vector<AnnotationBatchUpdate> updates;
+        updates.reserve(previews_.size());
+        for (AnnotationEditPreview const &preview : previews_) {
+            updates.push_back(
+                AnnotationBatchUpdate{preview.index, preview.annotation_before});
         }
+        host.Update_annotations_batch(updates, selection_ids_);
         return true;
     }
 
     [[nodiscard]] bool Is_move_drag() const noexcept override { return true; }
 
-    [[nodiscard]] std::vector<AnnotationEditPreview>
+    [[nodiscard]] std::span<const AnnotationEditPreview>
     Previews() const noexcept override {
-        std::vector<AnnotationEditPreview> previews = {};
-        previews.reserve(entries_.size());
-        for (Entry const &entry : entries_) {
-            previews.push_back(
-                {entry.index, entry.annotation_before, entry.annotation_after});
-        }
-        return previews;
+        return previews_;
     }
 
   private:
-    struct Entry final {
-        uint64_t annotation_id = 0;
-        size_t index = 0;
-        Annotation annotation_before = {};
-        Annotation annotation_after = {};
-    };
-
     AnnotationSelection selection_ids_ = {};
-    std::vector<Entry> entries_ = {};
+    std::vector<uint64_t> annotation_ids_ = {};
+    std::vector<AnnotationEditPreview> previews_ = {};
     PointPx drag_start_ = {};
 };
 

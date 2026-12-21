@@ -30,11 +30,24 @@ class D2DTextLayoutEngine final : public core::ITextLayoutEngine {
     void Rasterize_bubble(core::BubbleAnnotation &annotation) override;
 
   private:
+    struct CachedDraftLayout final {
+        core::TextAnnotationBaseStyle base_style = {};
+        std::vector<core::TextRun> runs = {};
+        std::wstring flattened_text = {};
+        Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    };
+
+    [[nodiscard]] bool
+    Ensure_cached_draft_layout(core::TextAnnotationBaseStyle const &base_style,
+                               std::span<const core::TextRun> runs);
+
     static constexpr float kDefaultTargetDpi = 96.0f;
     ID2D1Factory *d2d_factory_ = nullptr;
     IDWriteFactory *dwrite_factory_ = nullptr;
     std::array<std::wstring, 4> font_families_ = {};
     float target_dpi_ = kDefaultTargetDpi;
+    CachedDraftLayout cached_draft_layout_ = {};
 };
 
 } // namespace greenflame

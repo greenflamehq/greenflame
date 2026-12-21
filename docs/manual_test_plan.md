@@ -2850,3 +2850,56 @@ gesture to `%TEMP%\greenflame-debug.log`.
 - Expected:
   - Oversized rich clipboard payloads are rejected cleanly without locking the system clipboard.
   - Pinned zoom stops cleanly at the surface size limit without corrupting or wedging the pin window.
+
+## Performance Regressions
+
+### GF-MAN-PERF-001 - Deleted Config Directory Does Not Spin CPU
+
+- Priority: `P0`
+- Run on: `ENV-A`
+- Steps:
+  1. Launch `greenflame.exe` in tray mode and verify idle CPU usage in Task Manager is ~0%.
+  2. Delete the `%USERPROFILE%\.config\greenflame` directory while greenflame is running.
+  3. Observe greenflame's CPU usage in Task Manager for 10 seconds, then exit cleanly from the tray.
+- Expected:
+  - CPU usage stays near 0% (no busy-wait loop on an invalidated directory-change handle).
+  - The tray icon remains responsive and exits cleanly.
+
+### GF-MAN-PERF-002 - Async Ctrl-Hover WGC Preview Responsiveness And Cleanup
+
+- Priority: `P0`
+- Run on: `ENV-A`, `ENV-B`
+- Steps:
+  1. Open 4+ overlapping windows (including a large 4K or partially obscured window).
+  2. Start interactive capture, hold `Ctrl`, and sweep the cursor rapidly across all windows without pausing.
+  3. Pause over one partially obscured window until its lifted preview appears, then release `Ctrl` without clicking.
+  4. Hold `Ctrl` over a window and immediately `Ctrl`-click before the lifted preview appears.
+- Expected:
+  - Sweeping the cursor with `Ctrl` held stays smooth and responsive with no UI freeze.
+  - Pausing over a window lifts it cleanly; releasing `Ctrl` immediately drops the preview and releases its captured bitmap memory.
+  - Fast `Ctrl`-click still captures and commits the target window cleanly.
+
+### GF-MAN-PERF-003 - Multi-Monitor Mixed-Refresh Overlay Smoothness
+
+- Priority: `P1`
+- Run on: `ENV-B` (ideally with one high-refresh monitor such as 144 Hz and one 60 Hz monitor)
+- Steps:
+  1. Start interactive capture across both monitors and commit a region on the higher-refresh monitor.
+  2. Draw freehand strokes, move annotations, move cursor previews, and type in a text annotation on the active monitor.
+- Expected:
+  - Interaction on the active monitor remains smooth and is not throttled by the untouched monitor.
+  - Both monitors display accurate pixels when selection or edits span across the monitor seam.
+
+### GF-MAN-PERF-004 - Pinned Image Window Focus And Opacity Fast Paths
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Pin a large (e.g. 4K or zoomed) capture to the desktop.
+  2. Repeatedly click between the pinned window and another window to toggle active focus.
+  3. Adjust pinned window opacity rapidly with `Ctrl + Mouse Wheel` (or opacity hotkeys).
+  4. Copy the unrotated pinned image to the clipboard and verify its pixels in Paint.
+- Expected:
+  - Toggling focus updates the halo cleanly with no visible stutter or image resampling flicker.
+  - Changing opacity updates smoothly without lag or GDI handle growth.
+  - Copying an unrotated pin preserves exact pixel content.

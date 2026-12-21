@@ -445,7 +445,7 @@ TEST(annotation_hit_test, AnnotationHitsPoint_TextWithInvalidBitmapLayoutMisses)
         Annotation text = Make_text(15, {40, 50}, RectPx::From_ltrb(40, 50, 42, 52),
                                     std::vector<uint8_t>(16u, 0xFF));
         auto &text_data = std::get<TextAnnotation>(text.data);
-        text_data.premultiplied_bgra.resize(8u);
+        text_data.premultiplied_bgra.Assign(8u, 0xFF);
 
         EXPECT_FALSE(Annotation_hits_point(text, {41, 51}));
     }

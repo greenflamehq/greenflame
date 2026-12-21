@@ -544,7 +544,7 @@ void TextEditController::On_pointer_release(PointPx cursor) {
 
 TextAnnotation TextEditController::Commit() const {
     TextAnnotation annotation = draft_annotation_;
-    annotation.premultiplied_bgra.clear();
+    annotation.premultiplied_bgra.Clear();
     annotation.bitmap_width_px = 0;
     annotation.bitmap_height_px = 0;
     annotation.bitmap_row_bytes = 0;
@@ -560,7 +560,7 @@ void TextEditController::Rebuild_layout() {
     draft_annotation_.bitmap_width_px = 0;
     draft_annotation_.bitmap_height_px = 0;
     draft_annotation_.bitmap_row_bytes = 0;
-    draft_annotation_.premultiplied_bgra.clear();
+    draft_annotation_.premultiplied_bgra.Clear();
 
     if (layout_engine_ != nullptr) {
         layout_ = layout_engine_->Build_draft_layout(buffer_, origin_);
@@ -570,9 +570,20 @@ void TextEditController::Rebuild_layout() {
     draft_annotation_.visual_bounds = layout_.visual_bounds;
 
     if (spell_check_service_ != nullptr) {
-        spell_errors_ = spell_check_service_->Check(Flatten_text(buffer_.runs));
+        std::wstring flattened = Flatten_text(buffer_.runs);
+        if (!has_spell_checked_text_ || flattened != last_spell_checked_text_) {
+            if (flattened.empty()) {
+                spell_errors_.clear();
+            } else {
+                spell_errors_ = spell_check_service_->Check(flattened);
+            }
+            last_spell_checked_text_ = std::move(flattened);
+            has_spell_checked_text_ = true;
+        }
     } else {
         spell_errors_.clear();
+        last_spell_checked_text_.clear();
+        has_spell_checked_text_ = false;
     }
 }
 
@@ -606,19 +617,37 @@ void TextEditController::Replace_selection_with_text(std::wstring_view text,
                          code_units.begin() + static_cast<std::ptrdiff_t>(erase_end));
     }
 
-    for (wchar_t const code_unit : text) {
-        StyledCodeUnit const inserted{code_unit, buffer_.typing_style.flags};
-        if (allow_overwrite && buffer_.overwrite_mode && !had_selection &&
-            code_unit != L'\n' &&
-            insert_offset < static_cast<int32_t>(code_units.size()) &&
-            code_units[static_cast<size_t>(insert_offset)].code_unit != L'\n') {
-            code_units[static_cast<size_t>(insert_offset)] = inserted;
-        } else {
-            code_units.insert(code_units.begin() +
-                                  static_cast<std::ptrdiff_t>(insert_offset),
-                              inserted);
+    bool const can_overwrite =
+        allow_overwrite && buffer_.overwrite_mode && !had_selection;
+    if (!can_overwrite) {
+        std::vector<StyledCodeUnit> inserted_units;
+        inserted_units.reserve(text.size());
+        for (wchar_t const code_unit : text) {
+            inserted_units.push_back(
+                StyledCodeUnit{code_unit, buffer_.typing_style.flags});
         }
-        ++insert_offset;
+        code_units.insert(code_units.begin() +
+                              static_cast<std::ptrdiff_t>(insert_offset),
+                          inserted_units.begin(), inserted_units.end());
+        insert_offset += static_cast<int32_t>(inserted_units.size());
+    } else {
+        std::vector<StyledCodeUnit> result;
+        result.reserve(code_units.size() + text.size());
+        result.insert(result.end(), code_units.begin(),
+                      code_units.begin() + static_cast<std::ptrdiff_t>(insert_offset));
+        size_t read_pos = static_cast<size_t>(insert_offset);
+        for (wchar_t const code_unit : text) {
+            result.push_back(StyledCodeUnit{code_unit, buffer_.typing_style.flags});
+            if (code_unit != L'\n' && read_pos < code_units.size() &&
+                code_units[read_pos].code_unit != L'\n') {
+                ++read_pos;
+            }
+        }
+        insert_offset = static_cast<int32_t>(result.size());
+        result.insert(result.end(),
+                      code_units.begin() + static_cast<std::ptrdiff_t>(read_pos),
+                      code_units.end());
+        code_units = std::move(result);
     }
 
     buffer_.runs = Collapse_runs(code_units);

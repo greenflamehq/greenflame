@@ -114,7 +114,7 @@ void Expect_patches_equal(std::span<const AnnotationPreviewPatch> actual,
 
 [[nodiscard]] uint8_t const *Raster_data(AnnotationPreviewPatch const &patch) {
     return std::get<ObfuscateAnnotation>(patch.annotation.data)
-        .premultiplied_bgra.data();
+        .premultiplied_bgra.Data();
 }
 
 // A rectangle under an obfuscate, a second rectangle off it, and the obfuscate.

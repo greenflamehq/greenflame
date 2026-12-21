@@ -41,6 +41,14 @@ bool BubbleAnnotationTool::On_pointer_move(IAnnotationToolHost &host, PointPx cu
         return false;
     }
     cursor_ = cursor;
+    if (draft_annotation_cache_.has_value()) {
+        if (auto *const bubble =
+                std::get_if<BubbleAnnotation>(&draft_annotation_cache_->data);
+            bubble != nullptr) {
+            bubble->center = cursor_;
+            return true;
+        }
+    }
     draft_annotation_cache_ = host.Build_bubble_annotation(cursor_);
     // The draft changed even when it could not be built (it is gone now).
     return true;

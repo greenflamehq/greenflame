@@ -214,23 +214,39 @@ Find_next_num_for_pattern(std::wstring_view pattern, FilenamePatternContext cons
                           std::vector<std::wstring> const &existing_filenames) {
     if (!Pattern_uses_num(pattern)) return 1;
 
+    auto to_lower = [](std::wstring_view s) {
+        std::wstring lowered;
+        lowered.reserve(s.size());
+        for (wchar_t const ch : s) {
+            lowered.push_back(static_cast<wchar_t>(std::towlower(ch)));
+        }
+        return lowered;
+    };
+
+    std::unordered_set<std::wstring> existing_lower;
+    existing_lower.reserve(existing_filenames.size());
+    for (std::wstring const &existing : existing_filenames) {
+        existing_lower.insert(to_lower(existing));
+    }
+
     static constexpr std::wstring_view kExtensions[] = {L".png", L".jpg", L".jpeg",
                                                         L".bmp"};
     FilenamePatternContext trial_ctx = ctx;
+    std::wstring probe;
     for (unsigned num = 1;; ++num) {
         trial_ctx.incrementing_number = num;
-        std::wstring const candidate = Expand_filename_pattern(pattern, trial_ctx);
+        std::wstring const candidate_lower =
+            to_lower(Expand_filename_pattern(pattern, trial_ctx));
         bool found = false;
-        for (std::wstring const &existing : existing_filenames) {
-            for (std::wstring_view ext : kExtensions) {
-                std::wstring with_ext = candidate;
-                with_ext += ext;
-                if (Equals_no_case(existing, with_ext)) {
-                    found = true;
-                    break;
-                }
+        for (std::wstring_view const ext : kExtensions) {
+            probe.clear();
+            probe.reserve(candidate_lower.size() + ext.size());
+            probe.append(candidate_lower);
+            probe.append(ext);
+            if (existing_lower.contains(probe)) {
+                found = true;
+                break;
             }
-            if (found) break;
         }
         if (!found) return num;
     }

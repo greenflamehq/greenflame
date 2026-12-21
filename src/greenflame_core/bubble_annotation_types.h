@@ -18,7 +18,7 @@ struct BubbleAnnotation final {
     int32_t bitmap_width_px = 0;
     int32_t bitmap_height_px = 0;
     int32_t bitmap_row_bytes = 0;
-    std::vector<uint8_t> premultiplied_bgra = {};
+    SharedPixelBuffer premultiplied_bgra = {};
 
     bool operator==(BubbleAnnotation const &) const noexcept = default;
 };

@@ -73,14 +73,14 @@ Annotation Make_text(uint64_t id, PointPx origin, RectPx visual_bounds,
     text_annotation.bitmap_width_px = visual_bounds.Width();
     text_annotation.bitmap_height_px = visual_bounds.Height();
     text_annotation.bitmap_row_bytes = text_annotation.bitmap_width_px * 4;
-    text_annotation.premultiplied_bgra.assign(
+    std::vector<uint8_t> pixels(
         static_cast<size_t>(text_annotation.bitmap_row_bytes) *
             static_cast<size_t>(text_annotation.bitmap_height_px),
         0);
-    for (size_t index = 3; index < text_annotation.premultiplied_bgra.size();
-         index += 4) {
-        text_annotation.premultiplied_bgra[index] = 255;
+    for (size_t index = 3; index < pixels.size(); index += 4) {
+        pixels[index] = 255;
     }
+    text_annotation.premultiplied_bgra.Assign(std::move(pixels));
 
     annotation.data = std::move(text_annotation);
     return annotation;
@@ -137,7 +137,7 @@ struct RecordingObfuscateSourceProvider final : public IObfuscateSourceProvider 
             if (ObfuscateAnnotation const *const obfuscate =
                     std::get_if<ObfuscateAnnotation>(&annotation.data);
                 obfuscate != nullptr) {
-                for (uint8_t const byte : obfuscate->premultiplied_bgra) {
+                for (uint8_t const byte : obfuscate->premultiplied_bgra.Span()) {
                     hash = hash * 31u + byte;
                 }
             }
@@ -189,7 +189,7 @@ struct RecordingObfuscateSourceProvider final : public IObfuscateSourceProvider 
 [[nodiscard]] uint32_t Obfuscate_bitmap_signature(Annotation const &annotation) {
     ObfuscateAnnotation const &obfuscate =
         std::get<ObfuscateAnnotation>(annotation.data);
-    if (obfuscate.premultiplied_bgra.size() < 4u) {
+    if (obfuscate.premultiplied_bgra.Size() < 4u) {
         return 0;
     }
     return static_cast<uint32_t>(obfuscate.premultiplied_bgra[0]) |
@@ -1288,7 +1288,7 @@ TEST(annotation_controller, ObfuscateTool_BuildsCommittedBitmapFromSourceProvide
     EXPECT_EQ(obfuscate.block_size, 6);
     EXPECT_EQ(obfuscate.bitmap_width_px, 21);
     EXPECT_EQ(obfuscate.bitmap_height_px, 31);
-    EXPECT_FALSE(obfuscate.premultiplied_bgra.empty());
+    EXPECT_FALSE(obfuscate.premultiplied_bgra.Empty());
 }
 
 TEST(annotation_controller,
@@ -1973,7 +1973,7 @@ TEST(annotation_controller,
     EXPECT_TRUE(controller.On_pointer_move({90, 100}));
 
     EXPECT_EQ(controller.Active_annotation_edit_preview(), std::nullopt);
-    std::vector<AnnotationEditPreview> const previews =
+    std::span<const AnnotationEditPreview> const previews =
         controller.Active_annotation_edit_previews();
     ASSERT_EQ(previews.size(), 2u);
     EXPECT_EQ(previews[0].index, 0u);
@@ -2631,4 +2631,24 @@ TEST(annotation_controller, UndoRedo_RebuildRestoredAndReachedObfuscatesOnly) {
         EXPECT_EQ(controller.Annotations()[3], before[3]);
         Expect_same_as_full_rebuild(controller);
     }
+}
+
+TEST(annotation_controller, EditRelease_TwoOverlappingMovedObfuscatesEachBuiltOnce) {
+    AnnotationController controller;
+    RecordingObfuscateSourceProvider source_provider;
+    UndoStack undo_stack;
+    Insert_rebuild_scene(controller, source_provider);
+
+    // Select both overlapping obfuscates A (id 2, index 1) and C (id 3, index 2) and
+    // drag them together. Each must be rebuilt once in ascending z-order, not twice.
+    ASSERT_TRUE(controller.Set_selected_annotations(std::array<uint64_t, 2>{2, 3}));
+    ASSERT_TRUE(controller.Begin_annotation_edit(
+        AnnotationEditTarget{0, AnnotationEditTargetKind::SelectionBody}, {60, 60}));
+    EXPECT_TRUE(controller.On_pointer_move({64, 64}));
+
+    size_t const from = source_provider.requests.size();
+    ASSERT_TRUE(controller.On_primary_release(undo_stack));
+    EXPECT_EQ(Requested_bounds(source_provider, from),
+              (std::vector<RectPx>{Shifted(kRebuildA, 4), Shifted(kRebuildC, 4)}));
+    Expect_same_as_full_rebuild(controller);
 }

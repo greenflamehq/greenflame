@@ -1,6 +1,7 @@
 #pragma once
 
 #include "greenflame_core/rect_px.h"
+#include "greenflame_core/shared_pixel_buffer.h"
 
 namespace greenflame::core {
 
@@ -115,7 +116,7 @@ struct TextAnnotation final {
     int32_t bitmap_width_px = 0;
     int32_t bitmap_height_px = 0;
     int32_t bitmap_row_bytes = 0;
-    std::vector<uint8_t> premultiplied_bgra = {};
+    SharedPixelBuffer premultiplied_bgra = {};
 
     bool operator==(TextAnnotation const &) const noexcept = default;
 };

@@ -9,6 +9,7 @@ namespace greenflame::core {
 namespace {
 constexpr int32_t kSnapThresholdPx = 10;
 constexpr int32_t kAnnotationSelectionDragThresholdPx = 4;
+constexpr int kDefaultOverlayUndoLimit = 100;
 
 [[nodiscard]] RectPx Virtual_desktop_bounds_from_monitors(
     std::span<const MonitorWithBounds> monitors) noexcept {
@@ -112,7 +113,9 @@ void OverlaySessionData::Reset_for_session() {
 void OverlayController::Reset_for_session(std::vector<MonitorWithBounds> monitors) {
     state_.Reset_for_session();
     last_pointer_mods_ = {};
+    last_history_step_changed_annotations_ = false;
     undo_stack_.Clear();
+    undo_stack_.Set_undo_limit(kDefaultOverlayUndoLimit);
     annotation_controller_.Reset_for_session();
     state_.cached_monitors = std::move(monitors);
     state_.vertical_edges.reserve(128);
@@ -166,6 +169,10 @@ PointPx OverlayController::Clamp_annotation_cursor_to_visible_selection(
     clamped.x = std::clamp(clamped.x, selection.left, selection.right - 1);
     clamped.y = std::clamp(clamped.y, selection.top, selection.bottom - 1);
     return clamped;
+}
+
+OverlayController::OverlayController() {
+    undo_stack_.Set_undo_limit(kDefaultOverlayUndoLimit);
 }
 
 OverlayController::OverlayController(std::vector<MonitorWithBounds> monitors) {
@@ -225,16 +232,23 @@ bool OverlayController::Redo() { return Step_history(true); }
 // that rebuild saw the step's final annotations and no second pass is needed.
 // A failure sets Obfuscate_rebuild_failed(); the window then closes the overlay.
 bool OverlayController::Step_history(bool redo) {
+    last_history_step_changed_annotations_ = false;
     if (Is_manipulating()) {
         return false;
+    }
+    if (redo ? !undo_stack_.Can_redo() : !undo_stack_.Can_undo()) {
+        return true;
     }
     std::vector<Annotation> const before(annotation_controller_.Annotations().begin(),
                                          annotation_controller_.Annotations().end());
     uint64_t const full_recomputes =
         annotation_controller_.Full_obfuscate_recompute_count();
     redo ? undo_stack_.Redo() : undo_stack_.Undo();
+    bool const annotations_changed =
+        !std::ranges::equal(before, annotation_controller_.Annotations());
+    last_history_step_changed_annotations_ = annotations_changed;
     if (annotation_controller_.Full_obfuscate_recompute_count() == full_recomputes &&
-        !std::ranges::equal(before, annotation_controller_.Annotations())) {
+        annotations_changed) {
         (void)annotation_controller_.Recompute_obfuscates_changed_since(before);
     }
     return true;
@@ -434,8 +448,8 @@ void OverlayController::Cancel_text_draft() {
     annotation_controller_.Cancel_text_draft();
 }
 
-std::vector<AnnotationEditPreview>
-OverlayController::Active_annotation_edit_previews() const {
+std::span<const AnnotationEditPreview>
+OverlayController::Active_annotation_edit_previews() const noexcept {
     return annotation_controller_.Active_annotation_edit_previews();
 }
 

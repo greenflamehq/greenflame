@@ -234,7 +234,7 @@ void Draw_halo(Gdiplus::Graphics &graphics, Gdiplus::RectF image_rect, bool acti
 [[nodiscard]] bool Draw_transformed_capture(Gdiplus::Graphics &graphics,
                                             greenflame::GdiCaptureResult const &capture,
                                             Gdiplus::RectF image_rect,
-                                            int quarter_turns, BYTE opacity_alpha) {
+                                            int quarter_turns) {
     Gdiplus::Bitmap source_bitmap(capture.bitmap, nullptr);
     if (source_bitmap.GetLastStatus() != Gdiplus::Ok) {
         return false;
@@ -247,18 +247,6 @@ void Draw_halo(Gdiplus::Graphics &graphics, Gdiplus::RectF image_rect, bool acti
         draw_height = image_rect.Width;
     }
 
-    Gdiplus::ImageAttributes image_attributes;
-    float const alpha = static_cast<float>(opacity_alpha) / static_cast<float>(255);
-    Gdiplus::ColorMatrix const color_matrix = {{
-        {1.f, 0.f, 0.f, 0.f, 0.f},
-        {0.f, 1.f, 0.f, 0.f, 0.f},
-        {0.f, 0.f, 1.f, 0.f, 0.f},
-        {0.f, 0.f, 0.f, alpha, 0.f},
-        {0.f, 0.f, 0.f, 0.f, 1.f},
-    }};
-    image_attributes.SetColorMatrix(&color_matrix, Gdiplus::ColorMatrixFlagsDefault,
-                                    Gdiplus::ColorAdjustTypeBitmap);
-
     float const center_x = image_rect.X + (image_rect.Width * 0.5f);
     float const center_y = image_rect.Y + (image_rect.Height * 0.5f);
     graphics.TranslateTransform(center_x, center_y);
@@ -266,12 +254,17 @@ void Draw_halo(Gdiplus::Graphics &graphics, Gdiplus::RectF image_rect, bool acti
         static_cast<Gdiplus::REAL>(quarter_turns * kDegreesPerQuarterTurn));
     Gdiplus::RectF draw_rect(-(draw_width * 0.5f), -(draw_height * 0.5f), draw_width,
                              draw_height);
-    graphics.DrawImage(&source_bitmap, draw_rect, 0.f, 0.f,
-                       static_cast<Gdiplus::REAL>(capture.width),
-                       static_cast<Gdiplus::REAL>(capture.height), Gdiplus::UnitPixel,
-                       &image_attributes);
+    graphics.DrawImage(
+        &source_bitmap, draw_rect, 0.f, 0.f, static_cast<Gdiplus::REAL>(capture.width),
+        static_cast<Gdiplus::REAL>(capture.height), Gdiplus::UnitPixel, nullptr);
     graphics.ResetTransform();
     return true;
+}
+
+[[nodiscard]] BYTE Opacity_alpha_from_percent(int opacity_percent) noexcept {
+    return static_cast<BYTE>(
+        std::clamp(opacity_percent, kMinOpacityPercent, kMaxOpacityPercent) * 255 /
+        100);
 }
 
 struct LayeredBitmapSurface final {
@@ -334,10 +327,6 @@ struct LayeredBitmapSurface final {
         if (old_bitmap == nullptr || old_bitmap == HGDI_ERROR) {
             return false;
         }
-
-        std::fill_n(static_cast<uint8_t *>(bits),
-                    static_cast<size_t>(row_bytes) * static_cast<size_t>(height),
-                    static_cast<uint8_t>(0));
         return true;
     }
 };
@@ -345,6 +334,17 @@ struct LayeredBitmapSurface final {
 } // namespace
 
 namespace greenflame {
+
+struct PinnedImageWindow::LayeredSurfaceCache final {
+    LayeredSurfaceCache() = default;
+    LayeredSurfaceCache(LayeredSurfaceCache const &) = delete;
+    LayeredSurfaceCache &operator=(LayeredSurfaceCache const &) = delete;
+
+    LayeredBitmapSurface surface = {};
+    int content_width = 0;
+    int content_height = 0;
+    bool valid = false;
+};
 
 PinnedImageWindow::PinnedImageWindow(IPinnedImageWindowEvents *events,
                                      core::AppConfig *config)
@@ -355,8 +355,11 @@ PinnedImageWindow::~PinnedImageWindow() {
         *alive_ = false;
     }
     Destroy();
+    Release_layered_surface();
     capture_.Free();
 }
+
+void PinnedImageWindow::Release_layered_surface() noexcept { surface_cache_.reset(); }
 
 bool PinnedImageWindow::Register_window_class(HINSTANCE hinstance) {
     WNDCLASSEXW window_class = {};
@@ -448,7 +451,9 @@ void PinnedImageWindow::Set_active(bool active) {
     }
 
     active_ = effective_active;
-    (void)Refresh_layered_window();
+    if (!Refresh_halo_only()) {
+        (void)Refresh_layered_window();
+    }
 }
 
 core::PointPx PinnedImageWindow::Current_window_center_screen() const noexcept {
@@ -460,6 +465,53 @@ core::PointPx PinnedImageWindow::Current_window_center_screen() const noexcept {
 
     return {window_rect.left + ((window_rect.right - window_rect.left) / 2),
             window_rect.top + ((window_rect.bottom - window_rect.top) / 2)};
+}
+
+bool PinnedImageWindow::Refresh_halo_only() {
+    if (!Is_open() || !Ensure_gdiplus() || !surface_cache_ || !surface_cache_->valid) {
+        return false;
+    }
+
+    LayeredBitmapSurface &surface = surface_cache_->surface;
+    Gdiplus::Bitmap canvas(surface.width, surface.height,
+                           static_cast<INT>(Row_bytes32(surface.width)),
+                           PixelFormat32bppPARGB, static_cast<BYTE *>(surface.bits));
+    if (canvas.GetLastStatus() != Gdiplus::Ok) {
+        return false;
+    }
+
+    Gdiplus::Graphics graphics(&canvas);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+
+    Gdiplus::RectF const image_rect(
+        static_cast<Gdiplus::REAL>(kHaloPaddingPx),
+        static_cast<Gdiplus::REAL>(kHaloPaddingPx),
+        static_cast<Gdiplus::REAL>(surface_cache_->content_width),
+        static_cast<Gdiplus::REAL>(surface_cache_->content_height));
+    // Redraw only the 8 px halo ring outside the cached image rect so focus/blur
+    // never re-resamples or overwrites the interior pixels.
+    graphics.SetClip(image_rect, Gdiplus::CombineModeExclude);
+    graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
+    Draw_halo(graphics, image_rect, active_);
+
+    POINT source_point = {0, 0};
+    SIZE surface_size = {surface.width, surface.height};
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, Opacity_alpha_from_percent(opacity_percent_),
+                           AC_SRC_ALPHA};
+    return UpdateLayeredWindow(hwnd_, surface.screen_dc, nullptr, &surface_size,
+                               surface.memory_dc, &source_point, 0, &blend,
+                               ULW_ALPHA) != 0;
+}
+
+bool PinnedImageWindow::Refresh_opacity_only() noexcept {
+    if (!Is_open() || !surface_cache_ || !surface_cache_->valid) {
+        return false;
+    }
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, Opacity_alpha_from_percent(opacity_percent_),
+                           AC_SRC_ALPHA};
+    return UpdateLayeredWindow(hwnd_, nullptr, nullptr, nullptr, nullptr, nullptr, 0,
+                               &blend, ULW_ALPHA) != 0;
 }
 
 bool PinnedImageWindow::Refresh_layered_window(
@@ -496,14 +548,25 @@ bool PinnedImageWindow::Refresh_layered_window(
         }
     }
 
-    LayeredBitmapSurface surface;
-    if (!surface.Create(window_width, window_height)) {
-        return false;
+    bool const reuse_existing_surface = surface_cache_ != nullptr &&
+                                        surface_cache_->valid &&
+                                        surface_cache_->surface.width == window_width &&
+                                        surface_cache_->surface.height == window_height;
+    std::unique_ptr<LayeredSurfaceCache> next_cache;
+    LayeredSurfaceCache *cache = nullptr;
+    if (reuse_existing_surface) {
+        cache = surface_cache_.get();
+    } else {
+        next_cache = std::make_unique<LayeredSurfaceCache>();
+        if (!next_cache->surface.Create(window_width, window_height)) {
+            return false;
+        }
+        cache = next_cache.get();
     }
 
-    Gdiplus::Bitmap canvas(window_width, window_height,
-                           static_cast<INT>(Row_bytes32(window_width)),
-                           PixelFormat32bppPARGB, static_cast<BYTE *>(surface.bits));
+    Gdiplus::Bitmap canvas(
+        window_width, window_height, static_cast<INT>(Row_bytes32(window_width)),
+        PixelFormat32bppPARGB, static_cast<BYTE *>(cache->surface.bits));
     if (canvas.GetLastStatus() != Gdiplus::Ok) {
         return false;
     }
@@ -519,27 +582,45 @@ bool PinnedImageWindow::Refresh_layered_window(
                                     static_cast<Gdiplus::REAL>(content_width),
                                     static_cast<Gdiplus::REAL>(content_height));
     Draw_halo(graphics, image_rect, active_);
-    BYTE const opacity_alpha = static_cast<BYTE>(
-        std::clamp(opacity_percent_, kMinOpacityPercent, kMaxOpacityPercent) * 255 /
-        100);
     if (!Draw_transformed_capture(graphics, capture_, image_rect,
-                                  quarter_turns_clockwise_, opacity_alpha)) {
+                                  quarter_turns_clockwise_)) {
         return false;
     }
 
     POINT source_point = {0, 0};
     SIZE surface_size = {window_width, window_height};
     POINT target_point = {top_left.x, top_left.y};
-    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    BLENDFUNCTION blend = {AC_SRC_OVER, 0, Opacity_alpha_from_percent(opacity_percent_),
+                           AC_SRC_ALPHA};
 
-    return UpdateLayeredWindow(hwnd_, surface.screen_dc, &target_point, &surface_size,
-                               surface.memory_dc, &source_point, 0, &blend,
-                               ULW_ALPHA) != 0;
+    bool const updated =
+        UpdateLayeredWindow(hwnd_, cache->surface.screen_dc, &target_point,
+                            &surface_size, cache->surface.memory_dc, &source_point, 0,
+                            &blend, ULW_ALPHA) != 0;
+    if (!updated) {
+        return false;
+    }
+
+    cache->content_width = content_width;
+    cache->content_height = content_height;
+    cache->valid = true;
+    if (next_cache) {
+        surface_cache_ = std::move(next_cache);
+    }
+    return true;
 }
 
 bool PinnedImageWindow::Build_export_capture(GdiCaptureResult &out) const {
     out.Free();
-    if (!capture_.Is_valid() || !Ensure_gdiplus()) {
+    if (!capture_.Is_valid()) {
+        return false;
+    }
+
+    if (quarter_turns_clockwise_ == 0) {
+        return Crop_capture(capture_, 0, 0, capture_.width, capture_.height, out);
+    }
+
+    if (!Ensure_gdiplus()) {
         return false;
     }
 
@@ -570,7 +651,7 @@ bool PinnedImageWindow::Build_export_capture(GdiCaptureResult &out) const {
                                             static_cast<Gdiplus::REAL>(export_width),
                                             static_cast<Gdiplus::REAL>(export_height));
             ok = Draw_transformed_capture(graphics, capture_, image_rect,
-                                          quarter_turns_clockwise_, 255);
+                                          quarter_turns_clockwise_);
             SelectObject(memory_dc, old_bitmap);
         }
         DeleteDC(memory_dc);
@@ -732,7 +813,7 @@ void PinnedImageWindow::Adjust_opacity(int32_t delta_steps) {
 
     int const previous_opacity = opacity_percent_;
     opacity_percent_ = new_opacity;
-    if (!Refresh_layered_window()) {
+    if (!Refresh_opacity_only() && !Refresh_layered_window()) {
         opacity_percent_ = previous_opacity;
     }
 }
@@ -1004,6 +1085,7 @@ LRESULT PinnedImageWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_DESTROY:
         End_drag();
+        Release_layered_surface();
         return 0;
     default:
         return DefWindowProcW(hwnd_, msg, wparam, lparam);

@@ -71,6 +71,7 @@ class OverlayWindow final {
 
   private:
     void Rebuild_spell_check_service();
+    void Ensure_spell_check_service();
     enum class ToolbarButtonAction : uint8_t {
         SelectAnnotationTool,
         ToggleCapturedCursor,
@@ -85,6 +86,7 @@ class OverlayWindow final {
 
     struct OverlayResources;
     struct ObfuscateSourceProvider;
+    struct AsyncWgcPreviewWorker;
     class ModalScope;
 
     struct ToolbarButtonModel final {
@@ -275,8 +277,18 @@ class OverlayWindow final {
     [[nodiscard]] std::optional<HWND>
     Resolve_ctrl_preview_window(core::PointPx cursor_screen,
                                 std::optional<core::RectPx> &window_rect_screen) const;
+    [[nodiscard]] bool Adopt_ctrl_window_capture(HWND window,
+                                                 core::RectPx capture_rect_screen,
+                                                 GdiCaptureResult &captured_base);
+    void Request_ctrl_window_preview_async(HWND window,
+                                           core::RectPx capture_rect_screen);
+    void Clear_ctrl_window_preview_if_uncommitted();
+    void On_wgc_preview_ready_message(uint64_t seq);
     [[nodiscard]] bool Update_ctrl_window_preview(HWND window,
                                                   core::RectPx capture_rect_screen);
+    [[nodiscard]] bool
+    Ensure_ctrl_window_preview_ready(HWND window, core::RectPx capture_rect_screen);
+    void Shutdown_wgc_preview_worker() noexcept;
     [[nodiscard]] core::PointPx
     Update_pointer_state_from_current_input(core::OverlayModifierState mods);
     void Refresh_pointer_visual_overlays(core::PointPx cursor_client);
@@ -352,6 +364,7 @@ class OverlayWindow final {
     core::ObfuscatePatchCache obfuscate_patch_cache_ = {};
     // The provider's Source_generation() the committed obfuscates were built from.
     uint64_t obfuscate_source_generation_ = 0;
+    uint64_t pending_wgc_preview_seq_ = 0;
     // Timed visuals, in QPC ticks: their WM_TIMER starves while paints keep coming.
     core::AnimationStepClock selected_annotation_marquee_clock_ = {};
     core::AnimationStepClock caret_blink_clock_ = {};
@@ -360,6 +373,7 @@ class OverlayWindow final {
     std::unique_ptr<D2DOverlayResources> d2d_resources_;
     std::unique_ptr<D2DTextLayoutEngine> text_layout_engine_;
     std::unique_ptr<Win32SpellCheckService> spell_check_service_;
+    std::unique_ptr<AsyncWgcPreviewWorker> wgc_preview_worker_;
     std::vector<OverlaySurface> surfaces_ = {};
     std::vector<ToolbarButtonEntry> toolbar_buttons_;
     StrokeInput stroke_input_ = {};
@@ -397,6 +411,7 @@ class OverlayWindow final {
     bool debug_force_patch_failure_ = false;
 #endif
     bool testing_toolbar_ = false;
+    bool spell_check_ready_ = false;
     bool caret_blink_visible_ = true;
     bool selected_annotation_marquee_timer_running_ = false;
     bool suppress_next_lbutton_up_ = false;

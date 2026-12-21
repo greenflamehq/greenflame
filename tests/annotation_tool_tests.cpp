@@ -69,6 +69,7 @@ class RecordingAnnotationToolHost final : public IAnnotationToolHost {
 
     [[nodiscard]] std::optional<Annotation>
     Build_bubble_annotation(PointPx cursor) const override {
+        ++bubble_build_calls;
         if (!bubble_build_enabled) {
             return std::nullopt;
         }
@@ -135,6 +136,7 @@ class RecordingAnnotationToolHost final : public IAnnotationToolHost {
     int32_t obfuscate_block_size = 10;
     TextFontChoice bubble_font_choice = TextFontChoice::Sans;
     std::vector<Annotation> committed_annotations = {};
+    mutable size_t bubble_build_calls = 0;
 };
 
 } // namespace
@@ -478,7 +480,7 @@ TEST(annotation_tool, ObfuscateTool_UsesHostBlockSizeAndCommit) {
             std::get<ObfuscateAnnotation>(tool.Draft_annotation(host)->data);
         EXPECT_EQ(draft_obfuscate.bounds, (RectPx::From_ltrb(25, 35, 61, 71)));
         EXPECT_EQ(draft_obfuscate.block_size, 7);
-        EXPECT_TRUE(draft_obfuscate.premultiplied_bgra.empty());
+        EXPECT_TRUE(draft_obfuscate.premultiplied_bgra.Empty());
     }
 
     EXPECT_TRUE(tool.On_primary_release(host, undo_stack));
@@ -491,7 +493,7 @@ TEST(annotation_tool, ObfuscateTool_UsesHostBlockSizeAndCommit) {
             std::get<ObfuscateAnnotation>(host.committed_annotations[0].data);
         EXPECT_EQ(committed_obfuscate.bounds, (RectPx::From_ltrb(25, 35, 61, 71)));
         EXPECT_EQ(committed_obfuscate.block_size, 7);
-        EXPECT_FALSE(committed_obfuscate.premultiplied_bgra.empty());
+        EXPECT_FALSE(committed_obfuscate.premultiplied_bgra.Empty());
     }
 }
 
@@ -600,8 +602,10 @@ TEST(annotation_tool, BubbleTool_PointerMoveReportsChangeWhenDraftBuildFails) {
 
     EXPECT_TRUE(tool.On_primary_press(host, {30, 40}));
     ASSERT_NE(tool.Draft_annotation(host), nullptr);
+    // Invalidate the cached bubble bitmap (e.g. style changed), then simulate a
+    // failed rebuild on the next move: the draft is gone and the overlay must repaint.
+    tool.On_stroke_style_changed();
     host.bubble_build_enabled = false;
-    // The draft is gone: the overlay must repaint to remove it.
     EXPECT_TRUE(tool.On_pointer_move(host, {60, 70}));
     EXPECT_EQ(tool.Draft_annotation(host), nullptr);
 }
@@ -705,4 +709,38 @@ TEST(annotation_tool, FreehandTool_Straighten_ResetClearsStraightenedState) {
     EXPECT_TRUE(tool.On_pointer_move(host, {30, 40}));
     EXPECT_TRUE(tool.On_pointer_move(host, {50, 60}));
     EXPECT_EQ(tool.Draft_freehand_points().size(), 3u);
+}
+
+TEST(annotation_tool, BubbleTool_DragMovesCenterWithoutRebuildingBitmap) {
+    RecordingAnnotationToolHost host;
+    host.stroke_style.width_px = 32;
+    UndoStack undo_stack;
+    BubbleAnnotationTool tool;
+
+    ASSERT_TRUE(tool.On_primary_press(host, {100, 120}));
+    EXPECT_EQ(host.bubble_build_calls, 1u);
+    Annotation const *const initial_draft = tool.Draft_annotation(host);
+    ASSERT_NE(initial_draft, nullptr);
+    auto const &initial_bubble = std::get<BubbleAnnotation>(initial_draft->data);
+    uint8_t const *const initial_pixels = initial_bubble.premultiplied_bgra.Data();
+    ASSERT_NE(initial_pixels, nullptr);
+
+    EXPECT_TRUE(tool.On_pointer_move(host, {140, 160}));
+    EXPECT_TRUE(tool.On_pointer_move(host, {180, 200}));
+    EXPECT_TRUE(tool.On_pointer_move(host, {220, 240}));
+    EXPECT_EQ(host.bubble_build_calls, 1u);
+
+    Annotation const *const moved_draft = tool.Draft_annotation(host);
+    ASSERT_NE(moved_draft, nullptr);
+    auto const &moved_bubble = std::get<BubbleAnnotation>(moved_draft->data);
+    EXPECT_EQ(moved_bubble.center, (PointPx{220, 240}));
+    EXPECT_EQ(moved_bubble.premultiplied_bgra.Data(), initial_pixels);
+
+    EXPECT_TRUE(tool.On_primary_release(host, undo_stack));
+    EXPECT_EQ(host.bubble_build_calls, 1u);
+    ASSERT_EQ(host.committed_annotations.size(), 1u);
+    auto const &committed =
+        std::get<BubbleAnnotation>(host.committed_annotations[0].data);
+    EXPECT_EQ(committed.center, (PointPx{220, 240}));
+    EXPECT_EQ(committed.premultiplied_bgra.Data(), initial_pixels);
 }

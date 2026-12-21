@@ -60,6 +60,11 @@ struct AnnotationEditPreview final {
     constexpr bool operator==(AnnotationEditPreview const &) const noexcept = default;
 };
 
+struct AnnotationBatchUpdate final {
+    size_t index = 0;
+    Annotation annotation = {};
+};
+
 class IAnnotationEditInteractionHost {
   public:
     IAnnotationEditInteractionHost() = default;
@@ -76,6 +81,14 @@ class IAnnotationEditInteractionHost {
     virtual void
     Update_annotation_at(size_t index, Annotation annotation,
                          std::span<const uint64_t> selected_annotation_ids) = 0;
+    virtual void
+    Update_annotations_batch(std::span<const AnnotationBatchUpdate> updates,
+                             std::span<const uint64_t> selected_annotation_ids) {
+        for (AnnotationBatchUpdate const &update : updates) {
+            Update_annotation_at(update.index, update.annotation,
+                                 selected_annotation_ids);
+        }
+    }
 };
 
 class IAnnotationEditInteraction {
@@ -104,7 +117,8 @@ class IAnnotationEditInteraction {
     Active_handle() const noexcept {
         return std::nullopt;
     }
-    [[nodiscard]] virtual std::vector<AnnotationEditPreview> Previews() const noexcept {
+    [[nodiscard]] virtual std::span<const AnnotationEditPreview>
+    Previews() const noexcept {
         return {};
     }
 };

@@ -321,6 +321,35 @@ void D2DTextLayoutEngine::Set_font_families(std::array<std::wstring_view, 4> fam
                                              : families[index];
         font_families_[index].assign(family);
     }
+    cached_draft_layout_ = {};
+}
+
+bool D2DTextLayoutEngine::Ensure_cached_draft_layout(
+    core::TextAnnotationBaseStyle const &base_style,
+    std::span<const core::TextRun> runs) {
+    if (dwrite_factory_ == nullptr) {
+        return false;
+    }
+    if (cached_draft_layout_.layout && cached_draft_layout_.base_style == base_style &&
+        std::ranges::equal(cached_draft_layout_.runs, runs)) {
+        return true;
+    }
+
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    LayoutBuildData data{};
+    if (!Build_text_layout(dwrite_factory_, base_style, runs, font_families_, format,
+                           layout, data)) {
+        cached_draft_layout_ = {};
+        return false;
+    }
+
+    cached_draft_layout_.base_style = base_style;
+    cached_draft_layout_.runs.assign(runs.begin(), runs.end());
+    cached_draft_layout_.flattened_text = std::move(data.text);
+    cached_draft_layout_.format = std::move(format);
+    cached_draft_layout_.layout = std::move(layout);
+    return true;
 }
 
 void D2DTextLayoutEngine::Set_target_dpi(float dpi) noexcept {
@@ -392,13 +421,11 @@ D2DTextLayoutEngine::Build_draft_layout(core::TextDraftBuffer const &buf,
         return result;
     }
 
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    LayoutBuildData data{};
-    if (!Build_text_layout(dwrite_factory_, buf.base_style, buf.runs, font_families_,
-                           format, layout, data)) {
+    if (!Ensure_cached_draft_layout(buf.base_style, buf.runs)) {
         return result;
     }
+    IDWriteTextLayout *const layout = cached_draft_layout_.layout.Get();
+    std::wstring const &flattened_text = cached_draft_layout_.flattened_text;
 
     DWRITE_TEXT_METRICS metrics{};
     if (SUCCEEDED(layout->GetMetrics(&metrics))) {
@@ -452,8 +479,8 @@ D2DTextLayoutEngine::Build_draft_layout(core::TextDraftBuffer const &buf,
         int32_t overwrite_width = 1;
         int32_t const active_offset =
             std::clamp(buf.selection.active_utf16, 0, text_length);
-        if (active_offset < static_cast<int32_t>(data.text.size()) &&
-            data.text[static_cast<size_t>(active_offset)] != L'\n') {
+        if (active_offset < static_cast<int32_t>(flattened_text.size()) &&
+            flattened_text[static_cast<size_t>(active_offset)] != L'\n') {
             float next_x = caret_x;
             float next_y = caret_y;
             DWRITE_HIT_TEST_METRICS next_metrics{};
@@ -479,13 +506,10 @@ int32_t D2DTextLayoutEngine::Hit_test_point(core::TextDraftBuffer const &buf,
         return 0;
     }
 
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    LayoutBuildData data{};
-    if (!Build_text_layout(dwrite_factory_, buf.base_style, buf.runs, font_families_,
-                           format, layout, data)) {
+    if (!Ensure_cached_draft_layout(buf.base_style, buf.runs)) {
         return 0;
     }
+    IDWriteTextLayout *const layout = cached_draft_layout_.layout.Get();
 
     BOOL trailing_hit = FALSE;
     BOOL inside = FALSE;
@@ -510,13 +534,10 @@ int32_t D2DTextLayoutEngine::Move_vertical(core::TextDraftBuffer const &buf,
         return std::clamp(offset, 0, text_length);
     }
 
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    LayoutBuildData data{};
-    if (!Build_text_layout(dwrite_factory_, buf.base_style, buf.runs, font_families_,
-                           format, layout, data)) {
+    if (!Ensure_cached_draft_layout(buf.base_style, buf.runs)) {
         return std::clamp(offset, 0, text_length);
     }
+    IDWriteTextLayout *const layout = cached_draft_layout_.layout.Get();
 
     float caret_x = 0.0f;
     float caret_y = 0.0f;
@@ -604,14 +625,14 @@ bool D2DTextLayoutEngine::Prepare_for_cli(core::TextAnnotation &annotation) {
         metrics.widthIncludingTrailingWhitespace, metrics.height);
     Rasterize(annotation);
     return annotation.bitmap_width_px > 0 && annotation.bitmap_height_px > 0 &&
-           annotation.bitmap_row_bytes > 0 && !annotation.premultiplied_bgra.empty();
+           annotation.bitmap_row_bytes > 0 && !annotation.premultiplied_bgra.Empty();
 }
 
 void D2DTextLayoutEngine::Rasterize(core::TextAnnotation &annotation) {
     annotation.bitmap_width_px = 0;
     annotation.bitmap_height_px = 0;
     annotation.bitmap_row_bytes = 0;
-    annotation.premultiplied_bgra.clear();
+    annotation.premultiplied_bgra.Clear();
 
     if (d2d_factory_ == nullptr || dwrite_factory_ == nullptr ||
         annotation.visual_bounds.Is_empty() ||
@@ -689,31 +710,33 @@ void D2DTextLayoutEngine::Rasterize(core::TextAnnotation &annotation) {
     }
 
     WICRect rect = {0, 0, raster_width, raster_height};
+    std::vector<uint8_t> pixels;
     try {
-        annotation.premultiplied_bgra.resize(raster_total_bytes);
+        pixels.resize(raster_total_bytes);
     } catch (std::bad_alloc const &) {
-        annotation.premultiplied_bgra.clear();
+        annotation.premultiplied_bgra.Clear();
+        return;
+    }
+    hr = wic_bitmap->CopyPixels(&rect, static_cast<UINT>(raster_row_bytes),
+                                static_cast<UINT>(pixels.size()), pixels.data());
+    if (FAILED(hr)) {
+        annotation.bitmap_width_px = 0;
+        annotation.bitmap_height_px = 0;
+        annotation.bitmap_row_bytes = 0;
+        annotation.premultiplied_bgra.Clear();
         return;
     }
     annotation.bitmap_width_px = raster_width;
     annotation.bitmap_height_px = raster_height;
     annotation.bitmap_row_bytes = raster_row_bytes;
-    hr = wic_bitmap->CopyPixels(&rect, static_cast<UINT>(annotation.bitmap_row_bytes),
-                                static_cast<UINT>(annotation.premultiplied_bgra.size()),
-                                annotation.premultiplied_bgra.data());
-    if (FAILED(hr)) {
-        annotation.bitmap_width_px = 0;
-        annotation.bitmap_height_px = 0;
-        annotation.bitmap_row_bytes = 0;
-        annotation.premultiplied_bgra.clear();
-    }
+    annotation.premultiplied_bgra.Assign(std::move(pixels));
 }
 
 void D2DTextLayoutEngine::Rasterize_bubble(core::BubbleAnnotation &annotation) {
     annotation.bitmap_width_px = 0;
     annotation.bitmap_height_px = 0;
     annotation.bitmap_row_bytes = 0;
-    annotation.premultiplied_bgra.clear();
+    annotation.premultiplied_bgra.Clear();
 
     if (d2d_factory_ == nullptr || dwrite_factory_ == nullptr ||
         annotation.diameter_px <= 0) {
@@ -834,24 +857,26 @@ void D2DTextLayoutEngine::Rasterize_bubble(core::BubbleAnnotation &annotation) {
     }
 
     WICRect rect = {0, 0, d, d};
+    std::vector<uint8_t> pixels;
     try {
-        annotation.premultiplied_bgra.resize(bubble_total_bytes);
+        pixels.resize(bubble_total_bytes);
     } catch (std::bad_alloc const &) {
-        annotation.premultiplied_bgra.clear();
+        annotation.premultiplied_bgra.Clear();
+        return;
+    }
+    hr = wic_bitmap->CopyPixels(&rect, static_cast<UINT>(bubble_row_bytes),
+                                static_cast<UINT>(pixels.size()), pixels.data());
+    if (FAILED(hr)) {
+        annotation.bitmap_width_px = 0;
+        annotation.bitmap_height_px = 0;
+        annotation.bitmap_row_bytes = 0;
+        annotation.premultiplied_bgra.Clear();
         return;
     }
     annotation.bitmap_width_px = d;
     annotation.bitmap_height_px = d;
     annotation.bitmap_row_bytes = bubble_row_bytes;
-    hr = wic_bitmap->CopyPixels(&rect, static_cast<UINT>(annotation.bitmap_row_bytes),
-                                static_cast<UINT>(annotation.premultiplied_bgra.size()),
-                                annotation.premultiplied_bgra.data());
-    if (FAILED(hr)) {
-        annotation.bitmap_width_px = 0;
-        annotation.bitmap_height_px = 0;
-        annotation.bitmap_row_bytes = 0;
-        annotation.premultiplied_bgra.clear();
-    }
+    annotation.premultiplied_bgra.Assign(std::move(pixels));
 }
 
 } // namespace greenflame

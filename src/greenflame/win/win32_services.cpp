@@ -429,10 +429,10 @@ Save_bitmap_to_file(greenflame::GdiCaptureResult const &capture, std::wstring_vi
 template <typename T>
 [[nodiscard]] bool Is_rasterized_ready(T const &annotation) noexcept {
     return annotation.bitmap_width_px > 0 && annotation.bitmap_height_px > 0 &&
-           annotation.bitmap_row_bytes > 0 && !annotation.premultiplied_bgra.empty() &&
+           annotation.bitmap_row_bytes > 0 && !annotation.premultiplied_bgra.Empty() &&
            static_cast<size_t>(annotation.bitmap_row_bytes) *
                    static_cast<size_t>(annotation.bitmap_height_px) ==
-               annotation.premultiplied_bgra.size();
+               annotation.premultiplied_bgra.Size();
 }
 
 [[nodiscard]] greenflame::core::CaptureSaveResult Save_exact_source_capture_to_file(

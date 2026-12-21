@@ -148,20 +148,26 @@ TEST(obfuscate_raster, SameObfuscateRaster_RejectsOtherPixelsAtTheSameAddress) {
     EXPECT_TRUE(
         Is_same_obfuscate_raster(uploaded, Obfuscate_raster_identity(annotation)));
 
-    uint8_t const *const storage = annotation.premultiplied_bgra.data();
-    std::vector<uint8_t> const other =
-        Make_bitmap(2, 1, {RGB(11, 20, 30), RGB(40, 50, 60)}).premultiplied_bgra;
-    annotation.premultiplied_bgra.assign(other.begin(), other.end());
-    annotation.raster_hash = Hash_raster_pixels(annotation.premultiplied_bgra);
-    ASSERT_EQ(annotation.premultiplied_bgra.data(), storage);
-    EXPECT_FALSE(
-        Is_same_obfuscate_raster(uploaded, Obfuscate_raster_identity(annotation)));
+    // Same storage address with a different pixel hash must not match.
+    ObfuscateRasterIdentity modified = uploaded;
+    modified.hash ^= 1u;
+    EXPECT_FALSE(Is_same_obfuscate_raster(uploaded, modified));
 
-    // A copy elsewhere is another upload's business; a raster with no hash never
-    // matches.
+    // Copying shares the immutable pixel buffer in O(1) and keeps the same identity.
     ObfuscateAnnotation const copy = annotation;
+    EXPECT_EQ(copy.premultiplied_bgra.Data(), annotation.premultiplied_bgra.Data());
+    EXPECT_TRUE(Is_same_obfuscate_raster(Obfuscate_raster_identity(annotation),
+                                         Obfuscate_raster_identity(copy)));
+
+    // A separately allocated raster with the same pixel values has a distinct address.
+    ObfuscateAnnotation separate{};
+    Set_obfuscate_raster(separate,
+                         Make_bitmap(2, 1, {RGB(10, 20, 30), RGB(40, 50, 60)}));
+    EXPECT_NE(separate.premultiplied_bgra.Data(), annotation.premultiplied_bgra.Data());
     EXPECT_FALSE(Is_same_obfuscate_raster(Obfuscate_raster_identity(annotation),
-                                          Obfuscate_raster_identity(copy)));
+                                          Obfuscate_raster_identity(separate)));
+
+    // A raster with no hash never matches.
     annotation.raster_hash = 0;
     EXPECT_FALSE(Is_same_obfuscate_raster(Obfuscate_raster_identity(annotation),
                                           Obfuscate_raster_identity(annotation)));
@@ -320,6 +326,92 @@ TEST(obfuscate_raster, NoSourceAtAllDrawsNothing) {
     ASSERT_TRUE(raster.Is_valid());
     EXPECT_TRUE(std::ranges::all_of(raster.premultiplied_bgra,
                                     [](uint8_t value) { return value == 0; }));
+}
+
+TEST(obfuscate_raster, BlurMode_MatchesDirectReferenceWithPaddedRowBytes) {
+    constexpr int32_t width = 27;
+    constexpr int32_t height = 25;
+    constexpr int32_t row_padding = 16;
+    constexpr int32_t blur_radius = kObfuscateBlurRadiusPx;
+    constexpr int32_t blur_pass_pairs = 2;
+
+    BgraBitmap const packed = Make_noise(width, height);
+    BgraBitmap padded{
+        .width_px = width,
+        .height_px = height,
+        .row_bytes = width * 4 + row_padding,
+        .premultiplied_bgra = std::vector<uint8_t>(
+            static_cast<size_t>(width * 4 + row_padding) * static_cast<size_t>(height),
+            0xAAu),
+    };
+    for (int32_t y = 0; y < height; ++y) {
+        std::copy_n(packed.premultiplied_bgra.begin() +
+                        static_cast<ptrdiff_t>(Byte_offset(y, packed.row_bytes, 0)),
+                    static_cast<size_t>(width) * 4u,
+                    padded.premultiplied_bgra.begin() +
+                        static_cast<ptrdiff_t>(Byte_offset(y, padded.row_bytes, 0)));
+    }
+
+    // Direct reference: 2 horizontal+vertical truncated-window box blur pairs.
+    std::vector<uint8_t> ref = packed.premultiplied_bgra;
+    std::vector<uint8_t> tmp(ref.size(), 0);
+    int32_t const stride = width * 4;
+    for (int32_t pass = 0; pass < blur_pass_pairs; ++pass) {
+        for (int32_t y = 0; y < height; ++y) {
+            for (int32_t x = 0; x < width; ++x) {
+                int32_t const start_x = std::max(0, x - blur_radius);
+                int32_t const end_x = std::min(width - 1, x + blur_radius);
+                uint64_t const count = static_cast<uint64_t>(end_x - start_x) + 1u;
+                uint64_t b = 0;
+                uint64_t g = 0;
+                uint64_t r = 0;
+                for (int32_t sx = start_x; sx <= end_x; ++sx) {
+                    size_t const off = Byte_offset(y, stride, sx * 4);
+                    b += ref[off];
+                    g += ref[off + 1u];
+                    r += ref[off + 2u];
+                }
+                size_t const dst = Byte_offset(y, stride, x * 4);
+                tmp[dst] = static_cast<uint8_t>(b / count);
+                tmp[dst + 1u] = static_cast<uint8_t>(g / count);
+                tmp[dst + 2u] = static_cast<uint8_t>(r / count);
+                tmp[dst + 3u] = 255u;
+            }
+        }
+        for (int32_t y = 0; y < height; ++y) {
+            int32_t const start_y = std::max(0, y - blur_radius);
+            int32_t const end_y = std::min(height - 1, y + blur_radius);
+            uint64_t const count = static_cast<uint64_t>(end_y - start_y) + 1u;
+            for (int32_t x = 0; x < width; ++x) {
+                uint64_t b = 0;
+                uint64_t g = 0;
+                uint64_t r = 0;
+                for (int32_t sy = start_y; sy <= end_y; ++sy) {
+                    size_t const off = Byte_offset(sy, stride, x * 4);
+                    b += tmp[off];
+                    g += tmp[off + 1u];
+                    r += tmp[off + 2u];
+                }
+                size_t const dst = Byte_offset(y, stride, x * 4);
+                ref[dst] = static_cast<uint8_t>(b / count);
+                ref[dst + 1u] = static_cast<uint8_t>(g / count);
+                ref[dst + 2u] = static_cast<uint8_t>(r / count);
+                ref[dst + 3u] = 255u;
+            }
+        }
+    }
+
+    BgraBitmap const actual = Rasterize_obfuscate(padded, 1);
+    ASSERT_TRUE(actual.Is_valid());
+    ASSERT_EQ(actual.width_px, width);
+    ASSERT_EQ(actual.height_px, height);
+    for (int32_t y = 0; y < height; ++y) {
+        for (int32_t x = 0; x < width * 4; ++x) {
+            ASSERT_EQ(actual.premultiplied_bgra[Byte_offset(y, actual.row_bytes, x)],
+                      ref[Byte_offset(y, stride, x)])
+                << "y=" << y << " byte=" << x;
+        }
+    }
 }
 
 TEST(obfuscate_raster, SameObfuscateRaster_RejectsOtherDimensions) {

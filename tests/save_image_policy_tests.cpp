@@ -164,6 +164,29 @@ TEST(save_image_policy, Find_next_num_for_pattern_FindsGap) {
     EXPECT_EQ(Find_next_num_for_pattern(L"shot_${num}", ctx, files), 2);
 }
 
+TEST(save_image_policy, Find_next_num_for_pattern_HandlesLargeMixedCaseDirectory) {
+    FilenamePatternContext ctx{};
+    ctx.timestamp = {1, 1, 2026, 0, 0, 0};
+    constexpr int file_count = 4096;
+    constexpr int num_pad_width = 6;
+    std::vector<std::wstring> files;
+    files.reserve(static_cast<size_t>(file_count));
+    for (int i = 1; i <= file_count; ++i) {
+        std::wstring digits = std::to_wstring(i);
+        if (digits.size() < static_cast<size_t>(num_pad_width)) {
+            digits.insert(0, static_cast<size_t>(num_pad_width) - digits.size(), L'0');
+        }
+        if ((i % 3) == 0) {
+            files.push_back(L"SHOT_" + digits + L".JPEG");
+        } else if ((i % 2) == 0) {
+            files.push_back(L"shot_" + digits + L".BMP");
+        } else {
+            files.push_back(L"Shot_" + digits + L".png");
+        }
+    }
+    EXPECT_EQ(Find_next_num_for_pattern(L"shot_${num}", ctx, files), file_count + 1);
+}
+
 // --- Build_default_save_name (with default patterns) ---
 
 TEST(save_image_policy, Build_default_save_name_Region) {

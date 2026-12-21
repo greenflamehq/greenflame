@@ -110,6 +110,8 @@ class TextEditController final {
     DraftTextLayoutResult layout_ = {};
     TextAnnotation draft_annotation_ = {};
     std::vector<SpellError> spell_errors_ = {};
+    std::wstring last_spell_checked_text_ = {};
+    bool has_spell_checked_text_ = false;
     bool pointer_selecting_ = false;
 };
 

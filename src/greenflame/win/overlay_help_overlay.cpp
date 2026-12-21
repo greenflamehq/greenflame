@@ -134,6 +134,7 @@ OverlayHelpOverlay::OverlayHelpOverlay(core::OverlayHelpContent const *content)
 
 void OverlayHelpOverlay::Set_content(core::OverlayHelpContent const *content) noexcept {
     content_ = content;
+    cached_layout_ = {};
     if (!Has_content()) {
         Hide();
     }
@@ -195,8 +196,17 @@ bool OverlayHelpOverlay::Ensure_dwrite_formats(IDWriteFactory *dwrite) noexcept 
     if (!dwrite) {
         return false;
     }
-    if (dwrite_title_ && dwrite_body_ && dwrite_key_ && dwrite_section_) {
+    if (dwrite_formats_factory_ == dwrite && dwrite_title_ && dwrite_body_ &&
+        dwrite_key_ && dwrite_section_) {
         return true;
+    }
+    if (dwrite_formats_factory_ != dwrite) {
+        dwrite_title_.Reset();
+        dwrite_body_.Reset();
+        dwrite_key_.Reset();
+        dwrite_section_.Reset();
+        cached_layout_ = {};
+        dwrite_formats_factory_ = dwrite;
     }
 
     // Match the established overlay text sizing at 96 DPI.
@@ -235,56 +245,27 @@ bool OverlayHelpOverlay::Ensure_dwrite_formats(IDWriteFactory *dwrite) noexcept 
     return true;
 }
 
-bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite,
-                                   ID2D1SolidColorBrush *brush) noexcept {
-    if (!Is_visible() || !rt || !dwrite || !brush || !content_ ||
-        content_->sections.empty()) {
-        return false;
-    }
-    if (!Ensure_dwrite_formats(dwrite)) {
-        return false;
-    }
-
-    D2D1_SIZE_F const rt_size = overlay_size_;
-    float const w = rt_size.width;
-    float const h = rt_size.height;
-    if (w <= 0.f || h <= 0.f) {
-        return false;
-    }
-
-    D2D1_RECT_F const overlay_bounds =
-        Overlay_panel_bounds(rt_size, monitor_rect_client_);
-
-    float const ov_w = overlay_bounds.right - overlay_bounds.left;
-    float const ov_h = overlay_bounds.bottom - overlay_bounds.top;
-    float const panel_w = std::max(1.f, ov_w / 2.f);
-    float const panel_h =
-        Calculate_target_panel_height(*content_, std::max(1.f, ov_h / 2.f), ov_h);
-    float const panel_l = overlay_bounds.left + (ov_w - panel_w) / 2.f;
-    float panel_t = overlay_bounds.top + static_cast<float>(kPanelTopOffsetPx);
-    float const min_panel_t = overlay_bounds.top + greenflame::kOverlayPanelMarginPxF;
-    float const max_panel_t =
-        overlay_bounds.bottom - panel_h - greenflame::kOverlayPanelMarginPxF;
-    if (max_panel_t >= min_panel_t) {
-        panel_t = std::clamp(panel_t, min_panel_t, max_panel_t);
-    } else {
-        panel_t = overlay_bounds.top + std::max(0.f, (ov_h - panel_h) / 2.f);
-    }
-    float const panel_r = panel_l + panel_w;
-    float const panel_b = panel_t + panel_h;
-
-    if (panel_w < static_cast<float>(kMinPanelWidthPx) ||
-        panel_h < static_cast<float>(kMinPanelHeightPx)) {
+bool OverlayHelpOverlay::Ensure_cached_layout(IDWriteFactory *dwrite, float panel_w,
+                                              float panel_h) noexcept {
+    auto const same_float = [](float a, float b) noexcept {
+        return !(a < b) && !(a > b);
+    };
+    if (cached_layout_.content == content_ && cached_layout_.dwrite == dwrite &&
+        same_float(cached_layout_.panel_w, panel_w) &&
+        same_float(cached_layout_.panel_h, panel_h) && !cached_layout_.items.empty()) {
         return true;
     }
 
-    Paint_overlay_panel_chrome(rt, brush, overlay_bounds,
-                               D2D1::RectF(panel_l, panel_t, panel_r, panel_b));
+    CachedLayout built{};
+    built.content = content_;
+    built.dwrite = dwrite;
+    built.panel_w = panel_w;
+    built.panel_h = panel_h;
 
-    float const content_l = panel_l + kHelpPanelSidePaddingPxF;
-    float const content_r = panel_r - kHelpPanelSidePaddingPxF;
+    float const content_l = kHelpPanelSidePaddingPxF;
+    float const content_r = panel_w - kHelpPanelSidePaddingPxF;
     float const content_w = content_r - content_l;
-    float const top_row = panel_t + kHelpTitleTopPaddingPxF;
+    float const top_row = kHelpTitleTopPaddingPxF;
 
     auto create_text_layout = [&](IDWriteTextFormat *fmt, std::wstring_view text,
                                   float max_width, float max_height,
@@ -304,13 +285,11 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
         return layout;
     };
 
-    auto draw_text_layout = [&](IDWriteTextLayout *layout, float x, float y,
-                                D2D1_COLOR_F color) {
-        if (layout == nullptr) {
-            return;
+    auto push_item = [&](Microsoft::WRL::ComPtr<IDWriteTextLayout> layout, float x,
+                         float y, D2D1_COLOR_F color) {
+        if (layout) {
+            built.items.push_back(CachedDrawItem{std::move(layout), x, y, color});
         }
-        brush->SetColor(color);
-        rt->DrawTextLayout(D2D1::Point2F(x, y), layout, brush);
     };
 
     auto first_line_baseline = [](IDWriteTextLayout *layout) noexcept {
@@ -326,15 +305,12 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
         return line_metrics[0].baseline;
     };
 
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> const title_layout =
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> title_layout =
         create_text_layout(dwrite_title_.Get(), content_->title, content_w,
                            static_cast<float>(kTitleRowHeightPx));
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> const close_hint_layout =
-        create_text_layout(dwrite_body_.Get(), content_->close_hint, content_w,
-                           static_cast<float>(kCloseHintRowHeightPx),
-                           DWRITE_TEXT_ALIGNMENT_TRAILING);
-
-    draw_text_layout(title_layout.Get(), content_l, top_row, kHelpTitleColor);
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> close_hint_layout = create_text_layout(
+        dwrite_body_.Get(), content_->close_hint, content_w,
+        static_cast<float>(kCloseHintRowHeightPx), DWRITE_TEXT_ALIGNMENT_TRAILING);
 
     float close_hint_y = top_row;
     float const title_baseline = first_line_baseline(title_layout.Get());
@@ -342,13 +318,12 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
     if (title_baseline > 0.f && close_hint_baseline > 0.f) {
         close_hint_y += title_baseline - close_hint_baseline;
     }
-    draw_text_layout(close_hint_layout.Get(), content_l, close_hint_y,
-                     kHelpCloseHintColor);
+    push_item(std::move(title_layout), content_l, top_row, kHelpTitleColor);
+    push_item(std::move(close_hint_layout), content_l, close_hint_y,
+              kHelpCloseHintColor);
 
     float const sep_y = top_row + kHelpSeparatorOffsetPxF;
-    brush->SetColor(kHelpSeparatorColor);
-    rt->DrawLine(D2D1::Point2F(content_l, sep_y), D2D1::Point2F(content_r, sep_y),
-                 brush, 1.f);
+    built.sep_y_offset = sep_y;
 
     float key_col_w = 0.f;
     for (core::OverlayHelpSection const &section : content_->sections) {
@@ -372,7 +347,7 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
     key_col_w += kHelpKeyColumnGapPxF;
 
     float row_y = sep_y + static_cast<float>(kRowsTopPaddingPx);
-    float const bottom_limit = panel_b - static_cast<float>(kPanelBottomPaddingPx);
+    float const bottom_limit = panel_h - static_cast<float>(kPanelBottomPaddingPx);
     float const available_h = bottom_limit - row_y;
 
     float const total_h = Calculate_single_column_content_height(*content_);
@@ -395,10 +370,9 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
             if (section.gap_before) {
                 row_y += kHelpRowHeightPxF;
             }
-            draw_text_layout(create_text_layout(dwrite_section_.Get(), section.title,
-                                                content_r - desc_l, kHelpRowHeightPxF)
-                                 .Get(),
-                             desc_l, row_y, kBorderColor);
+            push_item(create_text_layout(dwrite_section_.Get(), section.title,
+                                         content_r - desc_l, kHelpRowHeightPxF),
+                      desc_l, row_y, kBorderColor);
             row_y += kHelpRowHeightPxF + kHelpSectionTitleBottomGapPxF;
 
             for (core::OverlayHelpEntry const &entry : section.entries) {
@@ -408,15 +382,12 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
                 if (entry.shortcut.empty()) {
                     continue;
                 }
-                draw_text_layout(create_text_layout(dwrite_key_.Get(), entry.shortcut,
-                                                    key_col_w, kHelpRowHeightPxF)
-                                     .Get(),
-                                 content_l, row_y, kHelpShortcutColor);
-                draw_text_layout(
-                    create_text_layout(dwrite_body_.Get(), entry.description,
-                                       content_r - desc_l, kHelpRowHeightPxF)
-                        .Get(),
-                    desc_l, row_y, kHelpBodyColor);
+                push_item(create_text_layout(dwrite_key_.Get(), entry.shortcut,
+                                             key_col_w, kHelpRowHeightPxF),
+                          content_l, row_y, kHelpShortcutColor);
+                push_item(create_text_layout(dwrite_body_.Get(), entry.description,
+                                             content_r - desc_l, kHelpRowHeightPxF),
+                          desc_l, row_y, kHelpBodyColor);
                 row_y += kHelpRowHeightPxF;
             }
             row_y += kHelpSectionGapPxF;
@@ -456,10 +427,9 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
             if (section.gap_before && col == 0) {
                 row_y += kHelpRowHeightPxF;
             }
-            draw_text_layout(create_text_layout(dwrite_section_.Get(), section.title,
-                                                col_r - col_desc_l, kHelpRowHeightPxF)
-                                 .Get(),
-                             col_desc_l, row_y, kBorderColor);
+            push_item(create_text_layout(dwrite_section_.Get(), section.title,
+                                         col_r - col_desc_l, kHelpRowHeightPxF),
+                      col_desc_l, row_y, kBorderColor);
             row_y += kHelpRowHeightPxF + kHelpSectionTitleBottomGapPxF;
 
             for (core::OverlayHelpEntry const &entry : section.entries) {
@@ -473,19 +443,103 @@ bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite
                 if (entry.shortcut.empty()) {
                     continue;
                 }
-                draw_text_layout(create_text_layout(dwrite_key_.Get(), entry.shortcut,
-                                                    key_col_w, kHelpRowHeightPxF)
-                                     .Get(),
-                                 col_l, row_y, kHelpShortcutColor);
-                draw_text_layout(
-                    create_text_layout(dwrite_body_.Get(), entry.description,
-                                       col_r - col_desc_l, kHelpRowHeightPxF)
-                        .Get(),
-                    col_desc_l, row_y, kHelpBodyColor);
+                push_item(create_text_layout(dwrite_key_.Get(), entry.shortcut,
+                                             key_col_w, kHelpRowHeightPxF),
+                          col_l, row_y, kHelpShortcutColor);
+                push_item(create_text_layout(dwrite_body_.Get(), entry.description,
+                                             col_r - col_desc_l, kHelpRowHeightPxF),
+                          col_desc_l, row_y, kHelpBodyColor);
                 row_y += kHelpRowHeightPxF;
             }
             row_y += kHelpSectionGapPxF;
         }
+    }
+
+    cached_layout_ = std::move(built);
+    return true;
+}
+
+bool OverlayHelpOverlay::Paint_d2d(ID2D1RenderTarget *rt, IDWriteFactory *dwrite,
+                                   ID2D1SolidColorBrush *brush) noexcept {
+    if (!Is_visible() || !rt || !dwrite || !brush || !content_ ||
+        content_->sections.empty()) {
+        return false;
+    }
+
+    D2D1_SIZE_F const rt_size = overlay_size_;
+    float const w = rt_size.width;
+    float const h = rt_size.height;
+    if (w <= 0.f || h <= 0.f) {
+        return false;
+    }
+
+    D2D1_RECT_F const overlay_bounds =
+        Overlay_panel_bounds(rt_size, monitor_rect_client_);
+
+    // Cull completely off-target monitor targets before building or drawing layouts.
+    {
+        D2D1_MATRIX_3X2_F xform{};
+        rt->GetTransform(&xform);
+        D2D1_SIZE_F const target_size = rt->GetSize();
+        float const view_l = -xform.dx;
+        float const view_t = -xform.dy;
+        float const view_r = view_l + target_size.width;
+        float const view_b = view_t + target_size.height;
+        if (overlay_bounds.right <= view_l || overlay_bounds.left >= view_r ||
+            overlay_bounds.bottom <= view_t || overlay_bounds.top >= view_b) {
+            return true;
+        }
+    }
+
+    if (!Ensure_dwrite_formats(dwrite)) {
+        return false;
+    }
+
+    float const ov_w = overlay_bounds.right - overlay_bounds.left;
+    float const ov_h = overlay_bounds.bottom - overlay_bounds.top;
+    float const panel_w = std::max(1.f, ov_w / 2.f);
+    float const panel_h =
+        Calculate_target_panel_height(*content_, std::max(1.f, ov_h / 2.f), ov_h);
+    float const panel_l = overlay_bounds.left + (ov_w - panel_w) / 2.f;
+    float panel_t = overlay_bounds.top + static_cast<float>(kPanelTopOffsetPx);
+    float const min_panel_t = overlay_bounds.top + greenflame::kOverlayPanelMarginPxF;
+    float const max_panel_t =
+        overlay_bounds.bottom - panel_h - greenflame::kOverlayPanelMarginPxF;
+    if (max_panel_t >= min_panel_t) {
+        panel_t = std::clamp(panel_t, min_panel_t, max_panel_t);
+    } else {
+        panel_t = overlay_bounds.top + std::max(0.f, (ov_h - panel_h) / 2.f);
+    }
+    float const panel_r = panel_l + panel_w;
+    float const panel_b = panel_t + panel_h;
+
+    if (panel_w < static_cast<float>(kMinPanelWidthPx) ||
+        panel_h < static_cast<float>(kMinPanelHeightPx)) {
+        return true;
+    }
+
+    Paint_overlay_panel_chrome(rt, brush, overlay_bounds,
+                               D2D1::RectF(panel_l, panel_t, panel_r, panel_b));
+
+    if (!Ensure_cached_layout(dwrite, panel_w, panel_h)) {
+        return false;
+    }
+
+    float const content_l = panel_l + kHelpPanelSidePaddingPxF;
+    float const content_r = panel_r - kHelpPanelSidePaddingPxF;
+    float const sep_y = panel_t + cached_layout_.sep_y_offset;
+    brush->SetColor(kHelpSeparatorColor);
+    rt->DrawLine(D2D1::Point2F(content_l, sep_y), D2D1::Point2F(content_r, sep_y),
+                 brush, 1.f);
+
+    for (CachedDrawItem const &item : cached_layout_.items) {
+        if (!item.layout) {
+            continue;
+        }
+        brush->SetColor(item.color);
+        rt->DrawTextLayout(
+            D2D1::Point2F(panel_l + item.x_offset, panel_t + item.y_offset),
+            item.layout.Get(), brush);
     }
 
     return true;

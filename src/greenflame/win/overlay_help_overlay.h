@@ -33,7 +33,25 @@ class OverlayHelpOverlay final : public IOverlayTopLayer {
                                  ID2D1SolidColorBrush *brush) noexcept override;
 
   private:
+    struct CachedDrawItem final {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        float x_offset = 0.f;
+        float y_offset = 0.f;
+        D2D1_COLOR_F color = {};
+    };
+
+    struct CachedLayout final {
+        core::OverlayHelpContent const *content = nullptr;
+        IDWriteFactory *dwrite = nullptr;
+        float panel_w = 0.f;
+        float panel_h = 0.f;
+        float sep_y_offset = 0.f;
+        std::vector<CachedDrawItem> items = {};
+    };
+
     [[nodiscard]] bool Ensure_dwrite_formats(IDWriteFactory *dwrite) noexcept;
+    [[nodiscard]] bool Ensure_cached_layout(IDWriteFactory *dwrite, float panel_w,
+                                            float panel_h) noexcept;
 
     core::OverlayHelpContent const *content_ = nullptr;
     bool visible_ = false;
@@ -42,10 +60,12 @@ class OverlayHelpOverlay final : public IOverlayTopLayer {
     // target may cover only part of the overlay, so its size is not this.
     D2D1_SIZE_F overlay_size_ = {};
     // DWrite text formats are created lazily and reused across overlay frames.
+    IDWriteFactory *dwrite_formats_factory_ = nullptr;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> dwrite_title_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> dwrite_body_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> dwrite_key_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> dwrite_section_;
+    CachedLayout cached_layout_ = {};
 };
 
 } // namespace greenflame

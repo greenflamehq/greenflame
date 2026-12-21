@@ -169,8 +169,8 @@ class AnnotationController final : public IAnnotationToolHost,
     Active_annotation_edit_handle() const noexcept;
     [[nodiscard]] std::optional<AnnotationEditPreview>
     Active_annotation_edit_preview() const noexcept;
-    [[nodiscard]] std::vector<AnnotationEditPreview>
-    Active_annotation_edit_previews() const;
+    [[nodiscard]] std::span<const AnnotationEditPreview>
+    Active_annotation_edit_previews() const noexcept;
     [[nodiscard]] std::vector<size_t> Active_obfuscate_preview_indices() const;
 
     [[nodiscard]] bool Straighten_highlighter_stroke() noexcept;
@@ -226,6 +226,9 @@ class AnnotationController final : public IAnnotationToolHost,
     void
     Update_annotation_at(size_t index, Annotation annotation,
                          std::span<const uint64_t> selected_annotation_ids) override;
+    void Update_annotations_batch(
+        std::span<const AnnotationBatchUpdate> updates,
+        std::span<const uint64_t> selected_annotation_ids) override;
     void Update_annotation_at(size_t index, Annotation annotation,
                               std::optional<uint64_t> selected_annotation_id);
     void Insert_annotation_at(size_t index, Annotation annotation,

@@ -122,7 +122,7 @@ TEST(cli_annotation_import, parse_translates_local_obfuscate_into_capture_space)
         std::get<ObfuscateAnnotation>(result.annotations[0].data);
     EXPECT_EQ(obfuscate.bounds, (RectPx::From_ltrb(105, 207, 135, 227)));
     EXPECT_EQ(obfuscate.block_size, 6);
-    EXPECT_TRUE(obfuscate.premultiplied_bgra.empty());
+    EXPECT_TRUE(obfuscate.premultiplied_bgra.Empty());
 }
 
 TEST(cli_annotation_import,

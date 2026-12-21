@@ -40,6 +40,7 @@ class PinnedImageWindow final {
     LRESULT Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam);
 
     void Take_capture_ownership(GdiCaptureResult &capture) noexcept;
+    void Release_layered_surface() noexcept;
     void Show_context_menu(POINT screen_point);
     void Start_drag(core::PointPx cursor_screen);
     void Update_drag(core::PointPx cursor_screen);
@@ -48,6 +49,8 @@ class PinnedImageWindow final {
     void Set_active(bool active);
     [[nodiscard]] bool Refresh_layered_window(
         std::optional<core::PointPx> preserve_center_screen = std::nullopt);
+    [[nodiscard]] bool Refresh_halo_only();
+    [[nodiscard]] bool Refresh_opacity_only() noexcept;
     [[nodiscard]] bool Build_export_capture(GdiCaptureResult &out) const;
     void Copy_to_clipboard();
     void Save_to_file();
@@ -56,12 +59,15 @@ class PinnedImageWindow final {
     void Adjust_opacity(int32_t delta_steps);
     [[nodiscard]] core::PointPx Current_window_center_screen() const noexcept;
 
+    struct LayeredSurfaceCache;
+
     IPinnedImageWindowEvents *events_ = nullptr;
     core::AppConfig *config_ = nullptr;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
     HWND hwnd_ = nullptr;
     HINSTANCE hinstance_ = nullptr;
     GdiCaptureResult capture_ = {};
+    std::unique_ptr<LayeredSurfaceCache> surface_cache_;
     core::RectPx initial_screen_rect_ = {};
     int quarter_turns_clockwise_ = 0;
     int opacity_percent_ = 100;

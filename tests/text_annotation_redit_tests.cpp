@@ -34,7 +34,7 @@ Annotation Make_committed_text(uint64_t id, PointPx origin, RectPx visual_bounds
     ta.bitmap_width_px = visual_bounds.Width();
     ta.bitmap_height_px = visual_bounds.Height();
     ta.bitmap_row_bytes = ta.bitmap_width_px * 4;
-    ta.premultiplied_bgra.assign(static_cast<size_t>(ta.bitmap_row_bytes) *
+    ta.premultiplied_bgra.Assign(static_cast<size_t>(ta.bitmap_row_bytes) *
                                      static_cast<size_t>(ta.bitmap_height_px),
                                  0xFF);
     ann.data = std::move(ta);
@@ -421,7 +421,7 @@ struct BoundsSource final : public IObfuscateSourceProvider {
             if (ObfuscateAnnotation const *const obfuscate =
                     std::get_if<ObfuscateAnnotation>(&annotation.data);
                 obfuscate != nullptr) {
-                for (uint8_t const byte : obfuscate->premultiplied_bgra) {
+                for (uint8_t const byte : obfuscate->premultiplied_bgra.Span()) {
                     hash = hash * 31u + byte;
                 }
             }

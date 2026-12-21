@@ -195,8 +195,19 @@ uint8_t GreenflameApp::Run() {
             watch_count, (watch_count > 0) ? &watcher.handle : nullptr, FALSE, timeout,
             QS_ALLINPUT);
 
+        if (result == WAIT_FAILED) {
+            if (watcher.handle != INVALID_HANDLE_VALUE) {
+                FindCloseChangeNotification(watcher.handle);
+                watcher.handle = INVALID_HANDLE_VALUE;
+            }
+            debouncing = false;
+            continue;
+        }
         if (result == WAIT_OBJECT_0 && watch_count > 0) {
-            FindNextChangeNotification(watcher.handle);
+            if (FindNextChangeNotification(watcher.handle) == 0) {
+                FindCloseChangeNotification(watcher.handle);
+                watcher.handle = INVALID_HANDLE_VALUE;
+            }
             debouncing = true;
             debounce_deadline = GetTickCount64() + k_debounce_ms;
         } else if (result == WAIT_TIMEOUT) {
