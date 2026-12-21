@@ -1518,6 +1518,19 @@ TEST(app_controller, cli_padded_capture_rejects_output_size_overflow) {
     EXPECT_THAT(result.stderr_message, HasSubstr(L"invalid or too large"));
 }
 
+TEST(app_controller, cli_padded_capture_rejects_excessive_padded_dimensions) {
+    ControllerFixture fixture;
+
+    CliOptions options{};
+    options.capture_mode = CliCaptureMode::Region;
+    options.region_px = RectPx::From_ltrb(0, 0, 100, 100);
+    options.padding_px = InsetsPx{20000, 0, 20000, 0};
+
+    CliResult const result = fixture.controller.Run_cli_capture_mode(options);
+    EXPECT_EQ(result.exit_code, ProcessExitCode::CliCaptureSaveFailed);
+    EXPECT_THAT(result.stderr_message, HasSubstr(L"invalid or too large"));
+}
+
 TEST(app_controller, cli_output_path_detects_format_conflict) {
     ControllerFixture fixture;
     CliOptions options{};

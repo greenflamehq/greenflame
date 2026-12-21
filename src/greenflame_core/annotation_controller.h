@@ -61,8 +61,8 @@ class AnnotationController final : public IAnnotationToolHost,
     AnnotationController();
     AnnotationController(AnnotationController const &) = delete;
     AnnotationController &operator=(AnnotationController const &) = delete;
-    AnnotationController(AnnotationController &&) = default;
-    AnnotationController &operator=(AnnotationController &&) = default;
+    AnnotationController(AnnotationController &&) = delete;
+    AnnotationController &operator=(AnnotationController &&) = delete;
 
     void Reset_for_session();
 

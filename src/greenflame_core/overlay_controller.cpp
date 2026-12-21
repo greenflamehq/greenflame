@@ -168,6 +168,10 @@ PointPx OverlayController::Clamp_annotation_cursor_to_visible_selection(
     return clamped;
 }
 
+OverlayController::OverlayController(std::vector<MonitorWithBounds> monitors) {
+    Reset_for_session(std::move(monitors));
+}
+
 OverlaySelectionState OverlayController::Selection_state() const noexcept {
     return OverlaySelectionState{
         .final_selection = state_.final_selection,

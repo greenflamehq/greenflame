@@ -3197,10 +3197,11 @@ void Store_highlighter_mask(D2DOverlayResources &res, uint64_t id,
 // be in BeginDraw state on entry and will remain so on return.
 // Temporarily EndDraw/BeginDraw's rt around each highlighter so draft_stroke_rt
 // can be used as a scratch surface.
-void Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
-                            std::span<const core::Annotation> annotations,
-                            std::span<const AnnotationPreviewPatch> patches,
-                            std::optional<uint64_t> skip_id, size_t first, size_t end) {
+[[nodiscard]] bool
+Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                       std::span<const core::Annotation> annotations,
+                       std::span<const AnnotationPreviewPatch> patches,
+                       std::optional<uint64_t> skip_id, size_t first, size_t end) {
     GREENFLAME_PROFILE_SCOPE("D2DPaint::Draw_annotations_to_rt");
 
     auto const is_highlighter = [](core::Annotation const &ann) -> bool {
@@ -3244,8 +3245,11 @@ void Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             // Suspend rt so we can snapshot it for the multiply base and use
             // draft_stroke_rt as scratch for the mask.
             if (FAILED(rt->EndDraw())) {
-                rt->BeginDraw();
-                continue;
+                res.obfuscate_draw_failed = true;
+                if (can_multiply) {
+                    res.draft_stroke_bitmap.Reset();
+                }
+                return false;
             }
 
             // Snapshot the current annotations_rt contents into base_composite_bitmap
@@ -3389,6 +3393,7 @@ void Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     if (can_multiply) {
         res.draft_stroke_bitmap.Reset();
     }
+    return true;
 }
 
 } // namespace
@@ -3412,16 +3417,24 @@ void Rebuild_annotations_bitmap(D2DOverlayResources &res,
     // the previous stroke's first pixel before an empty frame clears the draft.
     res.freehand_draft.live_base_valid = false;
     res.freehand_draft.active = false;
+    res.annotations_valid = false;
+    res.annotations_source.reset();
     ++res.highlighter_mask_pass;
     res.annotations_rt->BeginDraw();
     res.annotations_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
-    Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches, skip_id,
-                           0, annotations.size());
+    bool const drew_ok =
+        Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
+                               skip_id, 0, annotations.size());
+    if (!drew_ok) {
+        res.annotations_bitmap.Reset();
+        return;
+    }
 
     HRESULT const hr = res.annotations_rt->EndDraw();
-    if (SUCCEEDED(hr)) {
-        (void)res.annotations_rt->GetBitmap(
-            res.annotations_bitmap.ReleaseAndGetAddressOf());
+    if (SUCCEEDED(hr) &&
+        SUCCEEDED(res.annotations_rt->GetBitmap(
+            res.annotations_bitmap.ReleaseAndGetAddressOf())) &&
+        res.annotations_bitmap) {
         res.annotations_valid = true;
         res.annotations_empty = annotations.empty() && patches.empty();
         res.annotations_from_edit = false;
@@ -3430,6 +3443,9 @@ void Rebuild_annotations_bitmap(D2DOverlayResources &res,
                 ? std::make_shared<const std::vector<core::Annotation>>(
                       annotations.begin(), annotations.end())
                 : nullptr;
+    } else {
+        res.annotations_bitmap.Reset();
+        res.obfuscate_draw_failed = true;
     }
 }
 
@@ -3461,10 +3477,14 @@ void Rebuild_frozen_bitmap(D2DOverlayResources &res, core::RectPx selection,
                        vd_height);
 
     HRESULT const hr = res.frozen_rt->EndDraw();
-    if (SUCCEEDED(hr)) {
-        (void)res.frozen_rt->GetBitmap(res.frozen_bitmap.ReleaseAndGetAddressOf());
+    if (SUCCEEDED(hr) &&
+        SUCCEEDED(
+            res.frozen_rt->GetBitmap(res.frozen_bitmap.ReleaseAndGetAddressOf())) &&
+        res.frozen_bitmap) {
         res.frozen_valid = true;
         res.frozen_selection = selection;
+    } else {
+        res.frozen_bitmap.Reset();
     }
 }
 
@@ -3572,11 +3592,13 @@ void Draw_annotations_for_edit(D2DOverlayResources &res, D2DPaintInput const &in
         res.edit_cache.valid = false;
         res.annotations_rt->BeginDraw();
         res.annotations_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
-        Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
-                               std::nullopt, 0, below_count);
-        if (FAILED(res.annotations_rt->EndDraw()) ||
+        bool const below_ok =
+            Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
+                                   std::nullopt, 0, below_count);
+        if (!below_ok || FAILED(res.annotations_rt->EndDraw()) ||
             FAILED(res.annotations_rt->GetBitmap(
                 res.annotations_bitmap.ReleaseAndGetAddressOf())) ||
+            !res.annotations_bitmap ||
             FAILED(res.edit_below_bitmap->CopyFromBitmap(
                 nullptr, res.annotations_bitmap.Get(), nullptr))) {
             Rebuild_annotations_bitmap(res, annotations, patches);
@@ -3587,13 +3609,18 @@ void Draw_annotations_for_edit(D2DOverlayResources &res, D2DPaintInput const &in
     }
 
     res.annotations_rt->BeginDraw();
-    Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
-                           std::nullopt, below_count, annotations.size());
-    if (SUCCEEDED(res.annotations_rt->EndDraw()) &&
+    bool const above_ok =
+        Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
+                               std::nullopt, below_count, annotations.size());
+    if (above_ok && SUCCEEDED(res.annotations_rt->EndDraw()) &&
         SUCCEEDED(res.annotations_rt->GetBitmap(
-            res.annotations_bitmap.ReleaseAndGetAddressOf()))) {
+            res.annotations_bitmap.ReleaseAndGetAddressOf())) &&
+        res.annotations_bitmap) {
         res.annotations_valid = true;
         res.annotations_empty = annotations.empty() && patches.empty();
+    } else {
+        res.annotations_bitmap.Reset();
+        res.obfuscate_draw_failed = true;
     }
 }
 
@@ -4036,6 +4063,9 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
         if (wait == WAIT_TIMEOUT) {
             return D2DFrameStatus::WaitTimedOut;
         }
+        if (wait == WAIT_FAILED) {
+            return D2DFrameStatus::DrawFailed;
+        }
     }
 
     for (D2DSurfaceTarget const &target : res.targets) {
@@ -4063,6 +4093,11 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
         if (hr == D2DERR_RECREATE_TARGET) {
             return D2DFrameStatus::DeviceLost;
         }
+        if (FAILED(hr)) {
+            res.obfuscate_draw_failed = false;
+            res.Invalidate_annotations();
+            return D2DFrameStatus::DrawFailed;
+        }
         if (res.obfuscate_draw_failed) {
             // A draft obfuscate this target drew failed: do not present it.
             res.obfuscate_draw_failed = false;
@@ -4078,6 +4113,9 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             if (present_hr == DXGI_ERROR_DEVICE_REMOVED ||
                 present_hr == DXGI_ERROR_DEVICE_RESET) {
                 return D2DFrameStatus::DeviceLost;
+            }
+            if (FAILED(present_hr)) {
+                return D2DFrameStatus::DrawFailed;
             }
         }
     }

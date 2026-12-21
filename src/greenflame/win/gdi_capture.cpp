@@ -67,12 +67,22 @@ void Fill_bmi32_top_down(BITMAPINFOHEADER &bmi, int width, int height) {
     bmi.biCompression = BI_RGB;
 }
 
-int Row_bytes32(int width) { return (width * 4 + 3) & ~3; }
+int Row_bytes32(int width) {
+    if (width <= 0 || width > (std::numeric_limits<int>::max() - 3) / 4) {
+        return 0;
+    }
+    return (width * 4 + 3) & ~3;
+}
 
 bool Read_capture_pixels(GdiCaptureResult const &capture, std::span<uint8_t> pixels) {
-    if (!capture.Is_valid() ||
-        pixels.size() < static_cast<size_t>(Row_bytes32(capture.width)) *
-                            static_cast<size_t>(capture.height)) {
+    int const row_bytes = Row_bytes32(capture.width);
+    if (!capture.Is_valid() || row_bytes <= 0) {
+        return false;
+    }
+    size_t const stride = static_cast<size_t>(row_bytes);
+    size_t const height = static_cast<size_t>(capture.height);
+    if (height > std::numeric_limits<size_t>::max() / stride ||
+        pixels.size() < stride * height) {
         return false;
     }
 
@@ -256,7 +266,9 @@ bool Save_capture_to_bmp(GdiCaptureResult const &capture, wchar_t const *path) {
 
     std::vector<uint8_t> bmp_bytes = greenflame::core::Build_bmp_bytes(
         pixels, capture.width, capture.height, row_bytes);
-    if (bmp_bytes.empty()) return false;
+    if (bmp_bytes.empty() || bmp_bytes.size() > static_cast<size_t>(MAXDWORD)) {
+        return false;
+    }
 
     HANDLE const f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -274,8 +286,11 @@ bool Crop_capture(GdiCaptureResult const &source, int left, int top, int width,
                   int height, GdiCaptureResult &out) {
     out.Free();
     if (width <= 0 || height <= 0 || !source.Is_valid()) return false;
-    if (left < 0 || top < 0 || left + width > source.width ||
-        top + height > source.height) {
+    if (left < 0 || top < 0 ||
+        static_cast<int64_t>(left) + static_cast<int64_t>(width) >
+            static_cast<int64_t>(source.width) ||
+        static_cast<int64_t>(top) + static_cast<int64_t>(height) >
+            static_cast<int64_t>(source.height)) {
         return false;
     }
 
@@ -372,8 +387,14 @@ bool Blit_capture(GdiCaptureResult const &source, int src_left, int src_top, int
                   int height, GdiCaptureResult &dest, int dst_left, int dst_top) {
     if (!source.Is_valid() || !dest.Is_valid() || width <= 0 || height <= 0 ||
         src_left < 0 || src_top < 0 || dst_left < 0 || dst_top < 0 ||
-        src_left + width > source.width || src_top + height > source.height ||
-        dst_left + width > dest.width || dst_top + height > dest.height) {
+        static_cast<int64_t>(src_left) + static_cast<int64_t>(width) >
+            static_cast<int64_t>(source.width) ||
+        static_cast<int64_t>(src_top) + static_cast<int64_t>(height) >
+            static_cast<int64_t>(source.height) ||
+        static_cast<int64_t>(dst_left) + static_cast<int64_t>(width) >
+            static_cast<int64_t>(dest.width) ||
+        static_cast<int64_t>(dst_top) + static_cast<int64_t>(height) >
+            static_cast<int64_t>(dest.height)) {
         return false;
     }
 

@@ -254,3 +254,35 @@ TEST(save_image_policy, Name_for_image_save_format_ReturnsFormatName) {
     EXPECT_EQ(Name_for_image_save_format(ImageSaveFormat::Jpeg), L"jpg");
     EXPECT_EQ(Name_for_image_save_format(ImageSaveFormat::Bmp), L"bmp");
 }
+
+TEST(save_image_policy,
+     SanitizeFilenameSegment_NeutralizesReservedNamesAndTrailingDots) {
+    EXPECT_EQ(Sanitize_filename_segment(L"NUL", 50), L"_NUL");
+    EXPECT_EQ(Sanitize_filename_segment(L"con.txt", 50), L"_con.txt");
+    EXPECT_EQ(Sanitize_filename_segment(L"COM1", 50), L"_COM1");
+    EXPECT_EQ(Sanitize_filename_segment(L"lpt9", 50), L"_lpt9");
+    EXPECT_EQ(Sanitize_filename_segment(L"..", 50), L"__");
+    EXPECT_EQ(Sanitize_filename_segment(L"report...", 50), L"report___");
+    EXPECT_EQ(Sanitize_filename_segment(L"NUL", 3), L"_NU");
+}
+
+TEST(save_image_policy, IsValidFilenamePattern_RejectsTraversalAdsAndReservedNames) {
+    EXPECT_TRUE(Is_valid_filename_pattern(L"screenshot-${YYYY}-${title}"));
+    EXPECT_FALSE(Is_valid_filename_pattern(L""));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"..\\..\\escape"));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"dir/file"));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"file.txt:ads"));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"NUL"));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"PRN.png"));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"trailing."));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"trailing "));
+    EXPECT_FALSE(Is_valid_filename_pattern(L"a..b"));
+}
+
+TEST(save_image_policy, BuildDefaultSaveName_NeutralizesExpandedReservedDeviceName) {
+    FilenamePatternContext ctx{};
+    ctx.window_title = L"N";
+    std::wstring const out =
+        Build_default_save_name(SaveSelectionSource::Window, ctx, L"CO${title}");
+    EXPECT_EQ(out, L"_CON");
+}

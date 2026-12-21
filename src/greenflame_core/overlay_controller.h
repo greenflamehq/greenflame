@@ -87,10 +87,11 @@ struct OverlaySessionData {
 class OverlayController final {
   public:
     OverlayController() = default;
+    explicit OverlayController(std::vector<MonitorWithBounds> monitors);
     OverlayController(OverlayController const &) = delete;
     OverlayController &operator=(OverlayController const &) = delete;
-    OverlayController(OverlayController &&) = default;
-    OverlayController &operator=(OverlayController &&) = default;
+    OverlayController(OverlayController &&) = delete;
+    OverlayController &operator=(OverlayController &&) = delete;
 
     void Reset_for_session(std::vector<MonitorWithBounds> monitors);
     void Refresh_snap_edges(SnapEdges const &visible_snap_edges, int32_t origin_x,

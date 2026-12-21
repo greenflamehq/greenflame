@@ -22,6 +22,8 @@ struct SaveTimestamp {
     unsigned second = 0;
 };
 
+[[nodiscard]] bool Is_windows_reserved_device_name(std::wstring_view name) noexcept;
+[[nodiscard]] bool Is_valid_filename_pattern(std::wstring_view pattern) noexcept;
 [[nodiscard]] std::wstring Sanitize_filename_segment(std::wstring_view input,
                                                      size_t max_chars);
 

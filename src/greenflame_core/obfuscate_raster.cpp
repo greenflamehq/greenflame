@@ -30,11 +30,41 @@ struct BlurScratch {
     std::vector<uint64_t> prefix_r;
     std::vector<uint64_t> prefix_a;
 
+    // Double-precision prefix sums and float intermediate planes for non-solid
+    // holed blur (preserves fractional coverage across all four passes without
+    // uint8 truncation to 0).
+    std::vector<double> prefix_fb;
+    std::vector<double> prefix_fg;
+    std::vector<double> prefix_fr;
+    std::vector<double> prefix_fa;
+    std::vector<float> float_horizontal;
+    std::vector<float> float_vertical;
+
     // Intermediate pixel buffers for the four-pass blur pipeline.
-    // Capacity grows to the largest pixel-buffer size seen; never shrinks.
     BgraBitmap horizontal;
     BgraBitmap vertical;
 };
+
+template <typename T> void Secure_zero_and_release(std::vector<T> &vec) noexcept {
+    try {
+        if (vec.capacity() > vec.size()) {
+            vec.resize(vec.capacity());
+        }
+    } catch (...) {
+        // Best effort: still wipe initialized elements below.
+    }
+    if (!vec.empty()) {
+        CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage-in-container")
+        std::span<volatile uint8_t> const bytes(
+            reinterpret_cast<volatile uint8_t *>(vec.data()), vec.size() * sizeof(T));
+        CLANG_WARN_IGNORE_POP()
+        for (volatile uint8_t &byte : bytes) {
+            byte = 0;
+        }
+    }
+    vec.clear();
+    vec.shrink_to_fit();
+}
 
 [[nodiscard]] BlurScratch &Get_blur_scratch() noexcept {
     // The scratch buffer is intentionally never destroyed at thread exit: it holds
@@ -350,33 +380,202 @@ struct PresentPixels final {
 
 // Blur with holes (block size 1): each present pixel becomes the average of the
 // present pixels around it (the premultiplied blur divided by its own coverage), and
-// opaque; a pixel with no source stays transparent.
+// opaque; a pixel with no source stays transparent. Uses float intermediate planes so
+// narrow present protrusions never truncate coverage to 0 and leak unredacted pixels.
 void Blur_present_pixels(BgraBitmap const &source, BgraBitmap &result) {
     result.premultiplied_bgra.resize(source.premultiplied_bgra.size());
-    Blur_bitmap(source, kObfuscateBlurRadiusPx, result);
-    constexpr uint32_t opaque = 255;
-    for (int32_t y = 0; y < source.height_px; ++y) {
-        for (int32_t x = 0; x < source.width_px; ++x) {
+    if (!source.Is_valid()) {
+        return;
+    }
+
+    int32_t const width = source.width_px;
+    int32_t const height = source.height_px;
+    size_t const width_u = static_cast<size_t>(width);
+    size_t const height_u = static_cast<size_t>(height);
+    if (height_u > std::numeric_limits<size_t>::max() / width_u) {
+        return;
+    }
+    size_t const pixel_count = width_u * height_u;
+    if (pixel_count >
+        std::numeric_limits<size_t>::max() / static_cast<size_t>(kChannelsPerPixel)) {
+        return;
+    }
+    size_t const float_count = pixel_count * static_cast<size_t>(kChannelsPerPixel);
+
+    BlurScratch &scratch = Get_blur_scratch();
+    size_t const required_prefix = std::max(width_u, height_u) + 1u;
+    if (scratch.prefix_fb.size() < required_prefix) {
+        scratch.prefix_fb.assign(required_prefix, 0.0);
+        scratch.prefix_fg.assign(required_prefix, 0.0);
+        scratch.prefix_fr.assign(required_prefix, 0.0);
+        scratch.prefix_fa.assign(required_prefix, 0.0);
+    } else {
+        scratch.prefix_fb[0] = 0.0;
+        scratch.prefix_fg[0] = 0.0;
+        scratch.prefix_fr[0] = 0.0;
+        scratch.prefix_fa[0] = 0.0;
+    }
+    scratch.float_horizontal.resize(float_count);
+    scratch.float_vertical.resize(float_count);
+
+    int32_t const radius = kObfuscateBlurRadiusPx;
+    auto float_offset = [width_u](int32_t x, int32_t y) noexcept -> size_t {
+        return ((static_cast<size_t>(y) * width_u) + static_cast<size_t>(x)) *
+               static_cast<size_t>(kChannelsPerPixel);
+    };
+
+    // Pass 1 (horizontal): uint8 source -> float_horizontal.
+    for (int32_t y = 0; y < height; ++y) {
+        for (int32_t x = 0; x < width; ++x) {
+            size_t const src_at = Pixel_offset(x, y, source.row_bytes);
+            size_t const p = static_cast<size_t>(x) + 1u;
+            scratch.prefix_fb[p] =
+                scratch.prefix_fb[p - 1u] +
+                static_cast<double>(source.premultiplied_bgra[src_at]);
+            scratch.prefix_fg[p] =
+                scratch.prefix_fg[p - 1u] +
+                static_cast<double>(source.premultiplied_bgra[src_at + 1u]);
+            scratch.prefix_fr[p] =
+                scratch.prefix_fr[p - 1u] +
+                static_cast<double>(source.premultiplied_bgra[src_at + 2u]);
+            scratch.prefix_fa[p] =
+                scratch.prefix_fa[p - 1u] +
+                static_cast<double>(
+                    source.premultiplied_bgra[src_at + kAlphaChannelOffset]);
+        }
+        for (int32_t x = 0; x < width; ++x) {
+            size_t const start_index = static_cast<size_t>(std::max(0, x - radius));
+            size_t const end_index =
+                static_cast<size_t>(std::min(width - 1, x + radius)) + 1u;
+            double const inv_count = 1.0 / static_cast<double>(end_index - start_index);
+            size_t const dst_at = float_offset(x, y);
+            scratch.float_horizontal[dst_at] = static_cast<float>(
+                (scratch.prefix_fb[end_index] - scratch.prefix_fb[start_index]) *
+                inv_count);
+            scratch.float_horizontal[dst_at + 1u] = static_cast<float>(
+                (scratch.prefix_fg[end_index] - scratch.prefix_fg[start_index]) *
+                inv_count);
+            scratch.float_horizontal[dst_at + 2u] = static_cast<float>(
+                (scratch.prefix_fr[end_index] - scratch.prefix_fr[start_index]) *
+                inv_count);
+            scratch.float_horizontal[dst_at + kAlphaChannelOffset] = static_cast<float>(
+                (scratch.prefix_fa[end_index] - scratch.prefix_fa[start_index]) *
+                inv_count);
+        }
+    }
+
+    auto vertical_float_pass = [&](std::span<const float> src,
+                                   std::span<float> dst) noexcept {
+        for (int32_t x = 0; x < width; ++x) {
+            for (int32_t y = 0; y < height; ++y) {
+                size_t const at = float_offset(x, y);
+                size_t const p = static_cast<size_t>(y) + 1u;
+                scratch.prefix_fb[p] =
+                    scratch.prefix_fb[p - 1u] + static_cast<double>(src[at]);
+                scratch.prefix_fg[p] =
+                    scratch.prefix_fg[p - 1u] + static_cast<double>(src[at + 1u]);
+                scratch.prefix_fr[p] =
+                    scratch.prefix_fr[p - 1u] + static_cast<double>(src[at + 2u]);
+                scratch.prefix_fa[p] =
+                    scratch.prefix_fa[p - 1u] +
+                    static_cast<double>(src[at + kAlphaChannelOffset]);
+            }
+            for (int32_t y = 0; y < height; ++y) {
+                size_t const start_index = static_cast<size_t>(std::max(0, y - radius));
+                size_t const end_index =
+                    static_cast<size_t>(std::min(height - 1, y + radius)) + 1u;
+                double const inv_count =
+                    1.0 / static_cast<double>(end_index - start_index);
+                size_t const dst_at = float_offset(x, y);
+                dst[dst_at] = static_cast<float>(
+                    (scratch.prefix_fb[end_index] - scratch.prefix_fb[start_index]) *
+                    inv_count);
+                dst[dst_at + 1u] = static_cast<float>(
+                    (scratch.prefix_fg[end_index] - scratch.prefix_fg[start_index]) *
+                    inv_count);
+                dst[dst_at + 2u] = static_cast<float>(
+                    (scratch.prefix_fr[end_index] - scratch.prefix_fr[start_index]) *
+                    inv_count);
+                dst[dst_at + kAlphaChannelOffset] = static_cast<float>(
+                    (scratch.prefix_fa[end_index] - scratch.prefix_fa[start_index]) *
+                    inv_count);
+            }
+        }
+    };
+
+    auto horizontal_float_pass = [&](std::span<const float> src,
+                                     std::span<float> dst) noexcept {
+        for (int32_t y = 0; y < height; ++y) {
+            for (int32_t x = 0; x < width; ++x) {
+                size_t const at = float_offset(x, y);
+                size_t const p = static_cast<size_t>(x) + 1u;
+                scratch.prefix_fb[p] =
+                    scratch.prefix_fb[p - 1u] + static_cast<double>(src[at]);
+                scratch.prefix_fg[p] =
+                    scratch.prefix_fg[p - 1u] + static_cast<double>(src[at + 1u]);
+                scratch.prefix_fr[p] =
+                    scratch.prefix_fr[p - 1u] + static_cast<double>(src[at + 2u]);
+                scratch.prefix_fa[p] =
+                    scratch.prefix_fa[p - 1u] +
+                    static_cast<double>(src[at + kAlphaChannelOffset]);
+            }
+            for (int32_t x = 0; x < width; ++x) {
+                size_t const start_index = static_cast<size_t>(std::max(0, x - radius));
+                size_t const end_index =
+                    static_cast<size_t>(std::min(width - 1, x + radius)) + 1u;
+                double const inv_count =
+                    1.0 / static_cast<double>(end_index - start_index);
+                size_t const dst_at = float_offset(x, y);
+                dst[dst_at] = static_cast<float>(
+                    (scratch.prefix_fb[end_index] - scratch.prefix_fb[start_index]) *
+                    inv_count);
+                dst[dst_at + 1u] = static_cast<float>(
+                    (scratch.prefix_fg[end_index] - scratch.prefix_fg[start_index]) *
+                    inv_count);
+                dst[dst_at + 2u] = static_cast<float>(
+                    (scratch.prefix_fr[end_index] - scratch.prefix_fr[start_index]) *
+                    inv_count);
+                dst[dst_at + kAlphaChannelOffset] = static_cast<float>(
+                    (scratch.prefix_fa[end_index] - scratch.prefix_fa[start_index]) *
+                    inv_count);
+            }
+        }
+    };
+
+    // Passes 2, 3, 4: V -> H -> V into scratch.float_vertical.
+    vertical_float_pass(scratch.float_horizontal, scratch.float_vertical);
+    horizontal_float_pass(scratch.float_vertical, scratch.float_horizontal);
+    vertical_float_pass(scratch.float_horizontal, scratch.float_vertical);
+
+    constexpr uint8_t opaque = 255;
+    constexpr float opaque_f = 255.0F;
+    for (int32_t y = 0; y < height; ++y) {
+        for (int32_t x = 0; x < width; ++x) {
             size_t const at = Pixel_offset(x, y, source.row_bytes);
             size_t const out = Pixel_offset(x, y, result.row_bytes);
-            uint32_t const coverage =
-                result.premultiplied_bgra[out + kAlphaChannelOffset];
-            if (source.premultiplied_bgra[at + kAlphaChannelOffset] == 0 ||
-                coverage == 0) {
+            if (source.premultiplied_bgra[at + kAlphaChannelOffset] == 0) {
                 for (size_t c = 0; c < 4u; ++c) {
                     result.premultiplied_bgra[out + c] = 0;
                 }
                 continue;
             }
-            for (size_t c = 0; c < kAlphaChannelOffset; ++c) {
-                uint32_t const value =
-                    (result.premultiplied_bgra[out + c] * opaque + coverage / 2u) /
-                    coverage;
-                result.premultiplied_bgra[out + c] =
-                    static_cast<uint8_t>(std::min(value, opaque));
+            size_t const f_at = float_offset(x, y);
+            float const coverage = scratch.float_vertical[f_at + kAlphaChannelOffset];
+            if (coverage > 0.0F && std::isfinite(coverage)) {
+                for (size_t c = 0; c < kAlphaChannelOffset; ++c) {
+                    float const normalized =
+                        (scratch.float_vertical[f_at + c] * opaque_f) / coverage;
+                    float const clamped = std::clamp(normalized, 0.0F, opaque_f);
+                    result.premultiplied_bgra[out + c] =
+                        static_cast<uint8_t>(std::lround(clamped));
+                }
+            } else {
+                for (size_t c = 0; c < kAlphaChannelOffset; ++c) {
+                    result.premultiplied_bgra[out + c] =
+                        source.premultiplied_bgra[at + c];
+                }
             }
-            result.premultiplied_bgra[out + kAlphaChannelOffset] =
-                static_cast<uint8_t>(opaque);
+            result.premultiplied_bgra[out + kAlphaChannelOffset] = opaque;
         }
     }
 }
@@ -400,12 +599,43 @@ void Copy_rect(BgraBitmap const &from, RectPx from_rect, BgraBitmap &to,
 } // namespace
 
 bool BgraBitmap::Is_valid() const noexcept {
-    if (width_px <= 0 || height_px <= 0 || row_bytes < Bytes_per_row(width_px)) {
+    if (width_px <= 0 || height_px <= 0 || row_bytes <= 0) {
         return false;
     }
-    size_t const required_size =
-        static_cast<size_t>(row_bytes) * static_cast<size_t>(height_px);
+    int64_t const min_row_bytes =
+        static_cast<int64_t>(width_px) * static_cast<int64_t>(kChannelsPerPixel);
+    if (static_cast<int64_t>(row_bytes) < min_row_bytes) {
+        return false;
+    }
+    size_t const stride = static_cast<size_t>(row_bytes);
+    size_t const height = static_cast<size_t>(height_px);
+    if (height > std::numeric_limits<size_t>::max() / stride) {
+        return false;
+    }
+    size_t const required_size = stride * height;
     return premultiplied_bgra.size() >= required_size;
+}
+
+void Clear_obfuscate_blur_scratch() noexcept {
+    BlurScratch &scratch = Get_blur_scratch();
+    Secure_zero_and_release(scratch.prefix_b);
+    Secure_zero_and_release(scratch.prefix_g);
+    Secure_zero_and_release(scratch.prefix_r);
+    Secure_zero_and_release(scratch.prefix_a);
+    Secure_zero_and_release(scratch.prefix_fb);
+    Secure_zero_and_release(scratch.prefix_fg);
+    Secure_zero_and_release(scratch.prefix_fr);
+    Secure_zero_and_release(scratch.prefix_fa);
+    Secure_zero_and_release(scratch.float_horizontal);
+    Secure_zero_and_release(scratch.float_vertical);
+    Secure_zero_and_release(scratch.horizontal.premultiplied_bgra);
+    scratch.horizontal.width_px = 0;
+    scratch.horizontal.height_px = 0;
+    scratch.horizontal.row_bytes = 0;
+    Secure_zero_and_release(scratch.vertical.premultiplied_bgra);
+    scratch.vertical.width_px = 0;
+    scratch.vertical.height_px = 0;
+    scratch.vertical.row_bytes = 0;
 }
 
 int32_t Clamp_obfuscate_block_size(int32_t block_size) noexcept {

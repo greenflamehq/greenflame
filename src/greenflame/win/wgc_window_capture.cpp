@@ -527,6 +527,12 @@ Try_create_capture_item(HWND hwnd, GraphicsCaptureItem &item,
             L"Error: WGC window capture returned an unexpected pixel format.";
         return false;
     }
+    if (static_cast<UINT>(content_size.Width) > source_desc.Width ||
+        static_cast<UINT>(content_size.Height) > source_desc.Height) {
+        error_message =
+            L"Error: WGC window capture frame content size exceeded texture bounds.";
+        return false;
+    }
 
     D3D11_TEXTURE2D_DESC staging_desc = source_desc;
     staging_desc.BindFlags = 0;
@@ -548,7 +554,7 @@ Try_create_capture_item(HWND hwnd, GraphicsCaptureItem &item,
     context->CopyResource(staging_texture.Get(), source_texture.Get());
 
     ScopedTextureMap map;
-    if (!map.Try_map(context, staging_texture.Get())) {
+    if (!map.Try_map(context, staging_texture.Get()) || map.Get().pData == nullptr) {
         error_message = L"Error: Failed to map the WGC window capture staging "
                         L"texture for CPU readback.";
         return false;
@@ -755,16 +761,7 @@ core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
         session.StartCapture();
         LOG_WGC_MESSAGE(log_context + L" session started");
 
-        auto stop_capture = [&]() noexcept {
-            frame_arrived_revoker.revoke();
-            try {
-                session.Close();
-            } catch ([[maybe_unused]] winrt::hresult_error const &error) {
-                LOG_WGC_MESSAGE(log_context + L" session.Close hresult failure " +
-                                std::to_wstring(static_cast<uint32_t>(error.code())));
-            } catch (...) {
-                LOG_WGC_MESSAGE(log_context + L" session.Close unexpected exception");
-            }
+        auto close_frame_pool = [&]() noexcept {
             try {
                 frame_pool.Close();
             } catch ([[maybe_unused]] winrt::hresult_error const &error) {
@@ -776,9 +773,32 @@ core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
             }
         };
 
+        auto stop_session = [&]() noexcept {
+            frame_arrived_revoker.revoke();
+            try {
+                session.Close();
+            } catch ([[maybe_unused]] winrt::hresult_error const &error) {
+                LOG_WGC_MESSAGE(log_context + L" session.Close hresult failure " +
+                                std::to_wstring(static_cast<uint32_t>(error.code())));
+            } catch (...) {
+                LOG_WGC_MESSAGE(log_context + L" session.Close unexpected exception");
+            }
+        };
+
+        struct FramePoolCloseGuard final {
+            explicit FramePoolCloseGuard(decltype(close_frame_pool) &fn) noexcept
+                : close_fn(fn) {}
+            FramePoolCloseGuard() = delete;
+            FramePoolCloseGuard(FramePoolCloseGuard const &) = delete;
+            FramePoolCloseGuard &operator=(FramePoolCloseGuard const &) = delete;
+            ~FramePoolCloseGuard() { close_fn(); }
+
+            decltype(close_frame_pool) &close_fn;
+        } const frame_pool_guard(close_frame_pool);
+
         DWORD const wait_result =
             WaitForSingleObject(frame_state->frame_arrived_event, kWgcFrameTimeoutMs);
-        stop_capture();
+        stop_session();
         LOG_WGC_MESSAGE(log_context + L" wait_result=" + std::to_wstring(wait_result));
         if (wait_result == WAIT_TIMEOUT) {
             return log_and_fail(
@@ -808,6 +828,42 @@ core::CaptureSaveResult Capture_window_with_wgc(HWND hwnd,
                     L"Error: WGC window capture did not receive a usable frame.");
             }
             frame_to_convert = frame_state->captured_frame;
+            frame_state->captured_frame = nullptr;
+        }
+
+        struct FrameCloseGuard final {
+            explicit FrameCloseGuard(Direct3D11CaptureFrame &target) noexcept
+                : frame(target) {}
+            FrameCloseGuard() = delete;
+            FrameCloseGuard(FrameCloseGuard const &) = delete;
+            FrameCloseGuard &operator=(FrameCloseGuard const &) = delete;
+            ~FrameCloseGuard() {
+                if (frame) {
+                    try {
+                        frame.Close();
+                    } catch (...) {
+                    }
+                    frame = nullptr;
+                }
+            }
+
+            Direct3D11CaptureFrame &frame;
+        } const frame_close_guard(frame_to_convert);
+
+        winrt::Windows::Graphics::SizeInt32 const frame_size =
+            frame_to_convert.ContentSize();
+        if (frame_size.Width != expected_width ||
+            frame_size.Height != expected_height) {
+            std::wstring message = L"Error: WGC window capture returned ";
+            message += std::to_wstring(frame_size.Width);
+            message += L"x";
+            message += std::to_wstring(frame_size.Height);
+            message += L" pixels, but the target window rect is ";
+            message += std::to_wstring(expected_width);
+            message += L"x";
+            message += std::to_wstring(expected_height);
+            message += L".";
+            return log_and_fail(message);
         }
 
         failure_context = L"converting the WGC frame";

@@ -50,9 +50,11 @@ class GreenflameApp final : public ITrayEvents, public IOverlayEvents {
     void On_overlay_failed(std::wstring_view reason) override;
 
     HINSTANCE hinstance_ = nullptr;
+    core::CliOptions cli_options_ = {};
+    core::AppConfig config_ = {};
+    core::OverlayHelpContent overlay_help_content_ = {};
     TrayWindow tray_window_;
     Win32WindowQuery window_query_;
-    core::OverlayHelpContent overlay_help_content_ = {};
     OverlayWindow overlay_window_;
     Win32DisplayQueries display_queries_;
     Win32WindowInspector window_inspector_;
@@ -62,8 +64,6 @@ class GreenflameApp final : public ITrayEvents, public IOverlayEvents {
     Win32FileSystemService file_system_service_;
     AppController app_controller_;
     PinnedImageManager pinned_image_manager_;
-    core::CliOptions cli_options_ = {};
-    core::AppConfig config_ = {};
 };
 
 } // namespace greenflame

@@ -217,6 +217,10 @@ struct CliPreparedAnnotationsLoadResult final {
     return result;
 }
 
+constexpr int32_t kMaxOutputDimensionPx = 32768;
+constexpr uint64_t kMaxOutputImageBytes = 256ull * 1024ull * 1024ull;
+constexpr uint64_t kBytesPerPixel32 = 4ull;
+
 [[nodiscard]] bool
 Try_compute_padded_output_size(greenflame::core::RectPx const &source_rect,
                                greenflame::core::InsetsPx padding, int32_t &width,
@@ -226,7 +230,15 @@ Try_compute_padded_output_size(greenflame::core::RectPx const &source_rect,
     if (!source_rect.Try_get_size(source_width, source_height)) {
         return false;
     }
-    return padding.Try_expand_size(source_width, source_height, width, height);
+    if (!padding.Try_expand_size(source_width, source_height, width, height)) {
+        return false;
+    }
+    if (width > kMaxOutputDimensionPx || height > kMaxOutputDimensionPx) {
+        return false;
+    }
+    uint64_t const total_bytes =
+        static_cast<uint64_t>(width) * static_cast<uint64_t>(height) * kBytesPerPixel32;
+    return total_bytes > 0 && total_bytes <= kMaxOutputImageBytes;
 }
 
 [[nodiscard]] std::optional<size_t>

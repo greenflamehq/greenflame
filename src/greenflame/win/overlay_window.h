@@ -389,6 +389,7 @@ class OverlayWindow final {
     bool fail_close_posted_ = false;
     bool fail_close_pending_ = false; // waits for the modal dialog to end
     bool close_after_modal_ = false;  // Destroy asked for during a modal dialog
+    bool close_after_modal_posted_ = false;
     bool session_locked_ = false;
     bool display_off_ = false;
 #if defined(DEBUG) || defined(GREENFLAME_LOG)

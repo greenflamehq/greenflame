@@ -7,6 +7,8 @@ namespace greenflame {
 namespace {
 
 constexpr float kLayoutMaxExtentPx = 32768.0f;
+constexpr int32_t kMaxRasterDimensionPx = 16384;
+constexpr uint64_t kMaxRasterBytes = 128ull * 1024ull * 1024ull;
 constexpr float kRoundToNearestOffsetPx = 0.5f;
 constexpr float kColorChannelMaxF = 255.0f;
 constexpr wchar_t kEmptyLayoutPlaceholder[] = L"M";
@@ -27,19 +29,57 @@ struct ScopedCoInit final {
     }
 };
 
+[[nodiscard]] double Clamp_to_int32_range(double value) noexcept {
+    constexpr double min_val = static_cast<double>(std::numeric_limits<int32_t>::min());
+    constexpr double max_val = static_cast<double>(std::numeric_limits<int32_t>::max());
+    return std::clamp(value, min_val, max_val);
+}
+
 [[nodiscard]] int32_t Floor_to_int(float value) noexcept {
-    int32_t const truncated = static_cast<int32_t>(value);
-    return static_cast<float>(truncated) > value ? truncated - 1 : truncated;
+    if (!std::isfinite(value)) {
+        return 0;
+    }
+    return static_cast<int32_t>(
+        Clamp_to_int32_range(std::floor(static_cast<double>(value))));
 }
 
 [[nodiscard]] int32_t Ceil_to_int(float value) noexcept {
-    int32_t const truncated = static_cast<int32_t>(value);
-    return static_cast<float>(truncated) < value ? truncated + 1 : truncated;
+    if (!std::isfinite(value)) {
+        return 0;
+    }
+    return static_cast<int32_t>(
+        Clamp_to_int32_range(std::ceil(static_cast<double>(value))));
 }
 
 [[nodiscard]] int32_t Round_to_int(float value) noexcept {
-    return value >= 0.0f ? static_cast<int32_t>(value + kRoundToNearestOffsetPx)
-                         : static_cast<int32_t>(value - kRoundToNearestOffsetPx);
+    if (!std::isfinite(value)) {
+        return 0;
+    }
+    double const shifted = value >= 0.0f
+                               ? (static_cast<double>(value) +
+                                  static_cast<double>(kRoundToNearestOffsetPx))
+                               : (static_cast<double>(value) -
+                                  static_cast<double>(kRoundToNearestOffsetPx));
+    return static_cast<int32_t>(Clamp_to_int32_range(std::trunc(shifted)));
+}
+
+[[nodiscard]] bool Try_validate_raster_size(int32_t width, int32_t height,
+                                            int32_t &row_bytes_out,
+                                            size_t &total_bytes_out) noexcept {
+    if (width <= 0 || height <= 0 || width > kMaxRasterDimensionPx ||
+        height > kMaxRasterDimensionPx) {
+        return false;
+    }
+    uint64_t const row_bytes64 = static_cast<uint64_t>(width) * 4ull;
+    uint64_t const total_bytes64 = row_bytes64 * static_cast<uint64_t>(height);
+    if (row_bytes64 > static_cast<uint64_t>(INT32_MAX) || total_bytes64 == 0 ||
+        total_bytes64 > kMaxRasterBytes ||
+        total_bytes64 > static_cast<uint64_t>(UINT_MAX)) {
+        return false;
+    }
+    row_bytes_out = static_cast<int32_t>(row_bytes64);
+    total_bytes_out = static_cast<size_t>(total_bytes64);
+    return true;
 }
 
 [[nodiscard]] int32_t
@@ -579,6 +619,15 @@ void D2DTextLayoutEngine::Rasterize(core::TextAnnotation &annotation) {
         return;
     }
 
+    int32_t const raster_width = annotation.visual_bounds.Width();
+    int32_t const raster_height = annotation.visual_bounds.Height();
+    int32_t raster_row_bytes = 0;
+    size_t raster_total_bytes = 0;
+    if (!Try_validate_raster_size(raster_width, raster_height, raster_row_bytes,
+                                  raster_total_bytes)) {
+        return;
+    }
+
     ScopedCoInit const co_init = Ensure_com_initialized();
     (void)co_init;
 
@@ -590,10 +639,9 @@ void D2DTextLayoutEngine::Rasterize(core::TextAnnotation &annotation) {
     }
 
     Microsoft::WRL::ComPtr<IWICBitmap> wic_bitmap;
-    hr = wic_factory->CreateBitmap(static_cast<UINT>(annotation.visual_bounds.Width()),
-                                   static_cast<UINT>(annotation.visual_bounds.Height()),
-                                   GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad,
-                                   wic_bitmap.GetAddressOf());
+    hr = wic_factory->CreateBitmap(
+        static_cast<UINT>(raster_width), static_cast<UINT>(raster_height),
+        GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, wic_bitmap.GetAddressOf());
     if (FAILED(hr) || !wic_bitmap) {
         return;
     }
@@ -640,14 +688,16 @@ void D2DTextLayoutEngine::Rasterize(core::TextAnnotation &annotation) {
         return;
     }
 
-    WICRect rect = {0, 0, annotation.visual_bounds.Width(),
-                    annotation.visual_bounds.Height()};
-    annotation.bitmap_width_px = annotation.visual_bounds.Width();
-    annotation.bitmap_height_px = annotation.visual_bounds.Height();
-    annotation.bitmap_row_bytes = annotation.bitmap_width_px * 4;
-    annotation.premultiplied_bgra.resize(
-        static_cast<size_t>(annotation.bitmap_row_bytes) *
-        static_cast<size_t>(annotation.bitmap_height_px));
+    WICRect rect = {0, 0, raster_width, raster_height};
+    try {
+        annotation.premultiplied_bgra.resize(raster_total_bytes);
+    } catch (std::bad_alloc const &) {
+        annotation.premultiplied_bgra.clear();
+        return;
+    }
+    annotation.bitmap_width_px = raster_width;
+    annotation.bitmap_height_px = raster_height;
+    annotation.bitmap_row_bytes = raster_row_bytes;
     hr = wic_bitmap->CopyPixels(&rect, static_cast<UINT>(annotation.bitmap_row_bytes),
                                 static_cast<UINT>(annotation.premultiplied_bgra.size()),
                                 annotation.premultiplied_bgra.data());
@@ -671,6 +721,11 @@ void D2DTextLayoutEngine::Rasterize_bubble(core::BubbleAnnotation &annotation) {
     }
 
     int32_t const d = annotation.diameter_px;
+    int32_t bubble_row_bytes = 0;
+    size_t bubble_total_bytes = 0;
+    if (!Try_validate_raster_size(d, d, bubble_row_bytes, bubble_total_bytes)) {
+        return;
+    }
     float const fd = static_cast<float>(d);
 
     ScopedCoInit const co_init = Ensure_com_initialized();
@@ -779,11 +834,15 @@ void D2DTextLayoutEngine::Rasterize_bubble(core::BubbleAnnotation &annotation) {
     }
 
     WICRect rect = {0, 0, d, d};
+    try {
+        annotation.premultiplied_bgra.resize(bubble_total_bytes);
+    } catch (std::bad_alloc const &) {
+        annotation.premultiplied_bgra.clear();
+        return;
+    }
     annotation.bitmap_width_px = d;
     annotation.bitmap_height_px = d;
-    annotation.bitmap_row_bytes = d * 4;
-    annotation.premultiplied_bgra.resize(
-        static_cast<size_t>(annotation.bitmap_row_bytes) * static_cast<size_t>(d));
+    annotation.bitmap_row_bytes = bubble_row_bytes;
     hr = wic_bitmap->CopyPixels(&rect, static_cast<UINT>(annotation.bitmap_row_bytes),
                                 static_cast<UINT>(annotation.premultiplied_bgra.size()),
                                 annotation.premultiplied_bgra.data());

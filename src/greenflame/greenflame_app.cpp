@@ -128,12 +128,11 @@ struct ChangeNotificationGuard {
 namespace greenflame {
 
 GreenflameApp::GreenflameApp(HINSTANCE hinstance, core::CliOptions const &cli_options)
-    : hinstance_(hinstance), tray_window_(this),
+    : hinstance_(hinstance), cli_options_(cli_options), tray_window_(this),
       overlay_window_(this, &config_, &window_query_),
       app_controller_(config_, display_queries_, window_inspector_, capture_service_,
                       input_image_service_, annotation_preparation_service_,
-                      file_system_service_),
-      cli_options_(cli_options) {}
+                      file_system_service_) {}
 
 uint8_t GreenflameApp::Run() {
     Enable_per_monitor_dpi_awareness_v2();

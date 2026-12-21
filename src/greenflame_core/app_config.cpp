@@ -1,5 +1,6 @@
 #include "greenflame_core/app_config.h"
 #include "greenflame_core/annotation_types.h"
+#include "greenflame_core/save_image_policy.h"
 
 namespace greenflame::core {
 
@@ -58,6 +59,9 @@ void AppConfig::Normalize() {
     auto clamp_pattern = [](std::wstring &value) {
         if (value.size() > 256) {
             value.resize(256);
+        }
+        if (!value.empty() && !Is_valid_filename_pattern(value)) {
+            value.clear();
         }
     };
     clamp_pattern(filename_pattern_region);

@@ -164,9 +164,7 @@ class OpaqueTextLayoutEngine final : public ITextLayoutEngine {
 
 OverlayController
 Make_controller(std::vector<MonitorWithBounds> monitors = Single_monitor()) {
-    OverlayController c;
-    c.Reset_for_session(std::move(monitors));
-    return c;
+    return OverlayController(std::move(monitors));
 }
 
 OverlayModifierState No_mods() { return {}; }
@@ -2936,11 +2934,9 @@ TEST(overlay_controller, ObfuscateFailureFlagDoesNotOutliveItsCapture) {
 
 namespace {
 
-OverlayController Make_controller_with_selection() {
-    auto c = Make_controller();
+void Select_default_region(OverlayController &c) {
     Press(c, {100, 100});
     Release(c, {500, 400});
-    return c;
 }
 
 void Add_two_filled_rectangles(OverlayController &c) {
@@ -2959,14 +2955,16 @@ void Select_annotation_at(OverlayController &c, PointPx pt) {
 } // namespace
 
 TEST(overlay_controller, PointerMove_IdleHoverOverSelectionReturnsNone) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     EXPECT_EQ(Move(c, {200, 200}), OverlayAction::None);
     EXPECT_EQ(Move(c, {201, 203}), OverlayAction::None);
     EXPECT_EQ(Move(c, {201, 203}), OverlayAction::None);
 }
 
 TEST(overlay_controller, PointerMove_IdleHoverWithSelectedAnnotationReturnsNone) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     Add_two_filled_rectangles(c);
     Select_annotation_at(c, {130, 130});
 
@@ -3007,7 +3005,8 @@ TEST(overlay_controller, PointerMove_SelectionDragRepaintsOnlyWhenRectChanges) {
 }
 
 TEST(overlay_controller, PointerMove_MoveDragRepaintsOnlyWhenRectChanges) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     ASSERT_EQ(Press(c, {300, 250}), OverlayAction::Repaint);
     ASSERT_TRUE(c.State().move_dragging);
     EXPECT_EQ(Move(c, {320, 260}), OverlayAction::Repaint);
@@ -3015,7 +3014,8 @@ TEST(overlay_controller, PointerMove_MoveDragRepaintsOnlyWhenRectChanges) {
 }
 
 TEST(overlay_controller, PointerMove_HandleDragRepaintsOnlyWhenRectChanges) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     ASSERT_EQ(Press(c, {100, 100}), OverlayAction::Repaint);
     ASSERT_TRUE(c.State().handle_dragging);
     EXPECT_EQ(Move(c, {50, 50}), OverlayAction::Repaint);
@@ -3024,7 +3024,8 @@ TEST(overlay_controller, PointerMove_HandleDragRepaintsOnlyWhenRectChanges) {
 
 TEST(overlay_controller,
      PointerMove_AnnotationMarqueeRepaintsPastThresholdAndOnGrowth) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     ASSERT_EQ(c.On_primary_press(Ctrl_only(), {200, 200}, {200, 200}, std::nullopt,
                                  std::nullopt, std::nullopt, {}, Make_snap_edges(c), 0,
                                  0),
@@ -3077,7 +3078,8 @@ TEST(overlay_controller, PointerMove_ModifierChangeAloneRepaints) {
 }
 
 TEST(overlay_controller, PointerMove_RectangleDraftRepaintsOnlyWhenItChanges) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     ASSERT_EQ(c.On_annotation_tool_hotkey(L'R'), OverlayAction::Repaint);
     ASSERT_EQ(Press(c, {150, 150}), OverlayAction::Repaint);
     EXPECT_EQ(Move(c, {200, 200}), OverlayAction::Repaint);
@@ -3086,7 +3088,8 @@ TEST(overlay_controller, PointerMove_RectangleDraftRepaintsOnlyWhenItChanges) {
 }
 
 TEST(overlay_controller, PointerMove_FreehandRepaintsOnlyForNewPoints) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     ASSERT_EQ(c.On_annotation_tool_hotkey(L'B'), OverlayAction::Repaint);
     ASSERT_EQ(Press(c, {150, 150}), OverlayAction::Repaint);
     EXPECT_EQ(Move(c, {160, 155}), OverlayAction::Repaint);
@@ -3095,7 +3098,8 @@ TEST(overlay_controller, PointerMove_FreehandRepaintsOnlyForNewPoints) {
 }
 
 TEST(overlay_controller, PointerMove_AnnotationMoveEditRepaintsOnlyWhenItMoves) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     Add_two_filled_rectangles(c);
     Select_annotation_at(c, {130, 130});
 
@@ -3105,7 +3109,8 @@ TEST(overlay_controller, PointerMove_AnnotationMoveEditRepaintsOnlyWhenItMoves) 
 }
 
 TEST(overlay_controller, SelectedAnnotationEditTarget_IgnoresUnselectedAnnotations) {
-    auto c = Make_controller_with_selection();
+    auto c = Make_controller();
+    Select_default_region(c);
     Add_two_filled_rectangles(c);
 
     // Nothing selected: the full lookup finds the annotation; the cursor-shape

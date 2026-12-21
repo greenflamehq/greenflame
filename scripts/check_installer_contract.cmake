@@ -46,6 +46,8 @@ require_contains("${cmakelists_text}"
 require_contains("${cmakelists_text}"
                  [=[greenflame-${GREENFLAME_PRODUCT_VERSION}-win-x64.exe]=]
                  "versioned Windows x64 installer filename")
+require_contains("${cmakelists_text}" "/DEPENDENTLOADFLAG:0x800"
+                 "DLL search-order hardening linker flag")
 require_contains("${cmakelists_text}" "add_custom_target(installer"
                  "installer build target")
 require_not_contains("${cmakelists_text}" "greenflame_setup"
@@ -66,6 +68,11 @@ require_contains("${installer_text}" "Page custom StartupPageCreate StartupPageL
                  "startup preference page")
 require_contains("${installer_text}" "!define MUI_FINISHPAGE_RUN"
                  "start greenflame now finish option")
+require_contains("${installer_text}"
+                 "!define MUI_FINISHPAGE_RUN_FUNCTION \"LaunchGreenflameNonElevated\""
+                 "de-elevated finish page launch")
+require_contains("${installer_text}" "Function LaunchGreenflameNonElevated"
+                 "de-elevated finish launch helper")
 require_contains("${installer_text}" "Add greenflame to PATH for command-line use"
                  "PATH opt-in checkbox")
 require_contains("${installer_text}" "New terminal windows will use the updated PATH. Already-open terminals must be reopened."
@@ -85,6 +92,8 @@ require_contains("${path_helper_text}" "HKCU:\\Environment"
                  "current-user PATH key")
 require_contains("${path_helper_text}" "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
                  "machine PATH key")
+require_contains("${path_helper_text}" "DoNotExpandEnvironmentNames"
+                 "unexpanded REG_EXPAND_SZ PATH read")
 require_contains("${path_helper_text}" "New-ItemProperty -Path $env_key -Name Path"
                  "PATH registry update")
 require_contains("${path_helper_text}" "Remove-ItemProperty -Path $uninstall_key -Name PathEntry"

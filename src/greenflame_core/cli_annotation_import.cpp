@@ -6,9 +6,6 @@ namespace greenflame::core {
 
 namespace {
 
-using Json = easyjson::JSON;
-using JsonClass = easyjson::JSON::Class;
-
 constexpr std::array<std::string_view, 6> kRootKeys = {
     {"$schema", "annotations", "coordinate_space", "color",
      "highlighter_opacity_percent", "font"}};
@@ -53,19 +50,16 @@ constexpr size_t kRgbColorStringChars =
     kHexPrefixChars + (kRgbChannelCount * kHexByteChars);
 constexpr int32_t kHighlighterWidthStepOffsetPx = 10;
 constexpr int32_t kBubbleDiameterStepOffsetPx = 20;
+constexpr size_t kMaxJsonNestingDepth = 64;
+constexpr size_t kMaxCliAnnotations = 10000;
+constexpr size_t kMaxCliPointsPerStroke = 100000;
+constexpr size_t kMaxCliTextSpans = 4096;
+constexpr size_t kMaxCliTextChars = 65536;
 
-struct QuietCerrCapture final {
-    QuietCerrCapture() : old_buffer_(std::cerr.rdbuf(stream_.rdbuf())) {}
-
-    QuietCerrCapture(QuietCerrCapture const &) = delete;
-    QuietCerrCapture &operator=(QuietCerrCapture const &) = delete;
-
-    ~QuietCerrCapture() { std::cerr.rdbuf(old_buffer_); }
-
-  private:
-    std::ostringstream stream_ = {};
-    std::streambuf *old_buffer_ = nullptr;
+struct JsonDocDeleter final {
+    void operator()(yyjson_doc *doc) const noexcept { yyjson_doc_free(doc); }
 };
+using ScopedJsonDoc = std::unique_ptr<yyjson_doc, JsonDocDeleter>;
 
 struct FontSpec final {
     std::optional<TextFontChoice> preset = std::nullopt;
@@ -92,7 +86,7 @@ struct ParseState final {
     CoordinateSpace coordinate_space = CoordinateSpace::Local;
     Defaults defaults = {};
 
-    void Fail(std::wstring_view path, std::wstring_view message) noexcept {
+    void Fail(std::wstring_view path, std::wstring_view message) {
         if (!result.ok && !result.error_message.empty()) {
             return;
         }
@@ -113,7 +107,7 @@ class JsonSyntaxChecker final {
   public:
     explicit JsonSyntaxChecker(std::string_view text) : text_(text) {}
 
-    [[nodiscard]] std::wstring Check_error() noexcept {
+    [[nodiscard]] std::wstring Check_error() {
         Skip_whitespace();
         if (!Parse_value()) {
             return error_;
@@ -127,6 +121,17 @@ class JsonSyntaxChecker final {
     }
 
   private:
+    struct DepthGuard final {
+        explicit DepthGuard(size_t &depth) noexcept : depth_(depth) { ++depth_; }
+        ~DepthGuard() { --depth_; }
+
+        DepthGuard(DepthGuard const &) = delete;
+        DepthGuard &operator=(DepthGuard const &) = delete;
+
+      private:
+        size_t &depth_;
+    };
+
     [[nodiscard]] bool At_end() const noexcept { return index_ >= text_.size(); }
     [[nodiscard]] char Peek() const noexcept { return At_end() ? '\0' : text_[index_]; }
 
@@ -144,14 +149,14 @@ class JsonSyntaxChecker final {
         }
     }
 
-    [[nodiscard]] bool Fail(std::wstring_view message) noexcept {
+    [[nodiscard]] bool Fail(std::wstring_view message) {
         if (error_.empty()) {
             error_ = std::wstring(message);
         }
         return false;
     }
 
-    [[nodiscard]] bool Parse_value() noexcept {
+    [[nodiscard]] bool Parse_value() {
         Skip_whitespace();
         if (At_end()) {
             return Fail(L"Unexpected end of JSON input.");
@@ -181,7 +186,12 @@ class JsonSyntaxChecker final {
         return Fail(L"Unexpected character while parsing a JSON value.");
     }
 
-    [[nodiscard]] bool Parse_object() noexcept {
+    [[nodiscard]] bool Parse_object() {
+        if (depth_ >= kMaxJsonNestingDepth) {
+            return Fail(L"JSON nesting depth exceeds maximum allowed limit.");
+        }
+        DepthGuard const depth_guard(depth_);
+
         (void)Advance();
         Skip_whitespace();
         if (At_end()) {
@@ -223,7 +233,12 @@ class JsonSyntaxChecker final {
         }
     }
 
-    [[nodiscard]] bool Parse_array() noexcept {
+    [[nodiscard]] bool Parse_array() {
+        if (depth_ >= kMaxJsonNestingDepth) {
+            return Fail(L"JSON nesting depth exceeds maximum allowed limit.");
+        }
+        DepthGuard const depth_guard(depth_);
+
         (void)Advance();
         Skip_whitespace();
         if (At_end()) {
@@ -254,7 +269,7 @@ class JsonSyntaxChecker final {
         }
     }
 
-    [[nodiscard]] bool Parse_string() noexcept {
+    [[nodiscard]] bool Parse_string() {
         if (Advance() != '"') {
             return Fail(L"Expected '\"' to begin a string.");
         }
@@ -299,7 +314,7 @@ class JsonSyntaxChecker final {
         return Fail(L"Unterminated JSON string.");
     }
 
-    [[nodiscard]] bool Parse_literal(char const *literal) noexcept {
+    [[nodiscard]] bool Parse_literal(char const *literal) {
         std::string_view const literal_text(literal);
         for (char const expected : literal_text) {
             if (At_end() || Advance() != expected) {
@@ -309,7 +324,7 @@ class JsonSyntaxChecker final {
         return true;
     }
 
-    [[nodiscard]] bool Parse_number() noexcept {
+    [[nodiscard]] bool Parse_number() {
         if (Peek() == '-') {
             (void)Advance();
         }
@@ -354,6 +369,7 @@ class JsonSyntaxChecker final {
 
     std::string_view text_ = {};
     size_t index_ = 0;
+    size_t depth_ = 0;
     std::wstring error_ = {};
 };
 
@@ -393,14 +409,40 @@ class JsonSyntaxChecker final {
     return path;
 }
 
-void Report_unknown_keys(Json const &object,
+[[nodiscard]] ScopedJsonDoc Load_json_document(std::string_view json_text) noexcept {
+    if (json_text.empty()) {
+        return {};
+    }
+    return ScopedJsonDoc(yyjson_read(json_text.data(), json_text.size(),
+                                     YYJSON_READ_ALLOW_INVALID_UNICODE));
+}
+
+[[nodiscard]] std::string_view Get_json_string(yyjson_val *value) noexcept {
+    if (value == nullptr || !yyjson_is_str(value)) {
+        return {};
+    }
+    char const *const str = yyjson_get_str(value);
+    return str != nullptr ? std::string_view(str, yyjson_get_len(value))
+                          : std::string_view{};
+}
+
+[[nodiscard]] yyjson_val *Get_json_member(yyjson_val *object,
+                                          std::string_view key) noexcept {
+    if (object == nullptr || !yyjson_is_obj(object)) {
+        return nullptr;
+    }
+    return yyjson_obj_getn(object, key.data(), key.size());
+}
+
+void Report_unknown_keys(yyjson_val *object,
                          std::span<const std::string_view> allowed_keys,
                          std::wstring_view path, ParseState &state) {
-    if (object.JSON_type() != JsonClass::Object) {
+    if (object == nullptr || !yyjson_is_obj(object)) {
         return;
     }
-    for (auto const &[key, value] : object.object_range()) {
-        (void)value;
+    yyjson_obj_iter iter = yyjson_obj_iter_with(object);
+    while (yyjson_val *const key_val = yyjson_obj_iter_next(&iter)) {
+        std::string_view const key = Get_json_string(key_val);
         if (!Contains_key(allowed_keys, key)) {
             state.Fail(Join_path(path, key), L"contains an unknown property.");
             return;
@@ -408,40 +450,13 @@ void Report_unknown_keys(Json const &object,
     }
 }
 
-[[nodiscard]] Json Load_json_silently(std::string_view json_text) noexcept {
-    if (json_text.empty()) {
-        return Json{};
-    }
-
-    QuietCerrCapture quiet_cerr;
-    try {
-        return Json::load(json_text);
-    } catch (...) {
-        return Json{};
-    }
-}
-
-[[nodiscard]] std::string Get_json_string(Json const &value) noexcept {
-    return value.Internal.String.has_value() ? *(value.Internal.String.value())
-                                             : std::string{};
-}
-
-[[nodiscard]] bool Has_json_key(Json const &object, std::string_view key) {
-    return object.has_key(std::string(key));
-}
-
-[[nodiscard]] Json const &Json_member(Json const &object, std::string_view key) {
-    return object.at(std::string(key));
-}
-
-[[nodiscard]] Json const &Json_element(Json const &array, size_t index) {
-    return array.at(static_cast<unsigned>(index));
-}
-
 [[nodiscard]] bool Try_decode_utf8(std::string_view value, std::wstring &out) noexcept {
     if (value.empty()) {
         out.clear();
         return true;
+    }
+    if (value.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        return false;
     }
 
     int const required_chars =
@@ -451,7 +466,12 @@ void Report_unknown_keys(Json const &object,
         return false;
     }
 
-    out.resize(static_cast<size_t>(required_chars));
+    try {
+        out.resize(static_cast<size_t>(required_chars));
+    } catch (...) {
+        out.clear();
+        return false;
+    }
     int const converted_chars =
         MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
                             static_cast<int>(value.size()), out.data(), required_chars);
@@ -470,17 +490,25 @@ void Report_unknown_keys(Json const &object,
     return std::wstring(value.substr(begin, end - begin));
 }
 
-[[nodiscard]] bool Try_read_int32(Json const &value, int32_t &out) noexcept {
-    if (value.JSON_type() != JsonClass::Integral) {
+[[nodiscard]] bool Try_read_int32(yyjson_val *value, int32_t &out) noexcept {
+    if (value == nullptr || !yyjson_is_int(value)) {
         return false;
     }
 
-    long long const parsed = static_cast<long long>(value.to_int());
-    if (parsed < static_cast<long long>(std::numeric_limits<int32_t>::min()) ||
-        parsed > static_cast<long long>(std::numeric_limits<int32_t>::max())) {
-        return false;
+    if (yyjson_is_sint(value)) {
+        int64_t const parsed = yyjson_get_sint(value);
+        if (parsed < static_cast<int64_t>(std::numeric_limits<int32_t>::min()) ||
+            parsed > static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
+            return false;
+        }
+        out = static_cast<int32_t>(parsed);
+        return true;
     }
 
+    uint64_t const parsed = yyjson_get_uint(value);
+    if (parsed > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+        return false;
+    }
     out = static_cast<int32_t>(parsed);
     return true;
 }
@@ -681,16 +709,16 @@ void Apply_font_override(BubbleAnnotation &bubble,
     }
 }
 
-[[nodiscard]] bool Try_parse_color_property(Json const &object, std::string_view key,
+[[nodiscard]] bool Try_parse_color_property(yyjson_val *object, std::string_view key,
                                             std::wstring_view path,
                                             std::optional<COLORREF> &out,
                                             ParseState &state) {
-    if (!Has_json_key(object, key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         out.reset();
         return true;
     }
-    Json const &member = Json_member(object, key);
-    if (member.JSON_type() != JsonClass::String) {
+    if (!yyjson_is_str(member)) {
         state.Fail(Join_path(path, key), L"must be a #rrggbb color string.");
         return false;
     }
@@ -703,16 +731,16 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_opacity_property(Json const &object, std::string_view key,
+[[nodiscard]] bool Try_parse_opacity_property(yyjson_val *object, std::string_view key,
                                               std::wstring_view path,
                                               std::optional<int32_t> &out,
                                               ParseState &state) {
-    if (!Has_json_key(object, key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         out.reset();
         return true;
     }
 
-    Json const &member = Json_member(object, key);
     int32_t value = 0;
     if (!Try_read_int32(member, value) || value < kMinOpacityPercent ||
         value > kMaxOpacityPercent) {
@@ -723,16 +751,16 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_size_property(Json const &object, std::string_view key,
+[[nodiscard]] bool Try_parse_size_property(yyjson_val *object, std::string_view key,
                                            std::wstring_view path,
                                            std::optional<int32_t> &out,
                                            ParseState &state) {
-    if (!Has_json_key(object, key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         out.reset();
         return true;
     }
 
-    Json const &member = Json_member(object, key);
     int32_t value = 0;
     if (!Try_read_int32(member, value) || value < kMinToolSizeStep ||
         value > kMaxToolSizeStep) {
@@ -745,45 +773,46 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_required_int32(Json const &object, std::string_view key,
+[[nodiscard]] bool Try_parse_required_int32(yyjson_val *object, std::string_view key,
                                             std::wstring_view path, int32_t &out,
                                             ParseState &state) {
-    if (!Has_json_key(object, key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         state.Fail(Join_path(path, key), L"is required.");
         return false;
     }
-    if (!Try_read_int32(Json_member(object, key), out)) {
+    if (!Try_read_int32(member, out)) {
         state.Fail(Join_path(path, key), L"must be an integer.");
         return false;
     }
     return true;
 }
 
-[[nodiscard]] bool Try_parse_bool_property(Json const &object, std::string_view key,
+[[nodiscard]] bool Try_parse_bool_property(yyjson_val *object, std::string_view key,
                                            std::wstring_view path, bool &out,
                                            ParseState &state) {
-    if (!Has_json_key(object, key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         out = false;
         return true;
     }
-    Json const &member = Json_member(object, key);
-    if (member.JSON_type() != JsonClass::Boolean) {
+    if (!yyjson_is_bool(member)) {
         state.Fail(Join_path(path, key), L"must be a boolean.");
         return false;
     }
-    out = member.to_bool();
+    out = yyjson_get_bool(member);
     return true;
 }
 
-[[nodiscard]] bool Try_parse_string_property(Json const &object, std::string_view key,
+[[nodiscard]] bool Try_parse_string_property(yyjson_val *object, std::string_view key,
                                              std::wstring_view path, std::wstring &out,
                                              ParseState &state) {
-    if (!Has_json_key(object, key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         state.Fail(Join_path(path, key), L"is required.");
         return false;
     }
-    Json const &member = Json_member(object, key);
-    if (member.JSON_type() != JsonClass::String) {
+    if (!yyjson_is_str(member)) {
         state.Fail(Join_path(path, key), L"must be a string.");
         return false;
     }
@@ -794,9 +823,9 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_font_spec(Json const &value, std::wstring_view path,
+[[nodiscard]] bool Try_parse_font_spec(yyjson_val *value, std::wstring_view path,
                                        FontSpec &out, ParseState &state) {
-    if (value.JSON_type() != JsonClass::Object) {
+    if (value == nullptr || !yyjson_is_obj(value)) {
         state.Fail(path, L"must be an object.");
         return false;
     }
@@ -805,8 +834,10 @@ void Apply_font_override(BubbleAnnotation &bubble,
         return false;
     }
 
-    bool const has_preset = Has_json_key(value, "preset");
-    bool const has_family = Has_json_key(value, "family");
+    yyjson_val *const preset_value = Get_json_member(value, "preset");
+    yyjson_val *const family_value = Get_json_member(value, "family");
+    bool const has_preset = preset_value != nullptr;
+    bool const has_family = family_value != nullptr;
     if (has_preset == has_family) {
         state.Fail(path, L"must contain exactly one of \"preset\" or \"family\".");
         return false;
@@ -814,12 +845,11 @@ void Apply_font_override(BubbleAnnotation &bubble,
 
     out = {};
     if (has_preset) {
-        Json const &preset_value = Json_member(value, "preset");
-        if (preset_value.JSON_type() != JsonClass::String) {
+        if (!yyjson_is_str(preset_value)) {
             state.Fail(Join_path(path, "preset"), L"must be a string.");
             return false;
         }
-        std::string const token = Get_json_string(preset_value);
+        std::string_view const token = Get_json_string(preset_value);
         if (token == "sans") {
             out.preset = TextFontChoice::Sans;
             return true;
@@ -841,8 +871,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
         return false;
     }
 
-    Json const &family_value = Json_member(value, "family");
-    if (family_value.JSON_type() != JsonClass::String) {
+    if (!yyjson_is_str(family_value)) {
         state.Fail(Join_path(path, "family"), L"must be a string.");
         return false;
     }
@@ -866,19 +895,19 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_optional_font_property(Json const &object,
+[[nodiscard]] bool Try_parse_optional_font_property(yyjson_val *object,
                                                     std::string_view key,
                                                     std::wstring_view path,
                                                     std::optional<FontSpec> &out,
                                                     ParseState &state) {
-    if (!Has_json_key(object, key)) {
+    yyjson_val *const member = Get_json_member(object, key);
+    if (member == nullptr) {
         out.reset();
         return true;
     }
 
     FontSpec font = {};
-    if (!Try_parse_font_spec(Json_member(object, key), Join_path(path, key), font,
-                             state)) {
+    if (!Try_parse_font_spec(member, Join_path(path, key), font, state)) {
         return false;
     }
     out = std::move(font);
@@ -894,9 +923,9 @@ void Apply_font_override(BubbleAnnotation &bubble,
            Try_add_int32(origin.y, point.y, out.y);
 }
 
-[[nodiscard]] bool Try_parse_point(Json const &value, std::wstring_view path,
+[[nodiscard]] bool Try_parse_point(yyjson_val *value, std::wstring_view path,
                                    PointPx &out, ParseState &state) {
-    if (value.JSON_type() != JsonClass::Object) {
+    if (value == nullptr || !yyjson_is_obj(value)) {
         state.Fail(path, L"must be an object.");
         return false;
     }
@@ -912,23 +941,31 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_points_array(Json const &value, std::wstring_view path,
+[[nodiscard]] bool Try_parse_points_array(yyjson_val *value, std::wstring_view path,
                                           std::vector<PointPx> &points,
                                           ParseState &state) {
-    if (value.JSON_type() != JsonClass::Array) {
+    if (value == nullptr || !yyjson_is_arr(value)) {
         state.Fail(path, L"must be an array.");
         return false;
     }
 
+    size_t const count = yyjson_arr_size(value);
+    if (count > kMaxCliPointsPerStroke) {
+        state.Fail(path, L"contains too many points.");
+        return false;
+    }
+
     points.clear();
-    points.reserve(value.length());
-    for (size_t index = 0; index < value.length(); ++index) {
+    points.reserve(count);
+    size_t index = 0;
+    yyjson_arr_iter iter = yyjson_arr_iter_with(value);
+    while (yyjson_val *const element = yyjson_arr_iter_next(&iter)) {
         PointPx point{};
-        if (!Try_parse_point(Json_element(value, index), Join_index(path, index), point,
-                             state)) {
+        if (!Try_parse_point(element, Join_index(path, index), point, state)) {
             return false;
         }
         points.push_back(point);
+        ++index;
     }
 
     if (points.empty()) {
@@ -938,7 +975,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_line_like(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_line_like(yyjson_val *object, std::wstring_view path,
                                        std::wstring_view type, bool arrow_head,
                                        ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
@@ -950,14 +987,14 @@ void Apply_font_override(BubbleAnnotation &bubble,
         !Try_parse_size_property(object, "size", path, size_step, state)) {
         return false;
     }
-    if (!Has_json_key(object, "start") || !Has_json_key(object, "end")) {
+    yyjson_val *const start_val = Get_json_member(object, "start");
+    yyjson_val *const end_val = Get_json_member(object, "end");
+    if (start_val == nullptr || end_val == nullptr) {
         state.Fail(path, L"must contain both \"start\" and \"end\".");
         return false;
     }
-    if (!Try_parse_point(Json_member(object, "start"), Join_path(path, "start"), start,
-                         state) ||
-        !Try_parse_point(Json_member(object, "end"), Join_path(path, "end"), end,
-                         state)) {
+    if (!Try_parse_point(start_val, Join_path(path, "start"), start, state) ||
+        !Try_parse_point(end_val, Join_path(path, "end"), end, state)) {
         return false;
     }
 
@@ -982,7 +1019,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_brush(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_brush(yyjson_val *object, std::wstring_view path,
                                    ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
     std::optional<int32_t> size_step = std::nullopt;
@@ -991,12 +1028,12 @@ void Apply_font_override(BubbleAnnotation &bubble,
         !Try_parse_size_property(object, "size", path, size_step, state)) {
         return false;
     }
-    if (!Has_json_key(object, "points")) {
+    yyjson_val *const points_val = Get_json_member(object, "points");
+    if (points_val == nullptr) {
         state.Fail(Join_path(path, "points"), L"is required.");
         return false;
     }
-    if (!Try_parse_points_array(Json_member(object, "points"),
-                                Join_path(path, "points"), points, state)) {
+    if (!Try_parse_points_array(points_val, Join_path(path, "points"), points, state)) {
         return false;
     }
 
@@ -1022,7 +1059,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_highlighter(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_highlighter(yyjson_val *object, std::wstring_view path,
                                          ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
     std::optional<int32_t> opacity_percent = std::nullopt;
@@ -1034,9 +1071,12 @@ void Apply_font_override(BubbleAnnotation &bubble,
         return false;
     }
 
-    bool const has_start = Has_json_key(object, "start");
-    bool const has_end = Has_json_key(object, "end");
-    bool const has_points = Has_json_key(object, "points");
+    yyjson_val *const start_val = Get_json_member(object, "start");
+    yyjson_val *const end_val = Get_json_member(object, "end");
+    yyjson_val *const points_val = Get_json_member(object, "points");
+    bool const has_start = start_val != nullptr;
+    bool const has_end = end_val != nullptr;
+    bool const has_points = points_val != nullptr;
     if ((has_start || has_end) == has_points || has_start != has_end) {
         state.Fail(path,
                    L"must contain exactly one geometry form: \"start\"+\"end\" or "
@@ -1046,17 +1086,15 @@ void Apply_font_override(BubbleAnnotation &bubble,
 
     std::vector<PointPx> points = {};
     if (has_points) {
-        if (!Try_parse_points_array(Json_member(object, "points"),
-                                    Join_path(path, "points"), points, state)) {
+        if (!Try_parse_points_array(points_val, Join_path(path, "points"), points,
+                                    state)) {
             return false;
         }
     } else {
         PointPx start{};
         PointPx end{};
-        if (!Try_parse_point(Json_member(object, "start"), Join_path(path, "start"),
-                             start, state) ||
-            !Try_parse_point(Json_member(object, "end"), Join_path(path, "end"), end,
-                             state)) {
+        if (!Try_parse_point(start_val, Join_path(path, "start"), start, state) ||
+            !Try_parse_point(end_val, Join_path(path, "end"), end, state)) {
             return false;
         }
         points = {start, end};
@@ -1090,7 +1128,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_rectangle(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_rectangle(yyjson_val *object, std::wstring_view path,
                                        std::wstring_view type, bool filled,
                                        ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
@@ -1108,7 +1146,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
         return false;
     }
     if (filled) {
-        if (Has_json_key(object, "size")) {
+        if (Get_json_member(object, "size") != nullptr) {
             state.Fail(Join_path(path, "size"),
                        L"must not be present for filled shapes.");
             return false;
@@ -1149,7 +1187,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_ellipse(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_ellipse(yyjson_val *object, std::wstring_view path,
                                      std::wstring_view type, bool filled,
                                      ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
@@ -1158,16 +1196,16 @@ void Apply_font_override(BubbleAnnotation &bubble,
     int32_t width = 0;
     int32_t height = 0;
 
+    yyjson_val *const center_val = Get_json_member(object, "center");
     if (!Try_parse_color_property(object, "color", path, annotation_color, state) ||
-        !Has_json_key(object, "center") ||
-        !Try_parse_point(Json_member(object, "center"), Join_path(path, "center"),
-                         center, state) ||
+        center_val == nullptr ||
+        !Try_parse_point(center_val, Join_path(path, "center"), center, state) ||
         !Try_parse_required_int32(object, "width", path, width, state) ||
         !Try_parse_required_int32(object, "height", path, height, state)) {
         return false;
     }
     if (filled) {
-        if (Has_json_key(object, "size")) {
+        if (Get_json_member(object, "size") != nullptr) {
             state.Fail(Join_path(path, "size"),
                        L"must not be present for filled shapes.");
             return false;
@@ -1214,7 +1252,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_obfuscate(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_obfuscate(yyjson_val *object, std::wstring_view path,
                                        ParseState &state, Annotation &out) {
     std::optional<int32_t> size_step = std::nullopt;
     int32_t left = 0;
@@ -1258,7 +1296,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_text(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_text(yyjson_val *object, std::wstring_view path,
                                   ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
     std::optional<FontSpec> annotation_font = std::nullopt;
@@ -1270,17 +1308,19 @@ void Apply_font_override(BubbleAnnotation &bubble,
         !Try_parse_size_property(object, "size", path, size_step, state)) {
         return false;
     }
-    if (!Has_json_key(object, "origin")) {
+    yyjson_val *const origin_val = Get_json_member(object, "origin");
+    if (origin_val == nullptr) {
         state.Fail(Join_path(path, "origin"), L"is required.");
         return false;
     }
-    if (!Try_parse_point(Json_member(object, "origin"), Join_path(path, "origin"),
-                         origin, state)) {
+    if (!Try_parse_point(origin_val, Join_path(path, "origin"), origin, state)) {
         return false;
     }
 
-    bool const has_text = Has_json_key(object, "text");
-    bool const has_spans = Has_json_key(object, "spans");
+    yyjson_val *const text_val = Get_json_member(object, "text");
+    yyjson_val *const spans_val = Get_json_member(object, "spans");
+    bool const has_text = text_val != nullptr;
+    bool const has_spans = spans_val != nullptr;
     if (has_text == has_spans) {
         state.Fail(path, L"must contain exactly one of \"text\" or \"spans\".");
         return false;
@@ -1297,22 +1337,32 @@ void Apply_font_override(BubbleAnnotation &bubble,
             state.Fail(Join_path(path, "text"), L"must not be empty.");
             return false;
         }
+        if (text.size() > kMaxCliTextChars) {
+            state.Fail(Join_path(path, "text"), L"exceeds maximum allowed length.");
+            return false;
+        }
         runs.push_back(TextRun{std::move(text), {}});
     } else {
-        Json const &spans = Json_member(object, "spans");
-        if (spans.JSON_type() != JsonClass::Array) {
+        if (!yyjson_is_arr(spans_val)) {
             state.Fail(Join_path(path, "spans"), L"must be an array.");
             return false;
         }
-        if (spans.length() == 0) {
+        size_t const span_count = yyjson_arr_size(spans_val);
+        if (span_count == 0) {
             state.Fail(Join_path(path, "spans"), L"must not be empty.");
             return false;
         }
-        runs.reserve(spans.length());
-        for (size_t index = 0; index < spans.length(); ++index) {
-            Json const &span = Json_element(spans, index);
+        if (span_count > kMaxCliTextSpans) {
+            state.Fail(Join_path(path, "spans"), L"contains too many spans.");
+            return false;
+        }
+        runs.reserve(span_count);
+        size_t total_text_chars = 0;
+        size_t index = 0;
+        yyjson_arr_iter iter = yyjson_arr_iter_with(spans_val);
+        while (yyjson_val *const span = yyjson_arr_iter_next(&iter)) {
             std::wstring const span_path = Join_index(Join_path(path, "spans"), index);
-            if (span.JSON_type() != JsonClass::Object) {
+            if (!yyjson_is_obj(span)) {
                 state.Fail(span_path, L"must be an object.");
                 return false;
             }
@@ -1330,6 +1380,12 @@ void Apply_font_override(BubbleAnnotation &bubble,
                 state.Fail(Join_path(span_path, "text"), L"must not be empty.");
                 return false;
             }
+            if (text.size() > kMaxCliTextChars - total_text_chars) {
+                state.Fail(Join_path(path, "spans"),
+                           L"exceeds maximum allowed total text length.");
+                return false;
+            }
+            total_text_chars += text.size();
 
             TextStyleFlags flags{};
             if (!Try_parse_bool_property(span, "bold", span_path, flags.bold, state) ||
@@ -1347,6 +1403,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
             } else {
                 runs.push_back(TextRun{std::move(text), flags});
             }
+            ++index;
         }
     }
 
@@ -1369,7 +1426,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_bubble(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_bubble(yyjson_val *object, std::wstring_view path,
                                     ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
     std::optional<FontSpec> annotation_font = std::nullopt;
@@ -1381,12 +1438,12 @@ void Apply_font_override(BubbleAnnotation &bubble,
         !Try_parse_size_property(object, "size", path, size_step, state)) {
         return false;
     }
-    if (!Has_json_key(object, "center")) {
+    yyjson_val *const center_val = Get_json_member(object, "center");
+    if (center_val == nullptr) {
         state.Fail(Join_path(path, "center"), L"is required.");
         return false;
     }
-    if (!Try_parse_point(Json_member(object, "center"), Join_path(path, "center"),
-                         center, state)) {
+    if (!Try_parse_point(center_val, Join_path(path, "center"), center, state)) {
         return false;
     }
 
@@ -1408,18 +1465,18 @@ void Apply_font_override(BubbleAnnotation &bubble,
     return true;
 }
 
-[[nodiscard]] bool Try_parse_annotation(Json const &object, std::wstring_view path,
+[[nodiscard]] bool Try_parse_annotation(yyjson_val *object, std::wstring_view path,
                                         ParseState &state, Annotation &out) {
-    if (object.JSON_type() != JsonClass::Object) {
+    if (object == nullptr || !yyjson_is_obj(object)) {
         state.Fail(path, L"must be an object.");
         return false;
     }
-    if (!Has_json_key(object, "type")) {
+    yyjson_val *const type_value = Get_json_member(object, "type");
+    if (type_value == nullptr) {
         state.Fail(path, L"must contain \"type\".");
         return false;
     }
-    Json const &type_value = Json_member(object, "type");
-    if (type_value.JSON_type() != JsonClass::String) {
+    if (!yyjson_is_str(type_value)) {
         state.Fail(Join_path(path, "type"), L"must be a string.");
         return false;
     }
@@ -1524,100 +1581,133 @@ CliAnnotationParseResult
 Parse_cli_annotations_json(std::string_view json_text,
                            CliAnnotationParseContext const &context) noexcept {
     ParseState state{};
-    state.config = context.config;
-    state.capture_rect_screen = context.capture_rect_screen;
-    state.virtual_desktop_bounds = context.virtual_desktop_bounds;
-    state.target_kind = context.target_kind;
+    try {
+        state.config = context.config;
+        state.capture_rect_screen = context.capture_rect_screen;
+        state.virtual_desktop_bounds = context.virtual_desktop_bounds;
+        state.target_kind = context.target_kind;
 
-    if (state.config == nullptr) {
-        state.Fail(kRootPath, L"internal annotation parse context is missing config.");
-        return state.result;
-    }
-
-    std::wstring const syntax_error = JsonSyntaxChecker(json_text).Check_error();
-    if (!syntax_error.empty()) {
-        state.Fail(kRootPath, syntax_error);
-        return state.result;
-    }
-
-    Json const root = Load_json_silently(json_text);
-    if (root.JSON_type() != JsonClass::Object) {
-        state.Fail(kRootPath, L"top-level JSON value must be an object.");
-        return state.result;
-    }
-
-    Report_unknown_keys(root, kRootKeys, kRootPath, state);
-    if (!state.result.error_message.empty()) {
-        return state.result;
-    }
-
-    if (Has_json_key(root, "$schema") &&
-        Json_member(root, "$schema").JSON_type() != JsonClass::String) {
-        state.Fail(Join_path(kRootPath, "$schema"), L"must be a string.");
-        return state.result;
-    }
-
-    if (Has_json_key(root, "coordinate_space")) {
-        Json const &coordinate_space_value = Json_member(root, "coordinate_space");
-        if (coordinate_space_value.JSON_type() != JsonClass::String) {
-            state.Fail(Join_path(kRootPath, "coordinate_space"),
-                       L"must be \"local\" or \"global\".");
+        if (state.config == nullptr) {
+            state.Fail(kRootPath,
+                       L"internal annotation parse context is missing config.");
             return state.result;
         }
-        std::string const coordinate_space = Get_json_string(coordinate_space_value);
-        if (coordinate_space == "local") {
-            state.coordinate_space = CoordinateSpace::Local;
-        } else if (coordinate_space == "global") {
-            if (state.target_kind == CliAnnotationTargetKind::InputImage) {
+
+        std::wstring const syntax_error = JsonSyntaxChecker(json_text).Check_error();
+        if (!syntax_error.empty()) {
+            state.Fail(kRootPath, syntax_error);
+            return state.result;
+        }
+
+        ScopedJsonDoc const doc = Load_json_document(json_text);
+        yyjson_val *const root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+        if (root == nullptr) {
+            state.Fail(kRootPath, L"failed to parse JSON document.");
+            return state.result;
+        }
+        if (!yyjson_is_obj(root)) {
+            state.Fail(kRootPath, L"top-level JSON value must be an object.");
+            return state.result;
+        }
+
+        Report_unknown_keys(root, kRootKeys, kRootPath, state);
+        if (!state.result.error_message.empty()) {
+            return state.result;
+        }
+
+        if (yyjson_val *const schema = Get_json_member(root, "$schema");
+            schema != nullptr && !yyjson_is_str(schema)) {
+            state.Fail(Join_path(kRootPath, "$schema"), L"must be a string.");
+            return state.result;
+        }
+
+        if (yyjson_val *const coordinate_space_value =
+                Get_json_member(root, "coordinate_space")) {
+            if (!yyjson_is_str(coordinate_space_value)) {
                 state.Fail(Join_path(kRootPath, "coordinate_space"),
-                           L"\"global\" is not supported with --input.");
+                           L"must be \"local\" or \"global\".");
                 return state.result;
             }
-            state.coordinate_space = CoordinateSpace::Global;
-        } else {
-            state.Fail(Join_path(kRootPath, "coordinate_space"),
-                       L"must be \"local\" or \"global\".");
+            std::string_view const coordinate_space =
+                Get_json_string(coordinate_space_value);
+            if (coordinate_space == "local") {
+                state.coordinate_space = CoordinateSpace::Local;
+            } else if (coordinate_space == "global") {
+                if (state.target_kind == CliAnnotationTargetKind::InputImage) {
+                    state.Fail(Join_path(kRootPath, "coordinate_space"),
+                               L"\"global\" is not supported with --input.");
+                    return state.result;
+                }
+                state.coordinate_space = CoordinateSpace::Global;
+            } else {
+                state.Fail(Join_path(kRootPath, "coordinate_space"),
+                           L"must be \"local\" or \"global\".");
+                return state.result;
+            }
+        }
+
+        if (!Try_parse_color_property(root, "color", kRootPath, state.defaults.color,
+                                      state) ||
+            !Try_parse_opacity_property(root, "highlighter_opacity_percent", kRootPath,
+                                        state.defaults.highlighter_opacity_percent,
+                                        state) ||
+            !Try_parse_optional_font_property(root, "font", kRootPath,
+                                              state.defaults.font, state)) {
             return state.result;
         }
-    }
 
-    if (!Try_parse_color_property(root, "color", kRootPath, state.defaults.color,
-                                  state) ||
-        !Try_parse_opacity_property(root, "highlighter_opacity_percent", kRootPath,
-                                    state.defaults.highlighter_opacity_percent,
-                                    state) ||
-        !Try_parse_optional_font_property(root, "font", kRootPath, state.defaults.font,
-                                          state)) {
-        return state.result;
-    }
-
-    if (!Has_json_key(root, "annotations")) {
-        state.Fail(Join_path(kRootPath, "annotations"), L"is required.");
-        return state.result;
-    }
-    Json const &annotations = Json_member(root, "annotations");
-    if (annotations.JSON_type() != JsonClass::Array) {
-        state.Fail(Join_path(kRootPath, "annotations"), L"must be an array.");
-        return state.result;
-    }
-
-    std::vector<Annotation> translated = {};
-    translated.reserve(annotations.length());
-    for (size_t index = 0; index < annotations.length(); ++index) {
-        Annotation annotation{};
-        annotation.id = static_cast<uint64_t>(index + 1);
-        if (!Try_parse_annotation(
-                Json_element(annotations, index),
-                Join_index(Join_path(kRootPath, "annotations"), index), state,
-                annotation)) {
+        yyjson_val *const annotations = Get_json_member(root, "annotations");
+        if (annotations == nullptr) {
+            state.Fail(Join_path(kRootPath, "annotations"), L"is required.");
             return state.result;
         }
-        translated.push_back(std::move(annotation));
-    }
+        if (!yyjson_is_arr(annotations)) {
+            state.Fail(Join_path(kRootPath, "annotations"), L"must be an array.");
+            return state.result;
+        }
 
-    Assign_bubble_numbers(translated);
-    state.result.annotations = std::move(translated);
-    state.result.ok = true;
+        size_t const annotation_count = yyjson_arr_size(annotations);
+        if (annotation_count > kMaxCliAnnotations) {
+            state.Fail(Join_path(kRootPath, "annotations"),
+                       L"contains too many annotations.");
+            return state.result;
+        }
+
+        std::vector<Annotation> translated = {};
+        translated.reserve(annotation_count);
+        size_t index = 0;
+        yyjson_arr_iter iter = yyjson_arr_iter_with(annotations);
+        while (yyjson_val *const element = yyjson_arr_iter_next(&iter)) {
+            Annotation annotation{};
+            annotation.id = static_cast<uint64_t>(index + 1);
+            if (!Try_parse_annotation(
+                    element, Join_index(Join_path(kRootPath, "annotations"), index),
+                    state, annotation)) {
+                return state.result;
+            }
+            translated.push_back(std::move(annotation));
+            ++index;
+        }
+
+        Assign_bubble_numbers(translated);
+        state.result.annotations = std::move(translated);
+        state.result.ok = true;
+    } catch (std::bad_alloc const &) {
+        state.result = {};
+        try {
+            state.result.error_message =
+                L"--annotate: out of memory while parsing annotations.";
+        } catch (...) {
+            state.result.error_message.clear();
+        }
+    } catch (...) {
+        state.result = {};
+        try {
+            state.result.error_message = L"--annotate: failed to parse JSON document.";
+        } catch (...) {
+            state.result.error_message.clear();
+        }
+    }
     return state.result;
 }
 
