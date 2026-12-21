@@ -2836,8 +2836,8 @@ void Composite_draft_region(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                            : (res.screenshot != nullptr && clip_in_desktop));
 
     rt->PushAxisAlignedClip(Rect(clip), D2D1_ANTIALIAS_MODE_ALIASED);
+    rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f));
     if (!skip_pass1) {
-        rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f));
         if (res.screenshot) {
             Draw_full_bitmap_1to1(rt, res.screenshot.Get());
         }
@@ -2881,7 +2881,6 @@ void Composite_freehand_draft_region(ID2D1RenderTarget *rt, D2DOverlayResources 
                                                               ? restored_base.Get()
                                                               : res.screenshot.Get());
                            });
-    res.Clear_effect_inputs();
 }
 
 // Starts a new stroke from nothing. Unconditional, unlike Clear_draft_stroke_surface:
@@ -2997,9 +2996,10 @@ void Update_freehand_draft_live_base(D2DOverlayResources &res,
     res.draft_stroke_rt->BeginDraw();
     Composite_freehand_draft_region(res.draft_stroke_rt.Get(), res, input, region,
                                     square ? &body_only : nullptr, vd_width, vd_height);
-    if (FAILED(res.draft_stroke_rt->EndDraw()) ||
-        FAILED(res.draft_stroke_rt->GetBitmap(
-            res.draft_stroke_bitmap.ReleaseAndGetAddressOf()))) {
+    HRESULT const end_hr = res.draft_stroke_rt->EndDraw();
+    res.Clear_effect_inputs();
+    if (FAILED(end_hr) || FAILED(res.draft_stroke_rt->GetBitmap(
+                              res.draft_stroke_bitmap.ReleaseAndGetAddressOf()))) {
         res.draft_stroke_bitmap.Reset();
         state.live_base_valid = false;
         return;
@@ -3725,9 +3725,8 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     }
 
     // draft_stroke_rt held scratch masks, not live_base (Rebuild_annotations_bitmap
-    // marks the draft stale). Clear effect inputs so replaced bitmaps release VRAM.
+    // marks the draft stale). Callers clear effect inputs after EndDraw().
     if (can_multiply) {
-        res.Clear_effect_inputs();
         res.draft_stroke_bitmap.Reset();
     }
     return true;
@@ -3788,6 +3787,7 @@ void Rebuild_annotations_bitmap(D2DOverlayResources &res,
     }
 
     HRESULT const hr = res.annotations_rt->EndDraw();
+    res.Clear_effect_inputs();
     if (SUCCEEDED(hr) &&
         SUCCEEDED(res.annotations_rt->GetBitmap(
             res.annotations_bitmap.ReleaseAndGetAddressOf())) &&
@@ -3986,7 +3986,9 @@ void Draw_annotations_for_edit(D2DOverlayResources &res, D2DPaintInput const &in
         bool const below_ok =
             Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
                                    std::nullopt, 0, below_count);
-        if (!below_ok || FAILED(res.annotations_rt->EndDraw()) ||
+        HRESULT const below_hr = below_ok ? res.annotations_rt->EndDraw() : E_FAIL;
+        res.Clear_effect_inputs();
+        if (!below_ok || FAILED(below_hr) ||
             FAILED(res.annotations_rt->GetBitmap(
                 res.annotations_bitmap.ReleaseAndGetAddressOf())) ||
             !res.annotations_bitmap ||
@@ -4026,7 +4028,9 @@ void Draw_annotations_for_edit(D2DOverlayResources &res, D2DPaintInput const &in
     bool const above_ok =
         Draw_annotations_to_rt(res.annotations_rt.Get(), res, annotations, patches,
                                std::nullopt, below_count, annotations.size());
-    if (above_ok && SUCCEEDED(res.annotations_rt->EndDraw()) &&
+    HRESULT const above_hr = above_ok ? res.annotations_rt->EndDraw() : E_FAIL;
+    res.Clear_effect_inputs();
+    if (above_ok && SUCCEEDED(above_hr) &&
         SUCCEEDED(res.annotations_rt->GetBitmap(
             res.annotations_bitmap.ReleaseAndGetAddressOf())) &&
         res.annotations_bitmap) {
@@ -5002,12 +5006,17 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
         res.hwnd_rt->SetTarget(target.bitmap.Get());
         res.hwnd_rt->BeginDraw();
         // Skip the full-surface clear when the target rect is completely covered by an
-        // opaque screenshot/frozen/live_base blit.
+        // opaque (ALPHA_MODE_IGNORE) screenshot or frozen blit. Freehand drafts blit
+        // draft_stroke_bitmap (ALPHA_MODE_PREMULTIPLIED) and therefore still clear.
+        bool const needs_frozen = plan.is_steady_state ||
+                                  plan.frozen_draft != nullptr ||
+                                  plan.selection_gesture || plan.edit_region;
         bool const target_fully_covered =
-            res.screenshot != nullptr && target.rect_client.left >= 0 &&
-            target.rect_client.top >= 0 && target.rect_client.right <= vd_width &&
+            !plan.freehand_draft && res.screenshot != nullptr &&
+            target.rect_client.left >= 0 && target.rect_client.top >= 0 &&
+            target.rect_client.right <= vd_width &&
             target.rect_client.bottom <= vd_height &&
-            (!plan.is_steady_state || res.frozen_bitmap != nullptr);
+            (!needs_frozen || res.frozen_bitmap != nullptr);
         if (!target_fully_covered) {
             res.hwnd_rt->Clear(D2D1::ColorF(0.f, 0.f, 0.f));
         }
@@ -5024,6 +5033,9 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
         {
             GREENFLAME_PROFILE_SCOPE("D2DPaint::Paint_d2d_frame::End_draw");
             hr = res.hwnd_rt->EndDraw();
+        }
+        if (plan.freehand_draft) {
+            res.Clear_effect_inputs();
         }
         if (hr == D2DERR_RECREATE_TARGET) {
             res.last_frame_snapshot = {};
