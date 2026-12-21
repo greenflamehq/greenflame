@@ -2558,6 +2558,7 @@ void Clear_draft_stroke_surface(D2DOverlayResources &res) {
         return;
     }
 
+    res.Clear_effect_inputs();
     res.freehand_draft = {};
     res.draft_stroke_bitmap.Reset();
     res.draft_stroke_body_bitmap.Reset();
@@ -2811,7 +2812,8 @@ void Draw_freehand_draft_stroke(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 template <typename DrawDraft>
 void Composite_draft_region(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                             D2DPaintInput const &input, core::RectPx clip, int vd_width,
-                            int vd_height, DrawDraft const &draw_draft) {
+                            int vd_height, DrawDraft const &draw_draft,
+                            bool allow_skip_pass1 = true) {
     GREENFLAME_PROFILE_SCOPE("D2DPaint::Composite_draft_region");
 
     core::RectPx const restore_rect = Restore_rect(input);
@@ -2831,7 +2833,7 @@ void Composite_draft_region(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             Rect_contains_rect(bmp_bounds, lifted.source_rect.Normalized());
     }
     bool const skip_pass1 =
-        touches_restore && Rect_contains_rect(restore_rect, clip) &&
+        allow_skip_pass1 && touches_restore && Rect_contains_rect(restore_rect, clip) &&
         (lifted.Is_shown() ? lifted_covers_clip
                            : (res.screenshot != nullptr && clip_in_desktop));
 
@@ -2874,19 +2876,23 @@ void Composite_freehand_draft_region(ID2D1RenderTarget *rt, D2DOverlayResources 
 
     Microsoft::WRL::ComPtr<ID2D1Image> const restored_base =
         Highlighter_base_image(res, Lifted_view(input));
-    Composite_draft_region(rt, res, input, clip, vd_width, vd_height,
-                           [&](ID2D1RenderTarget *target, bool restored) {
-                               Draw_freehand_draft_stroke(target, res, clip, live,
-                                                          restored
-                                                              ? restored_base.Get()
-                                                              : res.screenshot.Get());
-                           });
+    bool const allow_skip_pass1 =
+        res.freehand_draft.tip_shape != core::FreehandTipShape::Square;
+    Composite_draft_region(
+        rt, res, input, clip, vd_width, vd_height,
+        [&](ID2D1RenderTarget *target, bool restored) {
+            Draw_freehand_draft_stroke(target, res, clip, live,
+                                       restored ? restored_base.Get()
+                                                : res.screenshot.Get());
+        },
+        allow_skip_pass1);
 }
 
 // Starts a new stroke from nothing. Unconditional, unlike Clear_draft_stroke_surface:
 // whatever path ended the last stroke (a commit only marks it inactive, so the commit
 // can still reuse its body), no counter or pixel of it may carry over.
 void Reset_freehand_draft(D2DOverlayResources &res, D2DPaintInput const &input) {
+    res.Clear_effect_inputs();
     res.freehand_draft = {};
     res.draft_stroke_bitmap.Reset();
     res.draft_stroke_body_bitmap.Reset();
@@ -2996,10 +3002,9 @@ void Update_freehand_draft_live_base(D2DOverlayResources &res,
     res.draft_stroke_rt->BeginDraw();
     Composite_freehand_draft_region(res.draft_stroke_rt.Get(), res, input, region,
                                     square ? &body_only : nullptr, vd_width, vd_height);
-    HRESULT const end_hr = res.draft_stroke_rt->EndDraw();
-    res.Clear_effect_inputs();
-    if (FAILED(end_hr) || FAILED(res.draft_stroke_rt->GetBitmap(
-                              res.draft_stroke_bitmap.ReleaseAndGetAddressOf()))) {
+    if (FAILED(res.draft_stroke_rt->EndDraw()) ||
+        FAILED(res.draft_stroke_rt->GetBitmap(
+            res.draft_stroke_bitmap.ReleaseAndGetAddressOf()))) {
         res.draft_stroke_bitmap.Reset();
         state.live_base_valid = false;
         return;
@@ -5035,16 +5040,10 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             hr = res.hwnd_rt->EndDraw();
         }
         if (hr == D2DERR_RECREATE_TARGET) {
-            if (plan.freehand_draft) {
-                res.Clear_effect_inputs();
-            }
             res.last_frame_snapshot = {};
             return D2DFrameStatus::DeviceLost;
         }
         if (FAILED(hr)) {
-            if (plan.freehand_draft) {
-                res.Clear_effect_inputs();
-            }
             res.obfuscate_draw_failed = false;
             res.Invalidate_annotations();
             res.Clear_annotation_bitmap_caches();
@@ -5053,9 +5052,6 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
         }
         if (res.obfuscate_draw_failed) {
             // A draft obfuscate this target drew failed: do not present it.
-            if (plan.freehand_draft) {
-                res.Clear_effect_inputs();
-            }
             res.obfuscate_draw_failed = false;
             res.Invalidate_annotations();
             res.Clear_annotation_bitmap_caches();
@@ -5070,25 +5066,15 @@ D2DFrameStatus Paint_d2d_frame(D2DOverlayResources &res, D2DPaintInput const &in
             HRESULT const present_hr = target.swap_chain->Present(1, 0);
             if (present_hr == DXGI_ERROR_DEVICE_REMOVED ||
                 present_hr == DXGI_ERROR_DEVICE_RESET) {
-                if (plan.freehand_draft) {
-                    res.Clear_effect_inputs();
-                }
                 res.last_frame_snapshot = {};
                 return D2DFrameStatus::DeviceLost;
             }
             if (FAILED(present_hr)) {
-                if (plan.freehand_draft) {
-                    res.Clear_effect_inputs();
-                }
                 res.last_frame_snapshot = {};
                 return D2DFrameStatus::DrawFailed;
             }
         }
         target.presented_once = true;
-    }
-
-    if (plan.freehand_draft) {
-        res.Clear_effect_inputs();
     }
 
     if (track_dirty_targets) {
