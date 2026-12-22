@@ -661,3 +661,23 @@ TEST(annotation_edit_interaction,
     EXPECT_EQ(host.single_update_calls, 0u);
     EXPECT_EQ(host.batch_update_calls, 2u);
 }
+
+TEST(annotation_edit_interaction,
+     SelectionMoveInteraction_CancelWithoutMovementReturnsTrueWithoutBatchUpdate) {
+    RecordingEditInteractionHost host;
+    Annotation const first = Make_rectangle(1, RectPx::From_ltrb(40, 40, 81, 81), 4);
+    Annotation const second = Make_ellipse(2, RectPx::From_ltrb(120, 50, 171, 101), 6);
+    host.annotations = {first, second};
+    AnnotationSelection const selection_ids = {1, 2};
+
+    std::unique_ptr<IAnnotationEditInteraction> interaction =
+        Create_selection_move_edit_interaction(host.annotations, selection_ids,
+                                               {60, 60});
+    ASSERT_NE(interaction, nullptr);
+
+    EXPECT_TRUE(interaction->Cancel(host));
+    EXPECT_EQ(host.annotations[0], first);
+    EXPECT_EQ(host.annotations[1], second);
+    EXPECT_EQ(host.single_update_calls, 0u);
+    EXPECT_EQ(host.batch_update_calls, 0u);
+}

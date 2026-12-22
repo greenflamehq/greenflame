@@ -874,11 +874,9 @@ bool AnnotationController::On_cancel() {
         return true;
     }
     if (active_edit_interaction_ != nullptr) {
-        bool const canceled = active_edit_interaction_->Cancel(*this);
+        (void)active_edit_interaction_->Cancel(*this);
         active_edit_interaction_.reset();
-        if (canceled) {
-            return true;
-        }
+        return true;
     }
     IAnnotationTool *const tool = Active_tool_impl();
     if (tool == nullptr) {
@@ -961,6 +959,7 @@ void AnnotationController::Clear_annotations() noexcept {
 void AnnotationController::Reset_for_selection_mode() noexcept {
     active_tool_.reset();
     Clear_annotations();
+    bubble_counter_ = 1;
 }
 
 std::optional<uint64_t>

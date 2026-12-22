@@ -3158,3 +3158,264 @@ TEST(overlay_controller, UndoStack_CapsHistoryAtDefaultLimitAndHandlesEmptySteps
     EXPECT_FALSE(c.Can_undo());
     EXPECT_TRUE(c.Can_redo());
 }
+
+// ===========================================================================
+// Issue #46 — Overlay state integrity regressions
+// ===========================================================================
+
+TEST(overlay_controller, G_Cancel_AnnotationMoveEdit_RevertsWithoutDeselecting) {
+    auto c = Make_controller();
+    Select_default_region(c);
+
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+    Draw_filled_rectangle(c, {120, 120}, {160, 160});
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+    ASSERT_EQ(c.Active_annotation_tool(), std::nullopt);
+    ASSERT_EQ(c.Annotations().size(), 1u);
+    RectPx const original_bounds =
+        std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds;
+
+    ASSERT_EQ(Press(c, {130, 130}), OverlayAction::Repaint);
+    ASSERT_TRUE(c.Has_active_annotation_edit());
+    ASSERT_TRUE(c.Is_annotation_dragging());
+    ASSERT_EQ(Move(c, {180, 190}), OverlayAction::Repaint);
+    EXPECT_NE(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              original_bounds);
+
+    // First Esc cancels the active move and reverts geometry without deselecting.
+    EXPECT_EQ(c.On_cancel(), OverlayAction::Repaint);
+    EXPECT_FALSE(c.Has_active_annotation_edit());
+    EXPECT_FALSE(c.Is_annotation_dragging());
+    EXPECT_FALSE(c.Is_manipulating());
+    EXPECT_EQ(c.Selected_annotation_count(), 1u);
+    EXPECT_FALSE(c.State().final_selection.Is_empty());
+    EXPECT_EQ(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              original_bounds);
+
+    // Subsequent move/release while mouse is still held down are no-ops.
+    EXPECT_EQ(Move(c, {220, 220}), OverlayAction::None);
+    EXPECT_EQ(Release(c, {220, 220}), OverlayAction::None);
+    EXPECT_EQ(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              original_bounds);
+
+    // Second Esc deselects the annotation while keeping the selection.
+    EXPECT_EQ(c.On_cancel(), OverlayAction::Repaint);
+    EXPECT_EQ(c.Selected_annotation_count(), 0u);
+    EXPECT_FALSE(c.State().final_selection.Is_empty());
+
+    // Third Esc clears the selection and annotations.
+    EXPECT_EQ(c.On_cancel(), OverlayAction::InvalidateFrozenCache);
+    EXPECT_TRUE(c.State().final_selection.Is_empty());
+    EXPECT_TRUE(c.Annotations().empty());
+}
+
+TEST(overlay_controller,
+     G_Cancel_AnnotationResizeHandleEdit_RevertsBoundsAndPreservesSelection) {
+    auto c = Make_controller();
+    Select_default_region(c);
+
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+    Draw_filled_rectangle(c, {120, 120}, {180, 180});
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+    ASSERT_EQ(c.Annotations().size(), 1u);
+    RectPx const original_bounds =
+        std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds;
+
+    Select_annotation_at(c, {150, 150});
+    ASSERT_EQ(Press(c, {180, 150}), OverlayAction::Repaint);
+    ASSERT_TRUE(c.Has_active_annotation_edit());
+    EXPECT_EQ(c.Active_annotation_edit_handle(),
+              std::optional<AnnotationEditHandleKind>{
+                  AnnotationEditHandleKind::RectangleRight});
+    ASSERT_EQ(Move(c, {240, 150}), OverlayAction::Repaint);
+    EXPECT_NE(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              original_bounds);
+
+    EXPECT_EQ(c.On_cancel(), OverlayAction::Repaint);
+    EXPECT_FALSE(c.Has_active_annotation_edit());
+    EXPECT_EQ(c.Active_annotation_edit_handle(), std::nullopt);
+    EXPECT_EQ(c.Selected_annotation_count(), 1u);
+    EXPECT_EQ(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              original_bounds);
+
+    EXPECT_EQ(Move(c, {260, 150}), OverlayAction::None);
+    EXPECT_EQ(Release(c, {260, 150}), OverlayAction::None);
+    EXPECT_EQ(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              original_bounds);
+}
+
+TEST(overlay_controller,
+     G_Cancel_LineEndpointHandleEdit_RevertsEndpointAndPreservesSelection) {
+    auto c = Make_controller();
+    Select_default_region(c);
+
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'L'), OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {140, 140}), OverlayAction::Repaint);
+    ASSERT_EQ(Move(c, {220, 180}), OverlayAction::Repaint);
+    ASSERT_EQ(Release(c, {220, 180}), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'L'), OverlayAction::Repaint);
+    ASSERT_EQ(c.Annotations().size(), 1u);
+
+    Select_annotation_at(c, {180, 160});
+    ASSERT_EQ(Press(c, {220, 180}), OverlayAction::Repaint);
+    ASSERT_TRUE(c.Has_active_annotation_edit());
+    EXPECT_EQ(
+        c.Active_annotation_edit_handle(),
+        std::optional<AnnotationEditHandleKind>{AnnotationEditHandleKind::LineEnd});
+    ASSERT_EQ(Move(c, {280, 210}), OverlayAction::Repaint);
+    EXPECT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).end,
+              (PointPx{280, 210}));
+
+    EXPECT_EQ(c.On_cancel(), OverlayAction::Repaint);
+    EXPECT_FALSE(c.Has_active_annotation_edit());
+    EXPECT_EQ(c.Selected_annotation_count(), 1u);
+    LineAnnotation const &line = std::get<LineAnnotation>(c.Annotations()[0].data);
+    EXPECT_EQ(line.start, (PointPx{140, 140}));
+    EXPECT_EQ(line.end, (PointPx{220, 180}));
+
+    EXPECT_EQ(Move(c, {300, 220}), OverlayAction::None);
+    EXPECT_EQ(Release(c, {300, 220}), OverlayAction::None);
+    EXPECT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).end,
+              (PointPx{220, 180}));
+}
+
+TEST(overlay_controller,
+     G_Cancel_MultiSelectionMoveEdit_RevertsBothWithAndWithoutMovement) {
+    auto c = Make_controller();
+    Select_default_region(c);
+    Add_two_filled_rectangles(c);
+    ASSERT_EQ(c.Annotations().size(), 2u);
+    RectPx const first_original =
+        std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds;
+    RectPx const second_original =
+        std::get<RectangleAnnotation>(c.Annotations()[1].data).outer_bounds;
+
+    Select_annotation_at(c, {130, 130});
+    ASSERT_EQ(Press(c, {230, 130}, Ctrl_only()), OverlayAction::Repaint);
+    ASSERT_EQ(Release(c, {230, 130}, Ctrl_only()), OverlayAction::Repaint);
+    ASSERT_EQ(c.Selected_annotation_count(), 2u);
+
+    // Cancel before any pointer movement: ends drag without dropping selection.
+    ASSERT_EQ(Press(c, {190, 130}), OverlayAction::Repaint);
+    ASSERT_TRUE(c.Has_active_annotation_edit());
+    EXPECT_EQ(c.On_cancel(), OverlayAction::Repaint);
+    EXPECT_FALSE(c.Has_active_annotation_edit());
+    EXPECT_EQ(c.Selected_annotation_count(), 2u);
+    EXPECT_EQ(Release(c, {190, 130}), OverlayAction::None);
+
+    // Cancel after dragging: reverts both annotations and preserves selection.
+    ASSERT_EQ(Press(c, {190, 130}), OverlayAction::Repaint);
+    ASSERT_EQ(Move(c, {230, 170}), OverlayAction::Repaint);
+    EXPECT_NE(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              first_original);
+    EXPECT_NE(std::get<RectangleAnnotation>(c.Annotations()[1].data).outer_bounds,
+              second_original);
+
+    EXPECT_EQ(c.On_cancel(), OverlayAction::Repaint);
+    EXPECT_FALSE(c.Has_active_annotation_edit());
+    EXPECT_EQ(c.Selected_annotation_count(), 2u);
+    EXPECT_EQ(std::get<RectangleAnnotation>(c.Annotations()[0].data).outer_bounds,
+              first_original);
+    EXPECT_EQ(std::get<RectangleAnnotation>(c.Annotations()[1].data).outer_bounds,
+              second_original);
+    EXPECT_EQ(Release(c, {230, 170}), OverlayAction::None);
+}
+
+TEST(overlay_controller,
+     G_Cancel_FinalSelection_ClearsUndoStackSoUndoDoesNotResurrectAnnotations) {
+    auto c = Make_controller();
+    OverlaySelectionState const empty_state = c.Selection_state();
+    Select_default_region(c);
+    OverlaySelectionState const first_selection = c.Selection_state();
+    c.Push_command(std::make_unique<ModificationCommand<OverlaySelectionState>>(
+        "Draw selection",
+        [&c](OverlaySelectionState const &state) { c.Restore_selection_state(state); },
+        empty_state, first_selection));
+
+    Add_two_filled_rectangles(c);
+    Select_annotation_at(c, {230, 130});
+    ASSERT_EQ(c.On_delete_selected_annotation(), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(c.Annotations().size(), 1u);
+    ASSERT_TRUE(c.Can_undo());
+
+    // Clearing selection with Escape clears annotations and resets undo/redo history.
+    EXPECT_EQ(c.On_cancel(), OverlayAction::InvalidateFrozenCache);
+    EXPECT_TRUE(c.State().final_selection.Is_empty());
+    EXPECT_TRUE(c.Annotations().empty());
+    EXPECT_FALSE(c.Can_undo());
+    EXPECT_FALSE(c.Can_redo());
+
+    EXPECT_TRUE(c.Undo());
+    EXPECT_TRUE(c.State().final_selection.Is_empty());
+    EXPECT_TRUE(c.Annotations().empty());
+
+    EXPECT_TRUE(c.Redo());
+    EXPECT_TRUE(c.State().final_selection.Is_empty());
+    EXPECT_TRUE(c.Annotations().empty());
+
+    // Also verify pending redo commands are discarded when Escape clears selection.
+    Select_default_region(c);
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+    Draw_filled_rectangle(c, {120, 120}, {160, 160});
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'R', true), OverlayAction::Repaint);
+    ASSERT_TRUE(c.Undo());
+    ASSERT_TRUE(c.Can_redo());
+
+    EXPECT_EQ(c.On_cancel(), OverlayAction::InvalidateFrozenCache);
+    EXPECT_FALSE(c.Can_undo());
+    EXPECT_FALSE(c.Can_redo());
+    EXPECT_TRUE(c.Redo());
+    EXPECT_TRUE(c.State().final_selection.Is_empty());
+    EXPECT_TRUE(c.Annotations().empty());
+}
+
+TEST(overlay_controller,
+     G_Cancel_TextReedit_ReturnsInvalidateFrozenCacheAndPreservesOriginal) {
+    auto c = Make_controller();
+    OpaqueTextLayoutEngine engine;
+    c.Set_text_layout_engine(&engine);
+
+    Select_default_region(c);
+    ASSERT_EQ(c.On_select_annotation_tool(AnnotationToolId::Text),
+              OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {140, 140}), OverlayAction::Repaint);
+    ASSERT_TRUE(c.Has_active_text_edit());
+    c.Active_text_edit()->On_text_input(L"hello");
+    ASSERT_TRUE(c.Commit_active_text_edit());
+    ASSERT_EQ(c.Annotations().size(), 1u);
+
+    TextAnnotation const &committed = std::get<TextAnnotation>(c.Annotations()[0].data);
+    PointPx const hit_point{committed.visual_bounds.left + 1,
+                            committed.visual_bounds.top + 1};
+
+    ASSERT_EQ(c.On_select_annotation_tool(AnnotationToolId::Text),
+              OverlayAction::Repaint);
+    Select_annotation_at(c, hit_point);
+    ASSERT_EQ(c.On_primary_double_press(hit_point),
+              OverlayAction::InvalidateFrozenCache);
+    ASSERT_TRUE(c.Has_active_text_edit());
+    ASSERT_TRUE(c.Editing_annotation_id().has_value());
+
+    c.Active_text_edit()->On_text_input(L" world");
+    EXPECT_EQ(c.On_cancel(), OverlayAction::InvalidateFrozenCache);
+    EXPECT_FALSE(c.Has_active_text_edit());
+    EXPECT_FALSE(c.Editing_annotation_id().has_value());
+    EXPECT_EQ(c.Selected_annotation_count(), 1u);
+    ASSERT_EQ(c.Annotations().size(), 1u);
+    EXPECT_EQ(Flatten_text(std::get<TextAnnotation>(c.Annotations()[0].data).runs),
+              L"hello");
+
+    // Emptying text during re-edit and clicking outside also restores the hidden
+    // original text, so frozen cache must be invalidated.
+    ASSERT_EQ(c.On_primary_double_press(hit_point),
+              OverlayAction::InvalidateFrozenCache);
+    ASSERT_TRUE(c.Has_active_text_edit());
+    c.Active_text_edit()->On_select_all();
+    c.Active_text_edit()->On_delete(false);
+    EXPECT_EQ(Press(c, {450, 350}), OverlayAction::InvalidateFrozenCache);
+    EXPECT_FALSE(c.Has_active_text_edit());
+    EXPECT_FALSE(c.Editing_annotation_id().has_value());
+    ASSERT_EQ(c.Annotations().size(), 1u);
+    EXPECT_EQ(Flatten_text(std::get<TextAnnotation>(c.Annotations()[0].data).runs),
+              L"hello");
+}

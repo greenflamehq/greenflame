@@ -234,6 +234,12 @@ Pixel_covered_by_square_capped_polyline(float center_x, float center_y,
 
 [[nodiscard]] bool Point_inside_triangle(float px, float py,
                                          TriangleShape const &triangle) noexcept {
+    float const double_area =
+        Triangle_edge_function(triangle.vertices[0], triangle.vertices[1],
+                               triangle.vertices[2].x, triangle.vertices[2].y);
+    if (std::abs(double_area) <= kFloatEpsilon) {
+        return false;
+    }
     float const e0 =
         Triangle_edge_function(triangle.vertices[0], triangle.vertices[1], px, py);
     float const e1 =
@@ -247,10 +253,11 @@ Pixel_covered_by_square_capped_polyline(float center_x, float center_y,
 
 struct ArrowGeometry final {
     LineRasterFrame shaft_frame = {};
-    bool has_shaft = false;
     TriangleShape head = {};
     PointF head_base_center = {};
     float head_length = 0.0F;
+    bool has_shaft = false;
+    bool has_head = false;
 };
 
 [[nodiscard]] ArrowGeometry Build_arrow_geometry(PointF start, PointF end,
@@ -262,7 +269,9 @@ struct ArrowGeometry final {
 
     if (line_length <= 0.0F) {
         geom.shaft_frame = Build_line_raster_frame(start, end, style);
+        geom.head_base_center = end;
         geom.has_shaft = true;
+        geom.has_head = false;
         return geom;
     }
 
@@ -289,6 +298,7 @@ struct ArrowGeometry final {
         PointF{geom.head_base_center.x - axis_v.x * half_head_base_width,
                geom.head_base_center.y - axis_v.y * half_head_base_width},
     }};
+    geom.has_head = true;
 
     if (geom.head_length < line_length) {
         geom.shaft_frame = Build_line_raster_frame(start, geom.head_base_center, style);
@@ -301,7 +311,7 @@ struct ArrowGeometry final {
 // at the specific sample point. Used for hit testing at integer pixel positions.
 [[nodiscard]] bool Sample_covered_by_arrow(float px, float py,
                                            ArrowGeometry const &geom) noexcept {
-    if (Point_inside_triangle(px, py, geom.head)) {
+    if (geom.has_head && Point_inside_triangle(px, py, geom.head)) {
         return true;
     }
     if (geom.has_shaft && Point_inside_line_shape(px, py, geom.shaft_frame)) {
@@ -537,7 +547,8 @@ RectPx Annotation_bounds(Annotation const &annotation) noexcept {
                 if (line.arrow_head) {
                     ArrowGeometry const geom =
                         Build_arrow_geometry(start_f, end_f, line.style);
-                    RectPx const head_bounds = Triangle_bounds_px(geom.head);
+                    RectPx const head_bounds =
+                        geom.has_head ? Triangle_bounds_px(geom.head) : RectPx{};
                     RectPx const shaft_bounds =
                         geom.has_shaft ? Line_frame_bounds_px(geom.shaft_frame)
                                        : RectPx{};
@@ -577,7 +588,8 @@ RectPx Annotation_visual_bounds(Annotation const &annotation) noexcept {
                 if (line.arrow_head) {
                     ArrowGeometry const geom =
                         Build_arrow_geometry(start_f, end_f, line.style);
-                    RectPx const head_bounds = Triangle_tight_bounds_px(geom.head);
+                    RectPx const head_bounds =
+                        geom.has_head ? Triangle_tight_bounds_px(geom.head) : RectPx{};
                     RectPx const shaft_bounds =
                         geom.has_shaft ? Line_tight_visual_bounds_px(
                                              start_f, geom.head_base_center, line.style)
