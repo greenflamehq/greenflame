@@ -520,3 +520,53 @@ TEST(annotation_hit_test, FreehandPointsBounds_CoverHalfTheStrokeWidth) {
     EXPECT_EQ(Freehand_points_bounds(points, 11), RectPx::From_ltrb(-16, -9, 27, 12));
     EXPECT_EQ(Freehand_points_bounds({}, 11), RectPx{});
 }
+
+TEST(annotation_hit_test,
+     AnnotationHitsPoint_ZeroLengthArrowDoesNotCaptureDistantClicks) {
+    Annotation const arrow = Make_line(17, {500, 400}, {500, 400}, 4, true);
+
+    EXPECT_TRUE(Annotation_hits_point(arrow, {500, 400}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {0, 0}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {100, 100}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {900, 900}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {505, 400}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {495, 400}));
+}
+
+TEST(annotation_hit_test,
+     AnnotationBoundsAndVisualBounds_ZeroLengthArrowStayLocalAndExcludeOrigin) {
+    Annotation const arrow = Make_line(18, {500, 400}, {500, 400}, 4, true);
+    Annotation const plain_line = Make_line(19, {500, 400}, {500, 400}, 4, false);
+
+    RectPx const bounds = Annotation_bounds(arrow);
+    RectPx const visual = Annotation_visual_bounds(arrow);
+
+    EXPECT_EQ(bounds, Annotation_bounds(plain_line));
+    EXPECT_EQ(visual, Annotation_visual_bounds(plain_line));
+    EXPECT_TRUE(bounds.Contains({500, 400}));
+    EXPECT_TRUE(visual.Contains({500, 400}));
+    EXPECT_FALSE(bounds.Contains({0, 0}));
+    EXPECT_FALSE(visual.Contains({0, 0}));
+    EXPECT_FALSE(bounds.Contains({100, 100}));
+    EXPECT_FALSE(visual.Contains({100, 100}));
+    EXPECT_FALSE(bounds.Contains({900, 900}));
+    EXPECT_FALSE(visual.Contains({900, 900}));
+    EXPECT_GT(bounds.left, 490);
+    EXPECT_GT(bounds.top, 390);
+    EXPECT_LT(bounds.right, 510);
+    EXPECT_LT(bounds.bottom, 410);
+}
+
+TEST(annotation_hit_test,
+     IndexOfTopmostAnnotationAt_ZeroLengthArrowDoesNotShadowOtherAnnotations) {
+    std::vector<Annotation> const annotations = {
+        Make_rectangle(1, RectPx::From_ltrb(50, 50, 100, 100), 2, true),
+        Make_line(2, {500, 400}, {500, 400}, 4, true),
+    };
+
+    EXPECT_EQ(Index_of_topmost_annotation_at(annotations, {75, 75}),
+              std::optional<size_t>{0});
+    EXPECT_EQ(Index_of_topmost_annotation_at(annotations, {10, 10}), std::nullopt);
+    EXPECT_EQ(Index_of_topmost_annotation_at(annotations, {500, 400}),
+              std::optional<size_t>{1});
+}

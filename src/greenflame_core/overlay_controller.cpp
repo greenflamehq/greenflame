@@ -197,6 +197,8 @@ void OverlayController::Set_final_selection(RectPx r) {
     if (r.Is_empty()) {
         Reset_window_selection_metadata(true);
         annotation_controller_.Reset_for_selection_mode();
+        undo_stack_.Clear();
+        last_history_step_changed_annotations_ = false;
     }
 }
 
@@ -719,7 +721,14 @@ OverlayAction OverlayController::On_cancel() {
         return OverlayAction::Repaint;
     }
     if (annotation_controller_.Has_active_text_edit()) {
+        bool const was_re_edit =
+            annotation_controller_.Editing_annotation_id().has_value();
         annotation_controller_.Cancel_text_draft();
+        return was_re_edit ? OverlayAction::InvalidateFrozenCache
+                           : OverlayAction::Repaint;
+    }
+    if (annotation_controller_.Has_active_edit_interaction()) {
+        (void)annotation_controller_.On_cancel();
         return OverlayAction::Repaint;
     }
     if (std::optional<AnnotationToolId> const active_tool =
@@ -828,14 +837,16 @@ OverlayAction OverlayController::On_primary_press(
             TextEditController *const edit = annotation_controller_.Active_text_edit();
             TextDraftView const view = edit->Build_view();
             if (!view.Hit_bounds().Contains(cursor_client)) {
+                bool const was_re_edit =
+                    annotation_controller_.Editing_annotation_id().has_value();
                 bool const has_text = view.annotation != nullptr &&
                                       Text_annotation_has_text(*view.annotation);
                 Commit_active_text_edit();
                 if (annotation_controller_.Obfuscate_rebuild_failed()) {
                     return OverlayAction::FailClose;
                 }
-                return has_text ? OverlayAction::InvalidateFrozenCache
-                                : OverlayAction::Repaint;
+                return (has_text || was_re_edit) ? OverlayAction::InvalidateFrozenCache
+                                                 : OverlayAction::Repaint;
             }
             edit->On_pointer_press(cursor_client);
             return OverlayAction::Repaint;

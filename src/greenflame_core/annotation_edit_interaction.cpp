@@ -487,7 +487,7 @@ class SelectionMoveEditInteraction final : public IAnnotationEditInteraction {
         }
 
         if (!changed) {
-            return false;
+            return true;
         }
 
         std::vector<AnnotationBatchUpdate> updates;

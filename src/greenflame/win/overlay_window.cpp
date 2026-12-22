@@ -2105,11 +2105,15 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
     resources_->Reset();
     mouse_wheel_delta_remainder_ = 0;
     transient_center_label_text_.clear();
+    transient_center_label_deadline_qpc_ = 0;
     caret_blink_visible_ = true;
     last_painted_cursor_px_ = std::nullopt;
+    last_hover_handle_ = std::nullopt;
     suppress_next_lbutton_up_ = false;
     last_press_on_overlay_ui_ = false;
     selection_wheel_ = {};
+    hotkey_help_overlay_.Hide();
+    obfuscate_warning_dialog_.Hide();
     text_layout_engine_.reset();
 
     auto const open_failed = [&](std::wstring_view why) {
@@ -4339,6 +4343,8 @@ LRESULT OverlayWindow::On_l_button_down() {
                         controller_.Active_text_edit();
                     text_edit != nullptr) {
                     core::TextDraftView const view = text_edit->Build_view();
+                    bool const was_re_edit =
+                        controller_.Editing_annotation_id().has_value();
                     bool const has_text = view.annotation != nullptr &&
                                           Text_annotation_has_text(*view.annotation);
                     if (has_text) {
@@ -4352,6 +4358,9 @@ LRESULT OverlayWindow::On_l_button_down() {
                         }
                     } else {
                         controller_.Cancel_text_draft();
+                        if (was_re_edit && d2d_resources_) {
+                            d2d_resources_->Invalidate_annotations();
+                        }
                     }
                     Stop_caret_blink();
                 }
@@ -5767,8 +5776,13 @@ LRESULT OverlayWindow::On_destroy() {
     Cancel_highlighter_straighten_pending();
     mouse_wheel_delta_remainder_ = 0;
     suppress_next_lbutton_up_ = false;
+    last_press_on_overlay_ui_ = false;
+    last_hover_handle_ = std::nullopt;
+    last_painted_cursor_px_ = std::nullopt;
     spell_check_ready_ = false;
     selection_wheel_ = {};
+    hotkey_help_overlay_.Hide();
+    obfuscate_warning_dialog_.Hide();
     toolbar_buttons_.clear();
     controller_.Set_text_layout_engine(nullptr);
     controller_.Set_spell_check_service(nullptr);

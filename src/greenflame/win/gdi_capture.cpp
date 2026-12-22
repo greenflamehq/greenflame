@@ -34,6 +34,140 @@ class ScopedIconInfo final {
     ICONINFO info_ = {};
 };
 
+class ScopedScreenDc final {
+  public:
+    ScopedScreenDc() noexcept : dc_(GetDC(nullptr)) {}
+    ScopedScreenDc(ScopedScreenDc const &) = delete;
+    ScopedScreenDc &operator=(ScopedScreenDc const &) = delete;
+    ~ScopedScreenDc() {
+        if (dc_ != nullptr) {
+            (void)ReleaseDC(nullptr, dc_);
+        }
+    }
+
+    [[nodiscard]] HDC Get() const noexcept { return dc_; }
+    [[nodiscard]] bool Is_valid() const noexcept { return dc_ != nullptr; }
+
+  private:
+    HDC dc_ = nullptr;
+};
+
+class ScopedCompatibleDc final {
+  public:
+    explicit ScopedCompatibleDc(HDC reference_dc) noexcept
+        : dc_(reference_dc != nullptr ? CreateCompatibleDC(reference_dc) : nullptr) {}
+    ScopedCompatibleDc(ScopedCompatibleDc const &) = delete;
+    ScopedCompatibleDc &operator=(ScopedCompatibleDc const &) = delete;
+    ~ScopedCompatibleDc() {
+        if (dc_ != nullptr) {
+            (void)DeleteDC(dc_);
+        }
+    }
+
+    [[nodiscard]] HDC Get() const noexcept { return dc_; }
+    [[nodiscard]] bool Is_valid() const noexcept { return dc_ != nullptr; }
+
+  private:
+    HDC dc_ = nullptr;
+};
+
+class ScopedBitmap final {
+  public:
+    explicit ScopedBitmap(HBITMAP bitmap) noexcept : bitmap_(bitmap) {}
+    ScopedBitmap(ScopedBitmap const &) = delete;
+    ScopedBitmap &operator=(ScopedBitmap const &) = delete;
+    ~ScopedBitmap() {
+        if (bitmap_ != nullptr) {
+            (void)DeleteObject(bitmap_);
+        }
+    }
+
+    [[nodiscard]] HBITMAP Get() const noexcept { return bitmap_; }
+    [[nodiscard]] bool Is_valid() const noexcept { return bitmap_ != nullptr; }
+    [[nodiscard]] HBITMAP Release() noexcept { return std::exchange(bitmap_, nullptr); }
+
+  private:
+    HBITMAP bitmap_ = nullptr;
+};
+
+class ScopedGdiObjectSelection final {
+  public:
+    ScopedGdiObjectSelection(HDC dc, HGDIOBJ object) noexcept
+        : dc_(dc), old_((dc != nullptr && object != nullptr) ? SelectObject(dc, object)
+                                                             : nullptr) {}
+    ScopedGdiObjectSelection(ScopedGdiObjectSelection const &) = delete;
+    ScopedGdiObjectSelection &operator=(ScopedGdiObjectSelection const &) = delete;
+    ~ScopedGdiObjectSelection() {
+        if (Is_valid()) {
+            (void)SelectObject(dc_, old_);
+        }
+    }
+
+    [[nodiscard]] bool Is_valid() const noexcept {
+        return dc_ != nullptr && old_ != nullptr && old_ != HGDI_ERROR;
+    }
+
+  private:
+    HDC dc_ = nullptr;
+    HGDIOBJ old_ = nullptr;
+};
+
+class ScopedGlobalAlloc final {
+  public:
+    explicit ScopedGlobalAlloc(HGLOBAL handle) noexcept : handle_(handle) {}
+    ScopedGlobalAlloc(ScopedGlobalAlloc const &) = delete;
+    ScopedGlobalAlloc &operator=(ScopedGlobalAlloc const &) = delete;
+    ~ScopedGlobalAlloc() {
+        if (handle_ != nullptr) {
+            (void)GlobalFree(handle_);
+        }
+    }
+
+    [[nodiscard]] HGLOBAL Get() const noexcept { return handle_; }
+    [[nodiscard]] bool Is_valid() const noexcept { return handle_ != nullptr; }
+    [[nodiscard]] HGLOBAL Release() noexcept { return std::exchange(handle_, nullptr); }
+
+  private:
+    HGLOBAL handle_ = nullptr;
+};
+
+class ScopedGlobalLock final {
+  public:
+    explicit ScopedGlobalLock(HGLOBAL handle) noexcept
+        : handle_(handle), data_(handle != nullptr ? GlobalLock(handle) : nullptr) {}
+    ScopedGlobalLock(ScopedGlobalLock const &) = delete;
+    ScopedGlobalLock &operator=(ScopedGlobalLock const &) = delete;
+    ~ScopedGlobalLock() {
+        if (data_ != nullptr) {
+            (void)GlobalUnlock(handle_);
+        }
+    }
+
+    [[nodiscard]] void *Get() const noexcept { return data_; }
+
+  private:
+    HGLOBAL handle_ = nullptr;
+    void *data_ = nullptr;
+};
+
+class ScopedClipboardOpen final {
+  public:
+    explicit ScopedClipboardOpen(HWND owner) noexcept
+        : open_(OpenClipboard(owner) != 0) {}
+    ScopedClipboardOpen(ScopedClipboardOpen const &) = delete;
+    ScopedClipboardOpen &operator=(ScopedClipboardOpen const &) = delete;
+    ~ScopedClipboardOpen() {
+        if (open_) {
+            (void)CloseClipboard();
+        }
+    }
+
+    [[nodiscard]] bool Is_open() const noexcept { return open_; }
+
+  private:
+    bool open_ = false;
+};
+
 [[nodiscard]] bool Try_get_bitmap_dimensions(HBITMAP bitmap, int &width,
                                              int &height) noexcept {
     width = 0;
@@ -436,57 +570,70 @@ bool Copy_capture_to_clipboard(GdiCaptureResult const &capture, HWND owner_windo
     }
 
     int const row_bytes = Row_bytes32(capture.width);
-    size_t const image_size =
-        static_cast<size_t>(row_bytes) * static_cast<size_t>(capture.height);
+    if (row_bytes <= 0) {
+        return false;
+    }
+    size_t const stride = static_cast<size_t>(row_bytes);
+    size_t const height = static_cast<size_t>(capture.height);
+    if (height > std::numeric_limits<size_t>::max() / stride) {
+        return false;
+    }
+    size_t const image_size = stride * height;
+    if (image_size > std::numeric_limits<size_t>::max() - sizeof(BITMAPINFOHEADER)) {
+        return false;
+    }
+    size_t const dib_size = sizeof(BITMAPINFOHEADER) + image_size;
+
     BITMAPINFOHEADER info{};
     Fill_bmi32_top_down(info, capture.width, capture.height);
     info.biHeight = capture.height;
 
-    HGLOBAL memory = nullptr;
-    HDC const dc = GetDC(nullptr);
-    if (dc != nullptr) {
-        size_t const dib_size = sizeof(BITMAPINFOHEADER) + image_size;
-        memory = GlobalAlloc(GMEM_MOVEABLE, dib_size);
-        if (memory != nullptr) {
-            void *const raw = GlobalLock(memory);
-            bool ok = false;
-            if (raw != nullptr) {
-                std::vector<uint8_t> buf(dib_size);
-                std::span<uint8_t> buf_span(buf);
-                std::copy_n(reinterpret_cast<uint8_t const *>(&info),
-                            sizeof(BITMAPINFOHEADER), buf_span.begin());
-                ok = GetDIBits(dc, capture.bitmap, 0, static_cast<UINT>(capture.height),
-                               buf_span.subspan(sizeof(BITMAPINFOHEADER)).data(),
-                               reinterpret_cast<BITMAPINFO *>(&info),
-                               DIB_RGB_COLORS) != 0;
-                if (ok) {
-                    std::copy(buf.begin(), buf.end(), static_cast<uint8_t *>(raw));
-                }
-                GlobalUnlock(memory);
-            }
-            if (!ok) {
-                GlobalFree(memory);
-                memory = nullptr;
-            }
-        }
-        ReleaseDC(nullptr, dc);
+    ScopedGlobalAlloc memory(GlobalAlloc(GMEM_MOVEABLE, dib_size));
+    if (!memory.Is_valid()) {
+        return false;
     }
 
-    bool copied_to_clipboard = false;
+    {
+        ScopedScreenDc const dc;
+        if (!dc.Is_valid()) {
+            return false;
+        }
+
+        ScopedGlobalLock const lock(memory.Get());
+        if (lock.Get() == nullptr) {
+            return false;
+        }
+
+        try {
+            std::vector<uint8_t> buf(dib_size);
+            std::span<uint8_t> const buf_span(buf);
+            std::copy_n(reinterpret_cast<uint8_t const *>(&info),
+                        sizeof(BITMAPINFOHEADER), buf_span.begin());
+            if (GetDIBits(dc.Get(), capture.bitmap, 0,
+                          static_cast<UINT>(capture.height),
+                          buf_span.subspan(sizeof(BITMAPINFOHEADER)).data(),
+                          reinterpret_cast<BITMAPINFO *>(&info), DIB_RGB_COLORS) == 0) {
+                return false;
+            }
+            std::copy(buf.begin(), buf.end(), static_cast<uint8_t *>(lock.Get()));
+        } catch (std::bad_alloc const &) {
+            return false;
+        }
+    }
+
     HWND const clipboard_owner =
         (owner_window != nullptr && IsWindow(owner_window) != 0) ? owner_window
                                                                  : nullptr;
-    if (memory != nullptr && OpenClipboard(clipboard_owner) != 0) {
-        if (EmptyClipboard() != 0 && SetClipboardData(CF_DIB, memory) != nullptr) {
-            copied_to_clipboard = true;
-            memory = nullptr; // Clipboard owns memory after SetClipboardData succeeds.
-        }
-        CloseClipboard();
+    ScopedClipboardOpen const clipboard(clipboard_owner);
+    if (!clipboard.Is_open()) {
+        return false;
     }
-    if (memory != nullptr) {
-        GlobalFree(memory);
+    if (EmptyClipboard() != 0 && SetClipboardData(CF_DIB, memory.Get()) != nullptr) {
+        (void)
+            memory.Release(); // Clipboard owns memory after SetClipboardData succeeds.
+        return true;
     }
-    return copied_to_clipboard;
+    return false;
 }
 
 bool Composite_cursor_snapshot(CapturedCursorSnapshot const &cursor_snapshot,
@@ -543,6 +690,11 @@ bool Composite_cursor_snapshot(CapturedCursorSnapshot const &cursor_snapshot,
 
 HBITMAP Scale_bitmap_to_thumbnail(HBITMAP src_bitmap, int src_width, int src_height,
                                   int max_width, int max_height) {
+    if (src_bitmap == nullptr || src_width <= 0 || src_height <= 0 || max_width <= 0 ||
+        max_height <= 0) {
+        return nullptr;
+    }
+
     float const scale_w = static_cast<float>(max_width) / static_cast<float>(src_width);
     float const scale_h =
         static_cast<float>(max_height) / static_cast<float>(src_height);
@@ -553,34 +705,35 @@ HBITMAP Scale_bitmap_to_thumbnail(HBITMAP src_bitmap, int src_width, int src_hei
     int const tw = std::max(1, static_cast<int>(static_cast<float>(src_width) * scale));
     int const th =
         std::max(1, static_cast<int>(static_cast<float>(src_height) * scale));
-    HBITMAP result = nullptr;
-    HDC const screen_dc = GetDC(nullptr);
-    if (screen_dc != nullptr) {
-        HDC const src_dc = CreateCompatibleDC(screen_dc);
-        HDC const dst_dc = CreateCompatibleDC(screen_dc);
-        result = CreateCompatibleBitmap(screen_dc, tw, th);
-        if (src_dc != nullptr && dst_dc != nullptr && result != nullptr) {
-            HGDIOBJ const old_src = SelectObject(src_dc, src_bitmap);
-            HGDIOBJ const old_dst = SelectObject(dst_dc, result);
-            SetStretchBltMode(dst_dc, HALFTONE);
-            SetBrushOrgEx(dst_dc, 0, 0, nullptr);
-            StretchBlt(dst_dc, 0, 0, tw, th, src_dc, 0, 0, src_width, src_height,
-                       SRCCOPY);
-            SelectObject(dst_dc, old_dst);
-            SelectObject(src_dc, old_src);
-        } else if (result != nullptr) {
-            DeleteObject(result);
-            result = nullptr;
-        }
-        if (dst_dc != nullptr) {
-            DeleteDC(dst_dc);
-        }
-        if (src_dc != nullptr) {
-            DeleteDC(src_dc);
-        }
-        ReleaseDC(nullptr, screen_dc);
+
+    ScopedScreenDc const screen_dc;
+    if (!screen_dc.Is_valid()) {
+        return nullptr;
     }
-    return result;
+
+    ScopedCompatibleDc const src_dc(screen_dc.Get());
+    ScopedCompatibleDc const dst_dc(screen_dc.Get());
+    ScopedBitmap result(CreateCompatibleBitmap(screen_dc.Get(), tw, th));
+    if (!src_dc.Is_valid() || !dst_dc.Is_valid() || !result.Is_valid()) {
+        return nullptr;
+    }
+
+    {
+        ScopedGdiObjectSelection const src_sel(src_dc.Get(), src_bitmap);
+        ScopedGdiObjectSelection const dst_sel(dst_dc.Get(), result.Get());
+        if (!src_sel.Is_valid() || !dst_sel.Is_valid()) {
+            return nullptr;
+        }
+
+        (void)SetStretchBltMode(dst_dc.Get(), HALFTONE);
+        (void)SetBrushOrgEx(dst_dc.Get(), 0, 0, nullptr);
+        if (StretchBlt(dst_dc.Get(), 0, 0, tw, th, src_dc.Get(), 0, 0, src_width,
+                       src_height, SRCCOPY) == 0) {
+            return nullptr;
+        }
+    }
+
+    return result.Release();
 }
 
 } // namespace greenflame

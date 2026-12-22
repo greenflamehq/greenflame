@@ -2903,3 +2903,50 @@ gesture to `%TEMP%\greenflame-debug.log`.
   - Toggling focus updates the halo cleanly with no visible stutter or image resampling flicker.
   - Changing opacity updates smoothly without lag or GDI handle growth.
   - Copying an unrotated pin preserves exact pixel content.
+
+## Overlay State Integrity And Resource Cleanup Regressions
+
+### GF-MAN-STATE-001 - Cross-Session Overlay Dialog Cleanup On Abrupt Close
+
+- Priority: `P0`
+- Run on: `ENV-A`, `ENV-B`
+- Steps:
+  1. Ensure `obfuscate_risk_acknowledged` is `false` in `%USERPROFILE%\.config\greenflame\greenflame.json` (or delete the setting), then open the overlay, select a region, and press `O` to open the obfuscate warning dialog.
+  2. While the obfuscate warning dialog is visible, close the overlay abruptly with `Alt + F4`.
+  3. Reopen the overlay immediately and drag a new selection, press hotkeys, and interact normally.
+  4. Repeat steps 1–3, closing the overlay via a display-layout change (`WM_DISPLAYCHANGE`, e.g., toggling a monitor or changing display scaling/resolution) while the obfuscate warning dialog is open.
+  5. Open the overlay, select a region, press `Ctrl + H` to open the hotkey help overlay, and close the overlay with `Alt + F4` (and again via `WM_DISPLAYCHANGE`).
+  6. Reopen the overlay and drag a new selection immediately.
+- Expected:
+  - In every reopen after `Alt + F4` or `WM_DISPLAYCHANGE`, neither the obfuscate warning dialog nor the hotkey help overlay reappears from the previous session.
+  - Mouse drags, keyboard shortcuts, and toolbar buttons work immediately without being blocked by stale dialog state.
+
+### GF-MAN-STATE-002 - Thumbnail Creation And Clipboard Copy Resource Integrity
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Enable the `GDI Objects` and `Handles` columns in Task Manager (Details tab) for `greenflame.exe`.
+  2. Perform 10 consecutive interactive region saves (`Ctrl + S`) so save-toast thumbnails are scaled via `Scale_bitmap_to_thumbnail`, including very small (1×1 or narrow 1×200) and large full-desktop selections.
+  3. Perform 10 consecutive clipboard copies (`Ctrl + C` in the overlay and `Ctrl + C` on a pinned image), pasting each into Paint to confirm pixel integrity.
+  4. Observe `GDI Objects` and `Handles` after toasts dismiss and overlay closes.
+- Expected:
+  - Every toast displays a clean thumbnail (or omits the thumbnail cleanly on GDI failure rather than showing uninitialized garbage pixels).
+  - Every clipboard copy pastes accurately into Paint.
+  - `GDI Objects` and `Handles` return to baseline after the overlay and toasts close (no leaked DCs, bitmaps, or global clipboard memory).
+
+### GF-MAN-STATE-003 - Escape Reverts Active Annotation Edits And Restores Re-Edited Text
+
+- Priority: `P0`
+- Run on: `ENV-A`
+- Steps:
+  1. Open the overlay, select a region, draw a rectangle, a line, an arrow, and a text annotation (`"hello"`), then disarm the active tool.
+  2. Drag the rectangle to a new location and press `Esc` before releasing the mouse button; then release the mouse button.
+  3. Select the line, drag one endpoint handle, and press `Esc` before releasing the mouse button.
+  4. Double-click the `"hello"` text annotation to re-edit it, type `" world"`, and press `Esc`.
+  5. Repeat step 4, select all text (`Ctrl + A`), delete it, and click outside the text box.
+  6. Deselect annotations (`Esc`), clear the selection (`Esc`), then press `Ctrl + Z` and `Ctrl + Shift + Z`.
+- Expected:
+  - Pressing `Esc` during move, resize, or endpoint drags reverts the annotation to its original geometry without deselecting it or clearing the capture region.
+  - Pressing `Esc` during text re-edit (or clicking outside after emptying text) immediately makes the original `"hello"` text reappear on screen.
+  - After clearing the selection with `Esc`, `Ctrl + Z` and `Ctrl + Shift + Z` do not resurrect deleted or cleared annotations onto an empty selection.
