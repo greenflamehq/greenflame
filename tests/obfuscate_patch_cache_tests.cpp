@@ -388,3 +388,27 @@ TEST(obfuscate_patch_cache, ObfuscateMovedPastTheCaptureEdgeNeverFails) {
         }
     }
 }
+
+TEST(obfuscate_patch_cache,
+     UnsortedPreviewIndicesWithUncacheableLower_DoesNotOverflow) {
+    Scene scene;
+    // Insert a dynamic (rasterless) obfuscate at index 2 so index 3 becomes
+    // uncacheable.
+    scene.doc.insert(scene.doc.begin() + 2,
+                     Annotation{.id = 5,
+                                .data = ObfuscateAnnotation{
+                                    .bounds = RectPx::From_ltrb(20, 20, 60, 60),
+                                    .block_size = kBlockSize}});
+    scene.doc.push_back(Make_obfuscate(6, RectPx::From_ltrb(100, 100, 140, 140),
+                                       scene.source,
+                                       std::span<const Annotation>(scene.doc)));
+
+    // Pass unsorted preview indices {4, 3}: patch for index 4 is created before index 3
+    // runs the uncacheable path with lower.size() == 3.
+    std::vector<size_t> const unsorted_indices = {4, 3};
+    ObfuscatePatchCache cache;
+    ASSERT_TRUE(cache.Update(scene.doc, unsorted_indices, scene.source, 1));
+    ASSERT_EQ(cache.Patches().size(), 2u);
+    EXPECT_EQ(cache.Patches()[0].index, 4u);
+    EXPECT_EQ(cache.Patches()[1].index, 3u);
+}

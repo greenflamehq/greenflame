@@ -570,3 +570,15 @@ TEST(annotation_hit_test,
     EXPECT_EQ(Index_of_topmost_annotation_at(annotations, {500, 400}),
               std::optional<size_t>{1});
 }
+
+TEST(annotation_hit_test, TextHitTest_RejectsSignedRowBytesOverflow) {
+    TextAnnotation text{};
+    text.visual_bounds = RectPx::From_ltrb(0, 0, 10, 10);
+    text.bitmap_width_px = std::numeric_limits<int32_t>::max() / 2;
+    text.bitmap_height_px = 1;
+    text.bitmap_row_bytes = 4;
+    text.premultiplied_bgra.Assign(4, 255);
+
+    Annotation const annotation{.id = 1, .data = std::move(text)};
+    EXPECT_FALSE(Annotation_hits_point(annotation, {0, 0}));
+}

@@ -395,6 +395,7 @@ class OverlayWindow final {
     int mouse_wheel_delta_remainder_ = 0;
     int32_t selected_annotation_marquee_phase_px_ = 0;
     core::PointPx highlighter_straighten_ref_pos_ = {};
+    wchar_t pending_high_surrogate_ = L'\0';
     bool highlighter_straighten_pending_ = false;
     bool creating_ = false;     // Create_surfaces is running
     bool closing_ = false;      // Destroy is running

@@ -96,7 +96,9 @@ bool ObfuscatePatchCache::Update(std::span<const Annotation> annotations,
                                           annotations.begin() +
                                               static_cast<std::ptrdiff_t>(index));
             for (AnnotationPreviewPatch const &patch : new_patches) {
-                lower[patch.index] = patch.annotation;
+                if (patch.index < lower.size()) {
+                    lower[patch.index] = patch.annotation;
+                }
             }
             rebuilt = Rebuild_obfuscate_from_source(annotation, lower, source_provider);
         } else {

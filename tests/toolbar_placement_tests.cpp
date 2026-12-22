@@ -337,3 +337,39 @@ TEST(ToolbarPlacement, NoButtonStraddlesMonitorBoundary) {
             << btn.bottom << ") straddles a monitor boundary";
     }
 }
+
+TEST(ToolbarPlacement, UnnormalizedSelectionWithEmptyAvailable_DoesNotHang) {
+    RectPx const unnormalized = RectPx::From_ltrb(500, 400, 100, 100);
+    auto const r = Compute_toolbar_placement(Make_params(unnormalized, {}, 10));
+    EXPECT_TRUE(r.buttons_inside);
+    EXPECT_EQ(static_cast<int>(r.positions.size()), 10);
+}
+
+TEST(ToolbarPlacement, ZeroWidthSelectionWithEmptyAvailable_ReturnsEmptyWithoutHang) {
+    RectPx const empty_sel = RectPx::From_ltrb(100, 100, 100, 100);
+    auto const r = Compute_toolbar_placement(Make_params(empty_sel, {}, 10));
+    EXPECT_TRUE(r.buttons_inside);
+    EXPECT_TRUE(r.positions.empty());
+}
+
+TEST(ToolbarPlacement, NarrowAvailableRectSmallerThanButton_DoesNotViolateClamp) {
+    RectPx const sel = RectPx::From_ltrb(100, 100, 500, 400);
+    RectPx const narrow_monitor[] = {RectPx::From_ltrb(100, 100, 110, 500)};
+    auto const r = Compute_toolbar_placement(Make_params(sel, narrow_monitor, 10));
+    EXPECT_TRUE(r.buttons_inside);
+    // Available rect is narrower than button_size (10 < 36), so no buttons fit inside.
+    EXPECT_TRUE(r.positions.empty());
+}
+
+TEST(ToolbarPlacement, ClampStepHandlesNarrowMonitorContainingButtonCenter) {
+    // Narrow available rect (width 20 < button_size 36) listed before the full monitor
+    // so a placed button's center lands inside the narrow rect during the clamp pass.
+    RectPx const sel = RectPx::From_ltrb(100, 100, 500, 400);
+    RectPx const narrow = RectPx::From_ltrb(290, 400, 310, 500);
+    RectPx const avail[] = {narrow, kFullHd};
+    auto const r = Compute_toolbar_placement(Make_params(sel, avail, 1));
+    ASSERT_EQ(r.positions.size(), 1u);
+    EXPECT_FALSE(r.buttons_inside);
+    PointPx const center{r.positions[0].x + 18, r.positions[0].y + 18};
+    EXPECT_TRUE(narrow.Contains(center));
+}

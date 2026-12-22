@@ -67,10 +67,13 @@ Extract_bitmap_from_pixels(std::span<const uint8_t> pixels, int width, int heigh
 
     int32_t const clipped_width = clipped_bounds->Width();
     int32_t const clipped_height = clipped_bounds->Height();
-    int32_t const clipped_row_bytes = clipped_width * 4;
-    if (clipped_row_bytes <= 0) {
+    int64_t const clipped_row_bytes64 = static_cast<int64_t>(clipped_width) * 4;
+    if (clipped_row_bytes64 <= 0 ||
+        clipped_row_bytes64 >
+            static_cast<int64_t>(std::numeric_limits<int32_t>::max())) {
         return std::nullopt;
     }
+    int32_t const clipped_row_bytes = static_cast<int32_t>(clipped_row_bytes64);
     size_t const clipped_row_bytes_size = static_cast<size_t>(clipped_row_bytes);
     size_t const clipped_height_size = static_cast<size_t>(clipped_height);
     if (clipped_height_size >

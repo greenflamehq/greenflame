@@ -31,6 +31,22 @@ void Emit_flag_changes(std::string &out, TextStyleFlags const &prev,
 // Decoder helpers
 // ============================================================
 
+constexpr size_t kMaxRtfInputSize =
+    static_cast<size_t>(4u) * 1024u * 1024u; // 4 MB safety guard
+constexpr int kMaxRtfGroupDepth = 200;
+constexpr int kMaxRtfSkipPending = static_cast<int>(kMaxRtfInputSize);
+constexpr int kMaxRtfParamDigits = 6;
+constexpr wchar_t kFirstPrintableAscii = 0x0020;
+constexpr wchar_t kLastPrintableAscii = 0x007E;
+constexpr wchar_t kAsciiDel = 0x007F;
+constexpr wchar_t kHighSurrogateMin = 0xD800;
+constexpr wchar_t kHighSurrogateMax = 0xDBFF;
+constexpr wchar_t kLowSurrogateMin = 0xDC00;
+constexpr wchar_t kLowSurrogateMax = 0xDFFF;
+constexpr int kUnicodeUnitRange = 65536;
+constexpr int kRtfUnicodeMinParam = std::numeric_limits<int16_t>::min();
+constexpr int kRtfUnicodeMaxParam = std::numeric_limits<uint16_t>::max();
+
 struct GroupFrame final {
     TextStyleFlags saved_flags = {};
     int saved_uc_count = 1;
@@ -42,6 +58,26 @@ struct GroupFrame final {
 }
 
 [[nodiscard]] bool Is_rtf_digit(char ch) noexcept { return ch >= '0' && ch <= '9'; }
+
+[[nodiscard]] bool Is_rtf_hex_digit(char ch) noexcept {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+           (ch >= 'A' && ch <= 'F');
+}
+
+[[nodiscard]] bool Is_high_surrogate(wchar_t ch) noexcept {
+    return ch >= kHighSurrogateMin && ch <= kHighSurrogateMax;
+}
+
+[[nodiscard]] bool Is_low_surrogate(wchar_t ch) noexcept {
+    return ch >= kLowSurrogateMin && ch <= kLowSurrogateMax;
+}
+
+[[nodiscard]] bool Is_valid_rtf_output_char(wchar_t ch) noexcept {
+    if (ch == L'\t' || ch == L'\n') {
+        return true;
+    }
+    return ch >= kFirstPrintableAscii && ch != kAsciiDel;
+}
 
 [[nodiscard]] uint8_t Parse_hex_digit(char ch) noexcept {
     if (ch >= '0' && ch <= '9') {
@@ -70,9 +106,6 @@ struct GroupFrame final {
 // ============================================================
 
 std::string Encode_rtf(std::span<const TextRun> runs) {
-    // Upper bound of printable ASCII characters (U+007E = '~').
-    constexpr wchar_t last_printable_ascii = 0x007E;
-
     std::string out;
     out.reserve(256);
     out += kRtfHeader;
@@ -93,7 +126,7 @@ std::string Encode_rtf(std::span<const TextRun> runs) {
                 out += "\\par\n";
             } else if (ch == L'\t') {
                 out += "\\tab ";
-            } else if (ch >= 0x0020 && ch <= last_printable_ascii) {
+            } else if (ch >= kFirstPrintableAscii && ch <= kLastPrintableAscii) {
                 out += static_cast<char>(ch);
             } else if (ch >= 0x0080) {
                 // Non-ASCII BMP (includes UTF-16 surrogate halves 0xD800-0xDFFF).
@@ -116,11 +149,7 @@ std::string Encode_rtf(std::span<const TextRun> runs) {
 // ============================================================
 
 std::vector<TextRun> Decode_rtf(std::string_view rtf) {
-    constexpr size_t max_input_size =
-        static_cast<size_t>(4u) * 1024u * 1024u; // 4 MB safety guard
-    constexpr int max_group_depth = 200;
-
-    if (rtf.size() > max_input_size) {
+    if (rtf.size() > kMaxRtfInputSize) {
         return {};
     }
     if (!rtf.starts_with("{\\rtf")) {
@@ -133,8 +162,18 @@ std::vector<TextRun> Decode_rtf(std::string_view rtf) {
     int ignore_count = 0; // >0 while inside a header/destination group
     int skip_pending = 0; // replacement chars to skip after a Unicode escape
     int uc_count = 1;     // replacement chars per Unicode escape (default 1)
+    wchar_t pending_high_surrogate = L'\0';
+    TextStyleFlags pending_surrogate_flags = {};
 
     size_t pos = 0;
+
+    auto append_wchar = [&](wchar_t wch, TextStyleFlags const &flags) {
+        if (runs.empty() || runs.back().flags != flags) {
+            runs.push_back(TextRun{std::wstring(1, wch), flags});
+        } else {
+            runs.back().text.push_back(wch);
+        }
+    };
 
     // Emit a single wide character into the run list (respecting ignore/skip state).
     auto emit_char = [&](wchar_t ch) {
@@ -145,11 +184,11 @@ std::vector<TextRun> Decode_rtf(std::string_view rtf) {
             --skip_pending;
             return;
         }
-        if (runs.empty() || runs.back().flags != current_flags) {
-            runs.push_back(TextRun{std::wstring(1, ch), current_flags});
-        } else {
-            runs.back().text.push_back(ch);
+        pending_high_surrogate = L'\0';
+        if (!Is_valid_rtf_output_char(ch)) {
+            return;
         }
+        append_wchar(ch, current_flags);
     };
 
     while (pos < rtf.size()) {
@@ -158,7 +197,8 @@ std::vector<TextRun> Decode_rtf(std::string_view rtf) {
         // ---- group open ----
         if (ch == '{') {
             ++pos;
-            if (static_cast<int>(group_stack.size()) >= max_group_depth) {
+            pending_high_surrogate = L'\0';
+            if (static_cast<int>(group_stack.size()) >= kMaxRtfGroupDepth) {
                 return {};
             }
             GroupFrame frame;
@@ -202,6 +242,7 @@ std::vector<TextRun> Decode_rtf(std::string_view rtf) {
         // ---- group close ----
         if (ch == '}') {
             ++pos;
+            pending_high_surrogate = L'\0';
             if (!group_stack.empty()) {
                 GroupFrame const &frame = group_stack.back();
                 current_flags = frame.saved_flags;
@@ -260,13 +301,16 @@ std::vector<TextRun> Decode_rtf(std::string_view rtf) {
             // Hex-encoded byte: backslash-apostrophe followed by two hex digits
             if (next == '\'') {
                 ++pos; // consume apostrophe
-                uint8_t byte_val = 0;
-                if (pos + 1 < rtf.size()) {
-                    byte_val = static_cast<uint8_t>((Parse_hex_digit(rtf[pos]) << 4) |
-                                                    Parse_hex_digit(rtf[pos + 1]));
+                if (pos + 1 < rtf.size() && Is_rtf_hex_digit(rtf[pos]) &&
+                    Is_rtf_hex_digit(rtf[pos + 1])) {
+                    uint8_t const byte_val =
+                        static_cast<uint8_t>((Parse_hex_digit(rtf[pos]) << 4) |
+                                             Parse_hex_digit(rtf[pos + 1]));
                     pos += 2;
+                    emit_char(static_cast<wchar_t>(byte_val));
+                } else if (pos + 1 >= rtf.size()) {
+                    pos = rtf.size();
                 }
-                emit_char(static_cast<wchar_t>(byte_val));
                 continue;
             }
 
@@ -287,16 +331,17 @@ std::vector<TextRun> Decode_rtf(std::string_view rtf) {
             bool has_param = false;
             int param = 0;
             bool param_neg = false;
-            if (pos < rtf.size() && (rtf[pos] == '-' || Is_rtf_digit(rtf[pos]))) {
+            if (pos < rtf.size() &&
+                (Is_rtf_digit(rtf[pos]) || (rtf[pos] == '-' && pos + 1 < rtf.size() &&
+                                            Is_rtf_digit(rtf[pos + 1])))) {
                 has_param = true;
                 if (rtf[pos] == '-') {
                     param_neg = true;
                     ++pos;
                 }
-                constexpr int max_param_digits = 6;
                 int digit_count = 0;
                 while (pos < rtf.size() && Is_rtf_digit(rtf[pos])) {
-                    if (digit_count < max_param_digits) {
+                    if (digit_count < kMaxRtfParamDigits) {
                         param = param * 10 + (rtf[pos] - '0');
                         ++digit_count;
                     }
@@ -350,22 +395,39 @@ std::vector<TextRun> Decode_rtf(std::string_view rtf) {
             } else if (word == "tab") {
                 emit_char(L'\t');
             } else if (word == "u") {
-                // RTF Unicode escape: signed 16-bit code point, followed by
+                // RTF Unicode escape: signed 16-bit code unit, followed by
                 // uc_count replacement characters that the decoder must skip.
                 if (has_param && ignore_count == 0) {
-                    wchar_t const wch =
-                        static_cast<wchar_t>(static_cast<int16_t>(param));
-                    if (runs.empty() || runs.back().flags != current_flags) {
-                        runs.push_back(TextRun{std::wstring(1, wch), current_flags});
+                    if (param >= kRtfUnicodeMinParam && param <= kRtfUnicodeMaxParam) {
+                        uint16_t const u16 = static_cast<uint16_t>(
+                            param < 0 ? (param + kUnicodeUnitRange) : param);
+                        wchar_t const wch = static_cast<wchar_t>(u16);
+                        if (Is_high_surrogate(wch)) {
+                            pending_high_surrogate = wch;
+                            pending_surrogate_flags = current_flags;
+                        } else if (Is_low_surrogate(wch)) {
+                            if (pending_high_surrogate != L'\0') {
+                                append_wchar(pending_high_surrogate,
+                                             pending_surrogate_flags);
+                                append_wchar(wch, pending_surrogate_flags);
+                                pending_high_surrogate = L'\0';
+                            }
+                        } else {
+                            pending_high_surrogate = L'\0';
+                            if (Is_valid_rtf_output_char(wch)) {
+                                append_wchar(wch, current_flags);
+                            }
+                        }
                     } else {
-                        runs.back().text.push_back(wch);
+                        pending_high_surrogate = L'\0';
                     }
-                    skip_pending += uc_count;
+                    int const remaining_cap = kMaxRtfSkipPending - skip_pending;
+                    skip_pending += std::min(uc_count, remaining_cap);
                 }
             } else if (word == "uc") {
                 // Sets the number of replacement bytes that follow each Unicode escape.
                 if (has_param && ignore_count == 0) {
-                    uc_count = param;
+                    uc_count = std::clamp(param, 0, kMaxRtfSkipPending);
                 }
             }
             continue;

@@ -5,6 +5,8 @@
 
 namespace greenflame::core {
 
+inline constexpr size_t kMaxTextEditHistoryEntries = 100;
+
 enum class TextNavigationAction : uint8_t {
     Left,
     Right,

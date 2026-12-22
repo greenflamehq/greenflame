@@ -36,10 +36,23 @@ struct BmpInfoHeader {
 
 std::vector<uint8_t> Build_bmp_bytes(std::span<const uint8_t> pixels, int width,
                                      int height, int row_bytes) {
-    if (width <= 0 || height <= 0 || row_bytes <= 0) return {};
-    size_t const image_size =
-        static_cast<size_t>(row_bytes) * static_cast<size_t>(height);
-    if (pixels.size() < image_size) return {};
+    if (width <= 0 || height <= 0 || row_bytes <= 0) {
+        return {};
+    }
+    int64_t const expected_row_bytes = static_cast<int64_t>(width) * 4;
+    if (static_cast<int64_t>(row_bytes) != expected_row_bytes) {
+        return {};
+    }
+    uint64_t const image_size64 =
+        static_cast<uint64_t>(expected_row_bytes) * static_cast<uint64_t>(height);
+    if (image_size64 > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) -
+                           (kFileHeaderSize + kInfoHeaderSize)) {
+        return {};
+    }
+    size_t const image_size = static_cast<size_t>(image_size64);
+    if (pixels.size() < image_size) {
+        return {};
+    }
 
     BmpFileHeader file_header;
     file_header.bfSize =

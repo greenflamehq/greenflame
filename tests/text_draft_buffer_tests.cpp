@@ -630,3 +630,83 @@ TEST(text_draft_buffer, PastePlainText_LargeInsertAndOverwriteProduceExactText) 
     EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs),
               expected_overwritten);
 }
+
+TEST(text_draft_buffer,
+     SurrogatePair_CursorSelectionBackspaceDeleteAndOverwriteAtomic) {
+    FakeTextLayoutEngine engine;
+    TextEditController controller = Make_controller(engine);
+    std::wstring const emoji = {static_cast<wchar_t>(0xD83D),
+                                static_cast<wchar_t>(0xDE00)};
+
+    controller.On_text_input(L"a");
+    controller.On_text_input(emoji);
+    controller.On_text_input(L"b");
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs),
+              L"a" + emoji + L"b");
+
+    // Step left across 'b', then Shift+Left must select the entire emoji atomically.
+    controller.On_navigation(TextNavigationAction::Left, false);
+    controller.On_navigation(TextNavigationAction::Left, true);
+    EXPECT_EQ(controller.Copy_selected_text(), emoji);
+
+    // Step to before emoji, then Shift+Right must select the entire emoji atomically.
+    controller.On_navigation(TextNavigationAction::Left, false);
+    controller.On_navigation(TextNavigationAction::Right, true);
+    EXPECT_EQ(controller.Copy_selected_text(), emoji);
+
+    // Single Backspace after emoji deletes both surrogate halves.
+    controller.On_navigation(TextNavigationAction::Right, false);
+    controller.On_backspace(false);
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs), L"ab");
+
+    // Re-insert emoji, navigate before it, single Delete removes both halves.
+    controller.On_text_input(emoji);
+    controller.On_navigation(TextNavigationAction::Left, false);
+    controller.On_delete(false);
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs), L"ab");
+
+    // Overwrite mode replaces an emoji atomically with a BMP char and vice versa.
+    controller.On_text_input(emoji);
+    controller.On_navigation(TextNavigationAction::Left, false);
+    controller.Toggle_insert_mode();
+    controller.On_text_input(L"Z");
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs), L"aZb");
+
+    controller.On_text_input(emoji);
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs), L"aZ" + emoji);
+}
+
+TEST(text_draft_buffer, History_CapsAtMaxEntriesAndDropsOldest) {
+    FakeTextLayoutEngine engine;
+    TextEditController controller = Make_controller(engine);
+
+    constexpr size_t extra_edits = 25;
+    size_t const total_edits = kMaxTextEditHistoryEntries + extra_edits;
+    for (size_t i = 0; i < total_edits; ++i) {
+        controller.On_text_input(L"a");
+    }
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs).size(),
+              total_edits);
+
+    size_t undo_steps = 0;
+    std::wstring prev = Flatten_text(controller.Build_view().annotation->runs);
+    for (size_t i = 0; i < total_edits + 10; ++i) {
+        controller.Undo();
+        std::wstring const curr =
+            Flatten_text(controller.Build_view().annotation->runs);
+        if (curr == prev) {
+            break;
+        }
+        ++undo_steps;
+        prev = curr;
+    }
+
+    EXPECT_EQ(undo_steps, kMaxTextEditHistoryEntries - 1u);
+    EXPECT_EQ(prev.size(), extra_edits + 1u);
+
+    for (size_t i = 0; i < undo_steps; ++i) {
+        controller.Redo();
+    }
+    EXPECT_EQ(Flatten_text(controller.Build_view().annotation->runs).size(),
+              total_edits);
+}

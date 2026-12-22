@@ -55,37 +55,65 @@ struct HullResult final {
 
 [[nodiscard]] inline HullResult
 Build_convex_hull(std::array<D2D1_POINT_2F, 8> points) noexcept {
-    std::sort(points.begin(), points.end(), [](D2D1_POINT_2F a, D2D1_POINT_2F b) {
+    std::array<D2D1_POINT_2F, 8> finite_points = {};
+    size_t finite_count = 0;
+    for (D2D1_POINT_2F const &point : points) {
+        if (std::isfinite(point.x) && std::isfinite(point.y)) {
+            finite_points[finite_count++] = point;
+        }
+    }
+    if (finite_count == 0) {
+        return {};
+    }
+
+    auto const finite_end =
+        finite_points.begin() + static_cast<std::ptrdiff_t>(finite_count);
+    std::sort(finite_points.begin(), finite_end, [](D2D1_POINT_2F a, D2D1_POINT_2F b) {
         return std::tie(a.x, a.y) < std::tie(b.x, b.y);
     });
-    auto const last =
-        std::unique(points.begin(), points.end(), [](D2D1_POINT_2F a, D2D1_POINT_2F b) {
+    auto const last = std::unique(
+        finite_points.begin(), finite_end, [](D2D1_POINT_2F a, D2D1_POINT_2F b) {
             // Exact float equality is safe: inputs are PointPx integers cast to float,
             // so no precision loss occurs.
             return !(a.x < b.x) && !(b.x < a.x) && !(a.y < b.y) && !(b.y < a.y);
         });
-    size_t const count = static_cast<size_t>(std::distance(points.begin(), last));
+    size_t const count =
+        static_cast<size_t>(std::distance(finite_points.begin(), last));
+    auto const cross_is_ccw = [](D2D1_POINT_2F origin, D2D1_POINT_2F a,
+                                 D2D1_POINT_2F b) noexcept -> bool {
+        double const ax = static_cast<double>(a.x) - static_cast<double>(origin.x);
+        double const ay = static_cast<double>(a.y) - static_cast<double>(origin.y);
+        double const bx = static_cast<double>(b.x) - static_cast<double>(origin.x);
+        double const by = static_cast<double>(b.y) - static_cast<double>(origin.y);
+        double const cross = ax * by - ay * bx;
+        return std::isfinite(cross) && cross > 0.0;
+    };
+
     std::array<D2D1_POINT_2F, 16> working = {};
     size_t working_size = 0;
 
     for (size_t i = 0; i < count; ++i) {
         while (working_size >= 2 &&
-               Cross(working[working_size - 2], working[working_size - 1], points[i]) <=
-                   0.f) {
+               !cross_is_ccw(working[working_size - 2], working[working_size - 1],
+                             finite_points[i])) {
             --working_size;
         }
-        working[working_size++] = points[i];
+        if (working_size < working.size()) {
+            working[working_size++] = finite_points[i];
+        }
     }
 
     size_t const lower_size = working_size;
     if (count > 1) {
         for (size_t i = count - 1; i > 0; --i) {
             while (working_size > lower_size &&
-                   Cross(working[working_size - 2], working[working_size - 1],
-                         points[i - 1]) <= 0.f) {
+                   !cross_is_ccw(working[working_size - 2], working[working_size - 1],
+                                 finite_points[i - 1])) {
                 --working_size;
             }
-            working[working_size++] = points[i - 1];
+            if (working_size < working.size()) {
+                working[working_size++] = finite_points[i - 1];
+            }
         }
     }
 
@@ -94,8 +122,8 @@ Build_convex_hull(std::array<D2D1_POINT_2F, 8> points) noexcept {
     }
 
     HullResult result{};
-    result.count = working_size;
-    for (size_t i = 0; i < working_size; ++i) {
+    result.count = std::min(working_size, result.points.size());
+    for (size_t i = 0; i < result.count; ++i) {
         result.points[i] = working[i];
     }
     return result;

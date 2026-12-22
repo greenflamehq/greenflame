@@ -343,3 +343,48 @@ TEST(pixel_ops, LayerWhoseBoundsMissThePixelsWritesNothing) {
                                                  RectPx::From_ltrb(0, 0, 1, 1));
     EXPECT_NE(pixels, original);
 }
+
+TEST(pixel_ops, DimAndBlendRect_RejectUndersizedBufferAndStrideOverflow) {
+    constexpr uint8_t initial = 200;
+    std::vector<uint8_t> const original(4, initial);
+
+    // Undersized buffer: height=4, row_bytes=16 requires 64 bytes, only 4 provided.
+    std::vector<uint8_t> pixels = original;
+    Dim_pixels_outside_rect(pixels, 4, 4, 16, RectPx::From_ltrb(0, 0, 0, 0));
+    EXPECT_EQ(pixels, original);
+    Blend_rect_onto_pixels(pixels, 4, 4, 16, RectPx::From_ltrb(0, 0, 4, 4),
+                           RGB(10, 20, 30), kOpaque);
+    EXPECT_EQ(pixels, original);
+
+    // Stride smaller than width * 4.
+    Dim_pixels_outside_rect(pixels, 4, 1, 4, RectPx::From_ltrb(0, 0, 0, 0));
+    EXPECT_EQ(pixels, original);
+    Blend_rect_onto_pixels(pixels, 4, 1, 4, RectPx::From_ltrb(0, 0, 4, 1),
+                           RGB(10, 20, 30), kOpaque);
+    EXPECT_EQ(pixels, original);
+
+    // Signed int32 overflow in width * 4.
+    int const overflowing_width = std::numeric_limits<int>::max() / 2;
+    Dim_pixels_outside_rect(pixels, overflowing_width, 1, 4,
+                            RectPx::From_ltrb(0, 0, 0, 0));
+    EXPECT_EQ(pixels, original);
+    Blend_rect_onto_pixels(pixels, overflowing_width, 1, 4,
+                           RectPx::From_ltrb(0, 0, 1, 1), RGB(10, 20, 30), kOpaque);
+    EXPECT_EQ(pixels, original);
+}
+
+TEST(pixel_ops, PremultipliedCompositors_RejectSignedStrideOverflow) {
+    constexpr uint8_t initial = 80;
+    std::vector<uint8_t> const original(4, initial);
+    std::vector<uint8_t> const layer(4, kOpaque);
+    int const overflowing_width = std::numeric_limits<int>::max() / 2;
+
+    std::vector<uint8_t> pixels = original;
+    Blend_premultiplied_layer_onto_opaque_pixels(pixels, overflowing_width, 1, 4, layer,
+                                                 4, RectPx::From_ltrb(0, 0, 1, 1));
+    EXPECT_EQ(pixels, original);
+
+    Blend_premultiplied_bitmap_onto_opaque_pixels(
+        pixels, 1, 1, 4, layer, overflowing_width, 1, 4, RectPx::From_ltrb(0, 0, 1, 1));
+    EXPECT_EQ(pixels, original);
+}

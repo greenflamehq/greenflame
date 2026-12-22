@@ -279,9 +279,10 @@ void Horizontal_positions(PointPx center, int n, bool left_to_right, int button_
 void Position_buttons_inside(int elem, int button_count, RectPx const &original_sel,
                              std::span<const RectPx> available, int button_size,
                              int button_extended, std::vector<PointPx> &positions) {
-    RectPx const main_area = Intersect_with_available(original_sel, available);
+    RectPx const normalized_sel = original_sel.Normalized();
+    RectPx const main_area = Intersect_with_available(normalized_sel, available);
     int const buttons_per_row = main_area.Width() / button_extended;
-    if (buttons_per_row == 0) {
+    if (buttons_per_row <= 0) {
         return;
     }
     // center.y: top of the bottom-most row, sitting button_extended above
@@ -306,7 +307,7 @@ void Position_buttons_inside(int elem, int button_count, RectPx const &original_
 
 ToolbarPlacementResult Compute_toolbar_placement(ToolbarPlacementParams const &p) {
     ToolbarPlacementResult result{};
-    if (p.button_count <= 0) {
+    if (p.button_count <= 0 || p.button_size <= 0) {
         return result;
     }
 
@@ -315,13 +316,14 @@ ToolbarPlacementResult Compute_toolbar_placement(ToolbarPlacementParams const &p
         return result;
     }
 
-    RectPx working = p.selection;
+    RectPx const selection = p.selection.Normalized();
+    RectPx working = selection;
     AllEdges edges = Compute_edge_slots(working, p.available, p.button_size,
                                         p.separator, button_extended);
     Ensure_min_size(working, p.button_size, edges.Blocked());
 
     // Re-derive slots if min-size adjustment changed working.
-    if (working != p.selection) {
+    if (working != selection) {
         edges = Compute_edge_slots(working, p.available, p.button_size, p.separator,
                                    button_extended);
     }
@@ -332,7 +334,7 @@ ToolbarPlacementResult Compute_toolbar_placement(ToolbarPlacementParams const &p
     int rings = 0;
     while (elem < p.button_count) {
         if (edges.All_blocked()) {
-            Position_buttons_inside(elem, p.button_count, p.selection, p.available,
+            Position_buttons_inside(elem, p.button_count, selection, p.available,
                                     p.button_size, button_extended, result.positions);
             result.buttons_inside = true;
             break;
@@ -375,7 +377,7 @@ ToolbarPlacementResult Compute_toolbar_placement(ToolbarPlacementParams const &p
         // Safety: if no buttons were placed despite some sides being nominally
         // unblocked (all had zero capacity), fall back to inside placement.
         if (elem == elem_before) {
-            Position_buttons_inside(elem, p.button_count, p.selection, p.available,
+            Position_buttons_inside(elem, p.button_count, selection, p.available,
                                     p.button_size, button_extended, result.positions);
             result.buttons_inside = true;
             break;
@@ -385,7 +387,7 @@ ToolbarPlacementResult Compute_toolbar_placement(ToolbarPlacementParams const &p
         // and recompute edge slots.
         if (elem < p.button_count) {
             if (++rings >= kMaxRings) {
-                Position_buttons_inside(elem, p.button_count, p.selection, p.available,
+                Position_buttons_inside(elem, p.button_count, selection, p.available,
                                         p.button_size, button_extended,
                                         result.positions);
                 result.buttons_inside = true;
@@ -404,10 +406,17 @@ ToolbarPlacementResult Compute_toolbar_placement(ToolbarPlacementParams const &p
     // integer rounding can nudge a button 1px past the monitor edge.
     for (auto &pos : result.positions) {
         PointPx const center{pos.x + p.button_size / 2, pos.y + p.button_size / 2};
-        for (auto const &mon : p.available) {
+        for (auto const &mon_raw : p.available) {
+            RectPx const mon = mon_raw.Normalized();
             if (mon.Contains(center)) {
-                pos.x = std::clamp(pos.x, mon.left, mon.right - p.button_size);
-                pos.y = std::clamp(pos.y, mon.top, mon.bottom - p.button_size);
+                int const max_x = mon.right - p.button_size;
+                int const max_y = mon.bottom - p.button_size;
+                if (mon.left <= max_x) {
+                    pos.x = std::clamp(pos.x, mon.left, max_x);
+                }
+                if (mon.top <= max_y) {
+                    pos.y = std::clamp(pos.y, mon.top, max_y);
+                }
                 break;
             }
         }

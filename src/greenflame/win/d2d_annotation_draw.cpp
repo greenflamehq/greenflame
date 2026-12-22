@@ -12,12 +12,19 @@ constexpr float kStrokeMiterLimit = 10.f;
 template <typename T>
 [[nodiscard]] bool Bitmap_data_is_valid(T const &annotation) noexcept {
     if (annotation.bitmap_width_px <= 0 || annotation.bitmap_height_px <= 0 ||
-        annotation.bitmap_row_bytes < annotation.bitmap_width_px * 4) {
+        annotation.bitmap_row_bytes <= 0) {
         return false;
     }
-    size_t const required_size = static_cast<size_t>(annotation.bitmap_row_bytes) *
-                                 static_cast<size_t>(annotation.bitmap_height_px);
-    return annotation.premultiplied_bgra.Size() >= required_size;
+    int64_t const min_row_bytes = static_cast<int64_t>(annotation.bitmap_width_px) * 4;
+    if (static_cast<int64_t>(annotation.bitmap_row_bytes) < min_row_bytes) {
+        return false;
+    }
+    size_t const stride = static_cast<size_t>(annotation.bitmap_row_bytes);
+    size_t const height = static_cast<size_t>(annotation.bitmap_height_px);
+    if (height > std::numeric_limits<size_t>::max() / stride) {
+        return false;
+    }
+    return annotation.premultiplied_bgra.Size() >= stride * height;
 }
 
 [[nodiscard]] bool Draw_line(ID2D1RenderTarget *render_target,
