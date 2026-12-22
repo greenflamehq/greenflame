@@ -13,6 +13,29 @@ constexpr bool kDebugBuild = true;
 constexpr bool kDebugBuild = false;
 #endif
 constexpr wchar_t kTrayInstanceMutexName[] = L"Local\\greenflame.tray.single_instance";
+constexpr DWORD kMaxExecutablePathChars = 32768;
+
+[[nodiscard]] std::wstring Get_current_executable_path() {
+    std::wstring executable_path(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD const capacity = static_cast<DWORD>(executable_path.size());
+        SetLastError(ERROR_SUCCESS);
+        DWORD const copied =
+            GetModuleFileNameW(nullptr, executable_path.data(), capacity);
+        if (copied == 0) {
+            return {};
+        }
+        if (copied < capacity && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+            executable_path.resize(static_cast<size_t>(copied));
+            return executable_path;
+        }
+        if (capacity >= kMaxExecutablePathChars) {
+            return {};
+        }
+        DWORD const next_capacity = (std::min)(capacity * 2u, kMaxExecutablePathChars);
+        executable_path.resize(static_cast<size_t>(next_capacity));
+    }
+}
 
 [[nodiscard]] std::wstring Build_semantic_version_text() {
     return L"Greenflame v" GREENFLAME_PRODUCT_VERSION_WIDE;
@@ -116,13 +139,15 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
 
     if (!greenflame::core::Has_cli_render_source(parse_result.options) &&
         GetConsoleWindow() != nullptr) {
+        std::wstring const executable_path = Get_current_executable_path();
         std::wstring command_line = GetCommandLineW();
-        if (!command_line.empty()) {
+        if (!executable_path.empty() && !command_line.empty()) {
             STARTUPINFOW si{};
             si.cb = sizeof(si);
             PROCESS_INFORMATION pi{};
-            if (CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, FALSE,
-                               DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+            if (CreateProcessW(executable_path.c_str(), command_line.data(), nullptr,
+                               nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si,
+                               &pi)) {
                 CloseHandle(pi.hProcess);
                 CloseHandle(pi.hThread);
                 ExitProcess(

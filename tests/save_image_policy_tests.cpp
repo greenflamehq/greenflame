@@ -309,3 +309,30 @@ TEST(save_image_policy, BuildDefaultSaveName_NeutralizesExpandedReservedDeviceNa
         Build_default_save_name(SaveSelectionSource::Window, ctx, L"CO${title}");
     EXPECT_EQ(out, L"_CON");
 }
+
+TEST(save_image_policy, Format_win32_extended_length_path_ShortAndPrefixedUnchanged) {
+    std::wstring const short_path = L"C:\\shots\\capture.png";
+    EXPECT_EQ(Format_win32_extended_length_path(short_path), short_path);
+
+    constexpr size_t long_segment_chars = 260;
+    std::wstring const already_extended =
+        L"\\\\?\\C:\\" + std::wstring(long_segment_chars, L'a') + L"\\out.png";
+    EXPECT_EQ(Format_win32_extended_length_path(already_extended), already_extended);
+
+    std::wstring const device_path =
+        L"\\\\.\\" + std::wstring(long_segment_chars, L'a') + L"\\out.png";
+    EXPECT_EQ(Format_win32_extended_length_path(device_path), device_path);
+}
+
+TEST(save_image_policy, Format_win32_extended_length_path_LongDriveAndUncPrefixed) {
+    constexpr size_t long_segment_chars = 260;
+    std::wstring const long_drive =
+        L"C:\\" + std::wstring(long_segment_chars, L'a') + L"\\out.png";
+    EXPECT_EQ(Format_win32_extended_length_path(long_drive), L"\\\\?\\" + long_drive);
+
+    std::wstring const long_unc =
+        L"\\\\server\\share\\" + std::wstring(long_segment_chars, L'b') + L"\\out.png";
+    EXPECT_EQ(Format_win32_extended_length_path(long_unc),
+              L"\\\\?\\UNC\\server\\share\\" + std::wstring(long_segment_chars, L'b') +
+                  L"\\out.png");
+}

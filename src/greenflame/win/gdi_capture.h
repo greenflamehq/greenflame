@@ -52,6 +52,8 @@ bool Capture_cursor_snapshot(CapturedCursorSnapshot &out);
 // Writes the capture to a BMP file (for Phase 3.1 validation).
 // Returns true on success. Path is UTF-16 (wchar_t).
 bool Save_capture_to_bmp(GdiCaptureResult const &capture, wchar_t const *path);
+// Writes the capture as a BMP directly to an already-open writable file handle.
+bool Save_capture_to_bmp_handle(GdiCaptureResult const &capture, HANDLE file);
 
 // Crops source to the given rect (in source coords). For Phase 3.5 commit.
 // Caller must call out.Free() when done. Returns false if rect is empty or out of

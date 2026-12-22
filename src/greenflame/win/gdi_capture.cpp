@@ -375,8 +375,10 @@ bool Capture_cursor_snapshot(CapturedCursorSnapshot &out) {
     return true;
 }
 
-bool Save_capture_to_bmp(GdiCaptureResult const &capture, wchar_t const *path) {
-    if (!capture.Is_valid() || !path) return false;
+bool Save_capture_to_bmp_handle(GdiCaptureResult const &capture, HANDLE file) {
+    if (!capture.Is_valid() || file == nullptr || file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
 
     HDC const dc = GetDC(nullptr);
     if (!dc) return false;
@@ -398,20 +400,35 @@ bool Save_capture_to_bmp(GdiCaptureResult const &capture, wchar_t const *path) {
     }
     ReleaseDC(nullptr, dc);
 
-    std::vector<uint8_t> bmp_bytes = greenflame::core::Build_bmp_bytes(
+    std::vector<uint8_t> const bmp_bytes = greenflame::core::Build_bmp_bytes(
         pixels, capture.width, capture.height, row_bytes);
     if (bmp_bytes.empty() || bmp_bytes.size() > static_cast<size_t>(MAXDWORD)) {
         return false;
     }
 
+    std::span<uint8_t const> const bytes(bmp_bytes);
+    size_t total_written = 0;
+    while (total_written < bytes.size()) {
+        std::span<uint8_t const> const remaining = bytes.subspan(total_written);
+        DWORD written = 0;
+        if (WriteFile(file, remaining.data(), static_cast<DWORD>(remaining.size()),
+                      &written, nullptr) == 0 ||
+            written == 0) {
+            return false;
+        }
+        total_written += static_cast<size_t>(written);
+    }
+    return true;
+}
+
+bool Save_capture_to_bmp(GdiCaptureResult const &capture, wchar_t const *path) {
+    if (!capture.Is_valid() || !path) return false;
+
     HANDLE const f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
 
-    DWORD written = 0;
-    bool ok = WriteFile(f, bmp_bytes.data(), static_cast<DWORD>(bmp_bytes.size()),
-                        &written, nullptr) &&
-              written == static_cast<DWORD>(bmp_bytes.size());
+    bool const ok = Save_capture_to_bmp_handle(capture, f);
     CloseHandle(f);
     return ok;
 }

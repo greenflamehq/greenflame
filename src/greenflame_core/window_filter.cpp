@@ -6,6 +6,25 @@ namespace greenflame::core {
 
 namespace {
 
+constexpr wchar_t kMaxC0ControlChar = L'\u001F';
+constexpr wchar_t kAsciiDelChar = L'\u007F';
+constexpr wchar_t kMinC1ControlChar = L'\u0080';
+constexpr wchar_t kMaxC1ControlChar = L'\u009F';
+
+[[nodiscard]] bool Is_terminal_control_char(wchar_t ch) noexcept {
+    return ch <= kMaxC0ControlChar || ch == kAsciiDelChar ||
+           (ch >= kMinC1ControlChar && ch <= kMaxC1ControlChar);
+}
+
+[[nodiscard]] std::wstring Sanitize_terminal_text(std::wstring_view text) {
+    std::wstring sanitized = {};
+    sanitized.reserve(text.size());
+    for (wchar_t const ch : text) {
+        sanitized.push_back(Is_terminal_control_char(ch) ? L' ' : ch);
+    }
+    return sanitized;
+}
+
 [[nodiscard]] std::wstring Format_hwnd(std::uintptr_t hwnd_value) {
     if (hwnd_value == 0) {
         return L"0x0";
@@ -85,9 +104,9 @@ std::wstring Format_window_candidate_line(WindowCandidateInfo const &candidate,
     line += L"] hwnd=";
     line += Format_hwnd(candidate.hwnd_value);
     line += L" class=\"";
-    line += candidate.class_name;
+    line += Sanitize_terminal_text(candidate.class_name);
     line += L"\" title=\"";
-    line += candidate.title;
+    line += Sanitize_terminal_text(candidate.title);
     line += L"\" (x=";
     line += std::to_wstring(normalized.left);
     line += L", y=";

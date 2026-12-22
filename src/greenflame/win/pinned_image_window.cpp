@@ -698,23 +698,23 @@ void PinnedImageWindow::Save_to_file() {
         config_ != nullptr ? core::Image_save_format_from_config(*config_)
                            : core::ImageSaveFormat::Png;
 
+    constexpr size_t save_dialog_path_buffer_chars = 32768;
     OPENFILENAMEW ofn = {};
-    std::array<wchar_t, MAX_PATH> path_buffer = {};
+    std::wstring path_buffer(save_dialog_path_buffer_chars, L'\0');
     std::wstring const default_name_with_extension =
         Build_default_pin_name() +
         std::wstring(core::Extension_for_image_save_format(default_format));
-    std::span<wchar_t> path_span(path_buffer);
     size_t const copied_chars =
-        std::min(default_name_with_extension.size(), path_span.size() - 1);
-    std::copy_n(default_name_with_extension.data(), copied_chars, path_span.begin());
-    path_span[copied_chars] = L'\0';
+        std::min(default_name_with_extension.size(), path_buffer.size() - 1u);
+    std::copy_n(default_name_with_extension.data(), copied_chars, path_buffer.begin());
+    path_buffer[copied_chars] = L'\0';
 
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd_;
     ofn.lpstrFilter = L"PNG (*.png)\0*.png\0JPEG "
                       L"(*.jpg;*.jpeg)\0*.jpg;*.jpeg\0BMP (*.bmp)\0*.bmp\0\0";
     ofn.lpstrFile = path_buffer.data();
-    ofn.nMaxFile = MAX_PATH;
+    ofn.nMaxFile = static_cast<DWORD>(path_buffer.size());
     ofn.lpstrDefExt = L"png";
     ofn.nFilterIndex = Filter_index_for_format(default_format);
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER;
@@ -731,15 +731,23 @@ void PinnedImageWindow::Save_to_file() {
         return;
     }
 
-    std::wstring const resolved_path = core::Ensure_image_save_extension(
-        std::wstring_view(path_buffer.data()), ofn.nFilterIndex);
-    size_t const resolved_chars = std::min(resolved_path.size(), path_span.size() - 1);
-    std::copy_n(resolved_path.data(), resolved_chars, path_span.begin());
-    path_span[resolved_chars] = L'\0';
+    size_t const selected_len = path_buffer.find(L'\0');
+    std::wstring_view const selected_path(
+        path_buffer.data(),
+        selected_len == std::wstring::npos ? path_buffer.size() : selected_len);
+    std::wstring const resolved_path =
+        core::Ensure_image_save_extension(selected_path, ofn.nFilterIndex);
+    if (resolved_path.empty()) {
+        export_capture.Free();
+        MessageBoxW(hwnd_, kSavePinnedImageFailedMessage, L"Greenflame",
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
 
     core::ImageSaveFormat const format =
-        core::Detect_image_save_format_from_path(std::wstring_view(path_buffer.data()));
-    bool const saved = Save_capture_to_file(export_capture, path_buffer.data(), format);
+        core::Detect_image_save_format_from_path(resolved_path);
+    bool const saved =
+        Save_capture_to_file(export_capture, resolved_path.c_str(), format);
     export_capture.Free();
     if (!saved) {
         MessageBoxW(hwnd_, kSavePinnedImageFailedMessage, L"Greenflame",
@@ -748,10 +756,9 @@ void PinnedImageWindow::Save_to_file() {
     }
 
     if (config_ != nullptr) {
-        std::wstring_view const path_view(path_buffer.data());
-        size_t const last_slash = path_view.rfind(L'\\');
-        if (last_slash != std::wstring_view::npos) {
-            config_->last_save_as_dir.assign(path_view.substr(0, last_slash));
+        size_t const last_slash = resolved_path.find_last_of(L"\\/");
+        if (last_slash != std::wstring::npos) {
+            config_->last_save_as_dir.assign(resolved_path.data(), last_slash);
             config_->Normalize();
         }
     }

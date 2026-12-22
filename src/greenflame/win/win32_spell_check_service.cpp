@@ -121,9 +121,10 @@ Win32SpellCheckService::Check(std::wstring_view text) const {
         result = std::move(intersection);
     }
 
-    GREENFLAME_LOG_WRITE(L"spell", std::wstring(L"Check: ") +
-                                       std::to_wstring(result.size()) +
-                                       L" errors in '" + text_str + L"'");
+    GREENFLAME_LOG_WRITE(L"spell", std::wstring(L"Check: checkers=") +
+                                       std::to_wstring(spell_checkers_.size()) +
+                                       L" text_len=" + std::to_wstring(text.size()) +
+                                       L" errors=" + std::to_wstring(result.size()));
     return result;
 }
 

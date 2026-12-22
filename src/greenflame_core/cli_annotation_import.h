@@ -18,6 +18,11 @@ enum class CliAnnotationTargetKind : uint8_t {
 [[nodiscard]] CliAnnotationInputKind
 Classify_cli_annotation_input(std::wstring_view value) noexcept;
 
+// Returns an empty string when path is safe to open as a local annotation file,
+// or a user-facing "--annotate: ..." error message when rejected (for example,
+// UNC/network/Win32 device paths or embedded control characters).
+[[nodiscard]] std::wstring Validate_cli_annotation_file_path(std::wstring_view value);
+
 [[nodiscard]] std::array<std::wstring, 4>
 Resolve_text_font_families(AppConfig const &config);
 

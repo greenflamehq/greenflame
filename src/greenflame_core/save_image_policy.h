@@ -89,4 +89,9 @@ Name_for_image_save_format(ImageSaveFormat format) noexcept;
 [[nodiscard]] ImageSaveFormat
 Detect_image_save_format_from_path(std::wstring_view path) noexcept;
 
+// Adds the Win32 extended-length prefix (\\?\ or \\?\UNC\) when an absolute
+// path reaches or exceeds MAX_PATH (260) characters and is not already prefixed.
+[[nodiscard]] std::wstring
+Format_win32_extended_length_path(std::wstring_view absolute_path);
+
 } // namespace greenflame::core

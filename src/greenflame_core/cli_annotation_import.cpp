@@ -1561,15 +1561,60 @@ void Assign_bubble_numbers(std::vector<Annotation> &annotations) {
 
 } // namespace
 
-CliAnnotationInputKind Classify_cli_annotation_input(std::wstring_view value) noexcept {
-    size_t index = 0;
-    while (index < value.size() && std::iswspace(value[index]) != 0) {
-        ++index;
+namespace {
+
+constexpr wchar_t kMaxAsciiControlChar = L'\u001F';
+
+[[nodiscard]] bool Is_ascii_whitespace(wchar_t ch) noexcept {
+    return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n';
+}
+
+[[nodiscard]] bool Is_path_separator(wchar_t ch) noexcept {
+    return ch == L'\\' || ch == L'/';
+}
+
+[[nodiscard]] std::wstring_view
+Trim_ascii_whitespace(std::wstring_view value) noexcept {
+    size_t begin = 0;
+    size_t end = value.size();
+    while (begin < end && Is_ascii_whitespace(value[begin])) {
+        ++begin;
     }
-    if (index < value.size() && value[index] == L'{') {
+    while (end > begin && Is_ascii_whitespace(value[end - 1])) {
+        --end;
+    }
+    return value.substr(begin, end - begin);
+}
+
+} // namespace
+
+CliAnnotationInputKind Classify_cli_annotation_input(std::wstring_view value) noexcept {
+    std::wstring_view const trimmed = Trim_ascii_whitespace(value);
+    if (!trimmed.empty() && trimmed.front() == L'{') {
         return CliAnnotationInputKind::InlineJson;
     }
     return CliAnnotationInputKind::FilePath;
+}
+
+std::wstring Validate_cli_annotation_file_path(std::wstring_view value) {
+    std::wstring_view const trimmed = Trim_ascii_whitespace(value);
+    if (trimmed.empty()) {
+        return L"--annotate: annotation file path must not be empty.";
+    }
+    for (wchar_t const ch : trimmed) {
+        if (ch == L'\0') {
+            return L"--annotate: annotation file path must not contain NUL characters.";
+        }
+        if (ch <= kMaxAsciiControlChar) {
+            return L"--annotate: annotation file path contains invalid control "
+                   L"characters.";
+        }
+    }
+    if (trimmed.size() >= 2 && Is_path_separator(trimmed[0]) &&
+        Is_path_separator(trimmed[1])) {
+        return L"--annotate: UNC, network, and Win32 device paths are not allowed.";
+    }
+    return {};
 }
 
 std::array<std::wstring, 4> Resolve_text_font_families(AppConfig const &config) {

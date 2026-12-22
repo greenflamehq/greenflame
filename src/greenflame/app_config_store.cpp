@@ -5,56 +5,150 @@ namespace greenflame {
 
 namespace {
 
+constexpr uintmax_t kMaxConfigFileBytes = 4ull * 1024ull * 1024ull;
+constexpr size_t kConfigIoChunkBytes = 64ull * 1024ull;
+constexpr uint32_t kMaxTempConfigFileAttempts = 64;
+constexpr DWORD kConfigReadShareMode =
+    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+class ScopedFileHandle final {
+  public:
+    explicit ScopedFileHandle(HANDLE handle = INVALID_HANDLE_VALUE) noexcept
+        : handle_(handle) {}
+    ~ScopedFileHandle() { Reset(); }
+
+    ScopedFileHandle(ScopedFileHandle const &) = delete;
+    ScopedFileHandle &operator=(ScopedFileHandle const &) = delete;
+
+    [[nodiscard]] HANDLE Get() const noexcept { return handle_; }
+    [[nodiscard]] bool Is_valid() const noexcept {
+        return handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE;
+    }
+
+    void Mark_delete_on_close() noexcept {
+        if (!Is_valid()) {
+            return;
+        }
+        FILE_DISPOSITION_INFO disp{};
+        disp.DeleteFile = TRUE;
+        (void)SetFileInformationByHandle(handle_, FileDispositionInfo, &disp,
+                                         sizeof(disp));
+    }
+
+    void Reset(HANDLE handle = INVALID_HANDLE_VALUE) noexcept {
+        if (Is_valid()) {
+            CloseHandle(handle_);
+        }
+        handle_ = handle;
+    }
+
+  private:
+    HANDLE handle_ = INVALID_HANDLE_VALUE;
+};
+
 [[nodiscard]] std::filesystem::path Get_config_path() {
-    wchar_t home[MAX_PATH];
-    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROFILE, nullptr, 0, home))) {
+    std::array<wchar_t, MAX_PATH> home = {};
+    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROFILE, nullptr, 0, home.data())) ||
+        home[0] == L'\0') {
         return {};
     }
-    std::filesystem::path path(home);
+    std::filesystem::path path(home.data());
     path /= L".config";
     path /= L"greenflame";
     path /= L"greenflame.json";
     return path;
 }
 
-constexpr uintmax_t kMaxConfigFileBytes = 4ull * 1024ull * 1024ull;
-
 [[nodiscard]] std::optional<std::string>
 Read_text_file(std::filesystem::path const &path) {
-    std::error_code size_ec;
-    uintmax_t const file_size = std::filesystem::file_size(path, size_ec);
-    if (!size_ec && file_size > kMaxConfigFileBytes) {
+    ScopedFileHandle const file(
+        CreateFileW(path.c_str(), GENERIC_READ, kConfigReadShareMode, nullptr,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file.Is_valid()) {
         return std::nullopt;
     }
 
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
+    LARGE_INTEGER file_size = {};
+    if (GetFileSizeEx(file.Get(), &file_size) == 0 || file_size.QuadPart < 0 ||
+        static_cast<uintmax_t>(file_size.QuadPart) > kMaxConfigFileBytes) {
         return std::nullopt;
     }
 
     try {
         std::string content;
-        constexpr size_t chunk_size = 64ull * 1024ull;
-        std::array<char, chunk_size> buffer = {};
-        while (file) {
-            file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-            std::streamsize const got = file.gcount();
-            if (got <= 0) {
-                break;
-            }
-            size_t const got_u = static_cast<size_t>(got);
-            if (got_u > static_cast<size_t>(kMaxConfigFileBytes) - content.size()) {
+        content.reserve(static_cast<size_t>(file_size.QuadPart));
+        std::array<char, kConfigIoChunkBytes> buffer = {};
+        for (;;) {
+            DWORD bytes_read = 0;
+            if (ReadFile(file.Get(), buffer.data(), static_cast<DWORD>(buffer.size()),
+                         &bytes_read, nullptr) == 0) {
                 return std::nullopt;
             }
-            content.append(buffer.data(), got_u);
-        }
-        if (file.bad()) {
-            return std::nullopt;
+            if (bytes_read == 0) {
+                break;
+            }
+            size_t const got = static_cast<size_t>(bytes_read);
+            if (got > static_cast<size_t>(kMaxConfigFileBytes) - content.size()) {
+                return std::nullopt;
+            }
+            content.append(buffer.data(), got);
         }
         return content;
     } catch (std::bad_alloc const &) {
         return std::nullopt;
     }
+}
+
+[[nodiscard]] bool Create_unique_sibling_temp_file(std::filesystem::path const &dir,
+                                                   std::filesystem::path &temp_path,
+                                                   ScopedFileHandle &handle) {
+    static std::atomic<uint64_t> temp_sequence{0};
+    DWORD const pid = GetCurrentProcessId();
+    ULONGLONG const tick = GetTickCount64();
+
+    for (uint32_t attempt = 0; attempt < kMaxTempConfigFileAttempts; ++attempt) {
+        uint64_t const seq = temp_sequence.fetch_add(1, std::memory_order_relaxed);
+        std::wstring filename = L"greenflame.json.";
+        filename += std::to_wstring(pid);
+        filename.push_back(L'.');
+        filename += std::to_wstring(tick);
+        filename.push_back(L'.');
+        filename += std::to_wstring(seq);
+        filename += L".tmp";
+
+        std::filesystem::path candidate = dir / filename;
+        HANDLE const raw_handle = CreateFileW(
+            candidate.c_str(), GENERIC_WRITE | DELETE, 0, nullptr, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (raw_handle != INVALID_HANDLE_VALUE) {
+            temp_path = std::move(candidate);
+            handle.Reset(raw_handle);
+            return true;
+        }
+
+        DWORD const error = GetLastError();
+        if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS) {
+            return false;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool Write_all_bytes(HANDLE file, std::string_view data) noexcept {
+    std::span<char const> const bytes(data);
+    size_t total_written = 0;
+    while (total_written < bytes.size()) {
+        std::span<char const> const remaining = bytes.subspan(total_written);
+        DWORD const chunk =
+            static_cast<DWORD>((std::min)(remaining.size(), kConfigIoChunkBytes));
+        DWORD written = 0;
+        if (WriteFile(file, remaining.data(), chunk, &written, nullptr) == 0 ||
+            written == 0) {
+            return false;
+        }
+        total_written += static_cast<size_t>(written);
+    }
+    return true;
 }
 
 [[nodiscard]] std::wstring
@@ -83,7 +177,12 @@ Build_config_issue(core::AppConfigDiagnostic const &diagnostic) {
 }
 
 [[nodiscard]] bool Can_overwrite_config_file(std::filesystem::path const &path) {
-    if (!std::filesystem::exists(path)) {
+    std::error_code exists_ec;
+    bool const exists = std::filesystem::exists(path, exists_ec);
+    if (exists_ec) {
+        return false;
+    }
+    if (!exists) {
         return true;
     }
 
@@ -117,7 +216,17 @@ AppConfigLoadResult Load_app_config() {
                                L"Using defaults for this session."};
         return result;
     }
-    if (!std::filesystem::exists(result.path)) {
+    std::error_code exists_ec;
+    bool const config_exists = std::filesystem::exists(result.path, exists_ec);
+    if (exists_ec) {
+        result.issue = AppConfigLoadIssue{
+            L"The config file could not be accessed.",
+            {},
+            L"Using defaults for this session. The file will not be saved until "
+            L"it can be read again."};
+        return result;
+    }
+    if (!config_exists) {
         (void)Save_app_config(result.config); // creates dir + empty file on first run
         return result;
     }
@@ -159,14 +268,36 @@ bool Save_app_config(core::AppConfig const &config) {
             return false;
         }
 
-        std::filesystem::create_directories(path.parent_path());
-        std::ofstream file(path);
-        if (!file) {
+        std::filesystem::path const parent_dir = path.parent_path();
+        if (parent_dir.empty()) {
             return false;
         }
+        std::error_code dir_ec;
+        (void)std::filesystem::create_directories(parent_dir, dir_ec);
+        if (dir_ec) {
+            return false;
+        }
+
         std::string const json_str = core::Serialize_app_config_json(config);
-        file << json_str;
-        return file.good();
+        std::filesystem::path temp_path;
+        ScopedFileHandle temp_file;
+        if (!Create_unique_sibling_temp_file(parent_dir, temp_path, temp_file)) {
+            return false;
+        }
+
+        if (!Write_all_bytes(temp_file.Get(), json_str) ||
+            FlushFileBuffers(temp_file.Get()) == 0) {
+            temp_file.Mark_delete_on_close();
+            return false;
+        }
+        temp_file.Reset();
+
+        if (MoveFileExW(temp_path.c_str(), path.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
+            (void)DeleteFileW(temp_path.c_str());
+            return false;
+        }
+        return true;
     } catch (...) {
         return false;
     }

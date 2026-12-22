@@ -38,10 +38,43 @@ void Expect_parse_error_contains(std::string_view json,
 TEST(cli_annotation_import, classify_input_detects_inline_json_and_file_path) {
     EXPECT_EQ(Classify_cli_annotation_input(L"{\"annotations\":[]}"),
               CliAnnotationInputKind::InlineJson);
-    EXPECT_EQ(Classify_cli_annotation_input(L"   {\"annotations\":[]}"),
+    EXPECT_EQ(Classify_cli_annotation_input(L"   \t\r\n{\"annotations\":[]}"),
               CliAnnotationInputKind::InlineJson);
     EXPECT_EQ(Classify_cli_annotation_input(L"annotations.json"),
               CliAnnotationInputKind::FilePath);
+}
+
+TEST(cli_annotation_import, validate_file_path_rejects_unc_device_and_control_paths) {
+    EXPECT_FALSE(
+        Validate_cli_annotation_file_path(L"\\\\server\\share\\a.json").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"//server/share/a.json").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"\\/server/share/a.json").empty());
+    EXPECT_FALSE(
+        Validate_cli_annotation_file_path(L"/\\server\\share\\a.json").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"\\\\?\\UNC\\server\\share\\a.json")
+                     .empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"\\\\?\\C:\\a.json").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"\\\\.\\pipe\\test").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"\\\\.\\C:\\a.json").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"   \t  ").empty());
+    EXPECT_FALSE(Validate_cli_annotation_file_path(L"a.json\nb.json").empty());
+
+    std::wstring with_nul = L"a.json";
+    with_nul.push_back(L'\0');
+    with_nul += L"extra";
+    EXPECT_FALSE(Validate_cli_annotation_file_path(with_nul).empty());
+}
+
+TEST(cli_annotation_import, validate_file_path_allows_valid_local_paths) {
+    EXPECT_TRUE(Validate_cli_annotation_file_path(L"annotations.json").empty());
+    EXPECT_TRUE(
+        Validate_cli_annotation_file_path(L".\\schemas\\examples\\a.json").empty());
+    EXPECT_TRUE(Validate_cli_annotation_file_path(L"subdir/annotations.json").empty());
+    EXPECT_TRUE(Validate_cli_annotation_file_path(L"C:\\shots\\a.json").empty());
+    EXPECT_TRUE(
+        Validate_cli_annotation_file_path(L"D:/shots/[2026] notes.json").empty());
+    EXPECT_TRUE(Validate_cli_annotation_file_path(L"  C:\\shots\\a.json  ").empty());
 }
 
 TEST(cli_annotation_import, parse_rejects_unknown_top_level_key) {
