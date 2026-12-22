@@ -1524,11 +1524,13 @@ void TrayWindow::Show_about_dialog() {
 }
 
 void TrayWindow::Open_config_file() {
-    std::filesystem::path path = Get_config_file_path();
+    std::filesystem::path const path = Get_config_file_path();
     if (path.empty()) {
         return;
     }
-    if (!std::filesystem::exists(path)) {
+    std::error_code exists_ec;
+    bool const exists = std::filesystem::exists(path, exists_ec);
+    if (!exists_ec && !exists) {
         core::AppConfig const defaults{};
         (void)Save_app_config(defaults);
     }

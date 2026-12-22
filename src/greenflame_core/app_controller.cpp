@@ -154,6 +154,14 @@ struct CliPreparedAnnotationsLoadResult final {
             return result;
         }
     } else {
+        std::wstring const path_error =
+            greenflame::core::Validate_cli_annotation_file_path(annotate_value);
+        if (!path_error.empty()) {
+            result.ok = false;
+            result.exit_code = greenflame::ProcessExitCode::CliAnnotationInputInvalid;
+            result.error_message = path_error;
+            return result;
+        }
         std::wstring const annotation_path =
             file_system_service.Resolve_absolute_path(annotate_value);
         std::wstring read_error = {};
@@ -737,6 +745,10 @@ CliResult AppController::Run_cli_capture_mode(core::CliOptions const &cli_option
         } else {
             output_path = Build_default_output_path(source, monitor_index_zero_based,
                                                     window_title, default_format);
+            if (output_path.empty()) {
+                return Make_cli_error(ProcessExitCode::CliOutputPathFailure,
+                                      L"Error: Unable to resolve output directory.");
+            }
         }
 
         output_path = file_system_service_.Resolve_absolute_path(output_path);
@@ -1162,6 +1174,9 @@ std::wstring AppController::Build_default_output_path(
     std::wstring_view window_title, core::ImageSaveFormat format) const {
     std::wstring const save_dir =
         file_system_service_.Resolve_save_directory(config_.default_save_dir);
+    if (save_dir.empty()) {
+        return {};
+    }
 
     core::FilenamePatternContext context{};
     context.timestamp = file_system_service_.Get_current_timestamp();

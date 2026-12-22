@@ -2882,6 +2882,69 @@ gesture to `%TEMP%\greenflame-debug.log`.
   - Oversized rich clipboard payloads are rejected cleanly without locking the system clipboard.
   - Pinned zoom stops cleanly at the surface size limit without corrupting or wedging the pin window.
 
+### GF-MAN-SEC-004 - Console-Detach Relaunch Uses Explicit Executable Path
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Copy `greenflame.exe` into a directory path containing spaces (for example `C:\Temp\greenflame test\greenflame.exe`), and place a decoy benign executable at `C:\Temp\greenflame.exe` if testing space-splitting.
+  2. Launch the copy inside the space-containing path from `cmd.exe` or PowerShell without CLI capture flags so the console-detach relaunch path executes.
+  3. Inspect the running process path via `Get-Process greenflame | Select-Object Id, Path`.
+- Expected:
+  - The detached tray process is the exact `greenflame.exe` binary launched in step 2, not any space-split decoy executable.
+  - The console prompt returns immediately while greenflame remains resident in the tray.
+
+### GF-MAN-SEC-005 - Atomic Config Saves And Non-Throwing Config Access
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Start greenflame in tray mode and run 4+ concurrent CLI captures (`greenflame.exe --desktop --output "%TEMP%\race-N.png" --overwrite`) that each save `greenflame.json` on exit while toggling `Include captured cursor` from the tray menu.
+  2. Inspect `%USERPROFILE%\.config\greenflame\greenflame.json` and the config directory after all runs complete.
+  3. Temporarily deny read/traverse permissions on `%USERPROFILE%\.config\greenflame`, then right-click the tray icon and choose `Open config file...` and trigger a config reload. Restore permissions afterward.
+- Expected:
+  - `greenflame.json` remains valid, non-truncated JSON with no leftover `.tmp` files in `%USERPROFILE%\.config\greenflame`.
+  - Permission errors during config existence checks do not crash or terminate the tray process across `WndProc`.
+
+### GF-MAN-SEC-006 - Exclusive Save-Path Reservation And Long-Path Atomic Image Writes
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Run a CLI capture to an explicit output path without `--overwrite` where the destination fails or succeeds; while a capture is running to a reserved path, verify another process cannot replace or delete the reserved placeholder before save completes.
+  2. Create a deep directory tree whose path length exceeds `MAX_PATH - 14` (e.g., > 250 characters) and run `greenflame.exe --desktop --output "<deep-dir>\out.png" --overwrite` (as well as `--input` in-place `--overwrite` in that directory).
+  3. Place an existing valid image at `<deep-dir>\existing.png` and verify overwriting it uses a sibling temp file and never truncates the existing image if the write fails.
+- Expected:
+  - Reserved paths cannot be swapped out during the capture window and are removed cleanly on failure without deleting an unrelated target.
+  - Long-path saves above `MAX_PATH - 14` still write through a unique sibling temp file and atomically replace the target rather than falling back to direct symlink-following writes.
+
+### GF-MAN-SEC-007 - Debug Log Symlink Rejection, Lock-Free Crash Write, And Spell Redaction
+
+- Priority: `P2`
+- Run on: `ENV-A`
+- Prerequisite: a diagnostic log build (`GREENFLAME_ENABLE_DEBUG_LOG=ON`; see "Diagnostic log build" in [testing.md](testing.md)).
+- Steps:
+  1. Delete `%TEMP%\greenflame-debug.log` if present, then create a symbolic link at `%TEMP%\greenflame-debug.log` pointing to a sentinel file (e.g., `%TEMP%\greenflame-sentinel.txt`).
+  2. Launch the diagnostic build, perform a capture and text annotation, then inspect `%TEMP%\greenflame-sentinel.txt`.
+  3. Remove the symbolic link, relaunch the diagnostic build, create a text annotation containing distinctive words (such as `SECRET_ANNOTATION_TEXT_47`) so spell-check runs, and inspect `%TEMP%\greenflame-debug.log`.
+  4. Trigger a controlled crash in a disposable test run if testing the SEH crash handler and inspect the `[crash]` line in `%TEMP%\greenflame-debug.log`.
+- Expected:
+  - With the symbolic link in place, `%TEMP%\greenflame-sentinel.txt` is never created or modified.
+  - Spell-check log lines record only checker count, text length, and error count — never `SECRET_ANNOTATION_TEXT_47` or any plaintext annotation content.
+  - The SEH unhandled exception filter writes a complete `[crash]` line directly to the pre-opened file handle without deadlocking or allocating heap memory.
+
+### GF-MAN-SEC-008 - Known-Folder Failure Fallback And Save As Long-Path Extension Preservation
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Create a deep directory path where `<dir>\<filename>` is near 258 characters (so appending `.png` exceeds `MAX_PATH` = 260 characters).
+  2. Start an interactive capture, select a region, press `Ctrl + Shift + S` (Save As), navigate into that directory, type an extensionless name near the boundary, and confirm. Repeat with a pinned image's `Save to file` action.
+  3. Verify under a restricted environment where `CSIDL_MYPICTURES` is unavailable that greenflame falls back to `<USERPROFILE>\greenflame` (or fails cleanly when neither can be resolved) instead of creating `\greenflame` at the current drive root.
+- Expected:
+  - Both overlay `Save As` and pinned-image `Save to file` preserve the full `.png`/`.jpg`/`.bmp` extension without silently truncating at 259 characters.
+  - Missing `CSIDL_MYPICTURES` never writes to `\greenflame` at the drive root.
+
 ## Performance Regressions
 
 ### GF-MAN-PERF-001 - Deleted Config Directory Does Not Spin CPU

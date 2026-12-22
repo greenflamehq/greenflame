@@ -717,61 +717,6 @@ Try_create_capture_from_input_image(DecodedInputImage const &decoded_image,
     return true;
 }
 
-[[nodiscard]] std::wstring Directory_from_path(std::wstring_view path) {
-    size_t const separator = path.find_last_of(L"\\/");
-    if (separator == std::wstring_view::npos) {
-        return L".";
-    }
-    if (separator == 0) {
-        return std::wstring(path.substr(0, 1));
-    }
-    return std::wstring(path.substr(0, separator));
-}
-
-[[nodiscard]] bool Try_create_sibling_temp_path(std::wstring_view output_path,
-                                                std::wstring &temp_path,
-                                                std::wstring &error_message) {
-    temp_path.clear();
-    error_message.clear();
-
-    std::wstring const parent_dir = Directory_from_path(output_path);
-    constexpr size_t buffer_size = MAX_PATH + 1u;
-    std::array<wchar_t, buffer_size> temp_path_buffer = {};
-    if (GetTempFileNameW(parent_dir.c_str(), L"gfi", 0, temp_path_buffer.data()) == 0) {
-        error_message = L"Error: Failed to create a temporary output file: ";
-        error_message += Format_windows_error_message(GetLastError());
-        return false;
-    }
-
-    temp_path = temp_path_buffer.data();
-    return true;
-}
-
-void Delete_file_if_exists(std::wstring_view path) {
-    if (path.empty()) {
-        return;
-    }
-
-    std::wstring const path_string(path);
-    (void)DeleteFileW(path_string.c_str());
-}
-
-[[nodiscard]] bool Try_replace_file(std::wstring_view source_path,
-                                    std::wstring_view destination_path,
-                                    std::wstring &error_message) {
-    error_message.clear();
-
-    std::wstring const source_path_string(source_path);
-    std::wstring const destination_path_string(destination_path);
-    if (MoveFileExW(source_path_string.c_str(), destination_path_string.c_str(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == 0) {
-        error_message = L"Error: Failed to replace the original input image: ";
-        error_message += Format_windows_error_message(GetLastError());
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 namespace greenflame {
@@ -1138,44 +1083,14 @@ core::InputImageSaveResult Win32InputImageService::Save_input_image_to_file(
     capture_request.fill_color = request.fill_color;
     capture_request.annotations = request.annotations;
 
-    std::wstring const input_path_string(input_path);
     std::wstring const output_path_string(output_path);
-    core::CaptureSaveResult save_result{};
-    if (core::Equals_no_case(input_path_string, output_path_string)) {
-        std::wstring temp_path = {};
-        if (!Try_create_sibling_temp_path(output_path_string, temp_path,
-                                          error_message)) {
-            source_capture.Free();
-            return Make_input_save_result(core::InputImageSaveStatus::SaveFailed,
-                                          error_message);
-        }
-
-        save_result = Save_exact_source_capture_to_file(source_capture, capture_request,
-                                                        nullptr, temp_path, format);
-        if (save_result.status != core::CaptureSaveStatus::Success) {
-            Delete_file_if_exists(temp_path);
-            source_capture.Free();
-            return Make_input_save_result(core::InputImageSaveStatus::SaveFailed,
-                                          save_result.error_message);
-        }
-
-        if (!Try_replace_file(temp_path, output_path_string, error_message)) {
-            Delete_file_if_exists(temp_path);
-            source_capture.Free();
-            return Make_input_save_result(core::InputImageSaveStatus::SaveFailed,
-                                          error_message);
-        }
-    } else {
-        save_result = Save_exact_source_capture_to_file(
-            source_capture, capture_request, nullptr, output_path_string, format);
-        if (save_result.status != core::CaptureSaveStatus::Success) {
-            source_capture.Free();
-            return Make_input_save_result(core::InputImageSaveStatus::SaveFailed,
-                                          save_result.error_message);
-        }
-    }
-
+    core::CaptureSaveResult const save_result = Save_exact_source_capture_to_file(
+        source_capture, capture_request, nullptr, output_path_string, format);
     source_capture.Free();
+    if (save_result.status != core::CaptureSaveStatus::Success) {
+        return Make_input_save_result(core::InputImageSaveStatus::SaveFailed,
+                                      save_result.error_message);
+    }
     return Make_input_save_result(core::InputImageSaveStatus::Success);
 }
 
@@ -1280,35 +1195,18 @@ Win32FileSystemService::Reserve_unique_file_path(std::wstring_view desired) cons
 
 bool Win32FileSystemService::Try_reserve_exact_file_path(std::wstring_view path,
                                                          bool &already_exists) const {
-    already_exists = false;
-    if (path.empty()) {
-        return false;
-    }
-
-    std::wstring const path_string(path);
-    HANDLE const handle =
-        CreateFileW(path_string.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
-                    nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle != INVALID_HANDLE_VALUE) {
-        CloseHandle(handle);
-        return true;
-    }
-
-    DWORD const error = GetLastError();
-    already_exists = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS;
-    return false;
+    return greenflame::Try_reserve_exact_file_path(path, already_exists);
 }
 
 std::wstring Win32FileSystemService::Resolve_save_directory(
     std::wstring const &configured_dir) const {
     std::wstring dir = configured_dir;
     if (dir.empty()) {
-        wchar_t pictures_dir[MAX_PATH] = {};
-        SHGetFolderPathW(nullptr, CSIDL_MYPICTURES, nullptr, 0, pictures_dir);
-        dir = pictures_dir;
-        dir += L"\\greenflame";
+        dir = greenflame::Resolve_default_pictures_save_directory();
     }
-    CreateDirectoryW(dir.c_str(), nullptr);
+    if (!dir.empty()) {
+        CreateDirectoryW(dir.c_str(), nullptr);
+    }
     return dir;
 }
 
@@ -1405,8 +1303,15 @@ void Win32FileSystemService::Delete_file_if_exists(std::wstring_view path) const
     if (path.empty()) {
         return;
     }
+    if (greenflame::Release_and_delete_reserved_file_path(path)) {
+        return;
+    }
     std::wstring const path_string(path);
-    (void)DeleteFileW(path_string.c_str());
+    DWORD const attrs = GetFileAttributesW(path_string.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0) {
+        (void)DeleteFileW(path_string.c_str());
+    }
 }
 
 core::SaveTimestamp Win32FileSystemService::Get_current_timestamp() const {

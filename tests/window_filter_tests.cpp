@@ -90,3 +90,30 @@ TEST(window_filter, Format_window_candidate_line_OmitsUncapturableMarkerWhenFals
     std::wstring const line = Format_window_candidate_line(candidate, 0);
     EXPECT_EQ(line.find(L"[uncapturable]"), std::wstring::npos);
 }
+
+TEST(window_filter,
+     Format_window_candidate_line_SanitizesControlCharsAndAnsiSequences) {
+    WindowCandidateInfo candidate{};
+    candidate.title = L"Normal\x1b[31mRed\x1b[0m\r\n\t\x1b]0;osc\x07\x7f\x9b"
+                      L"32m\x80\x9f";
+    candidate.title.push_back(L'\0');
+    candidate.title += L"Caf\u00e9 \u65e5\u672c\u8a9e";
+    candidate.class_name = L"Class\x1b[2J\r\n\x7f\x9b"
+                           L"Name";
+    candidate.rect = RectPx::From_ltrb(0, 0, 100, 100);
+    candidate.hwnd_value = static_cast<std::uintptr_t>(0x1234u);
+
+    std::wstring const line = Format_window_candidate_line(candidate, 0);
+    EXPECT_EQ(line.find(L'\x1b'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\x07'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\r'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\n'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\t'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\x7f'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\x80'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\x9b'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\x9f'), std::wstring::npos);
+    EXPECT_EQ(line.find(L'\0'), std::wstring::npos);
+    EXPECT_NE(line.find(L"class=\"Class [2J    Name\""), std::wstring::npos);
+    EXPECT_NE(line.find(L"Caf\u00e9 \u65e5\u672c\u8a9e"), std::wstring::npos);
+}

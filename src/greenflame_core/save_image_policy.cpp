@@ -355,4 +355,31 @@ ImageSaveFormat Detect_image_save_format_from_path(std::wstring_view path) noexc
     return ImageSaveFormat::Png;
 }
 
+std::wstring Format_win32_extended_length_path(std::wstring_view absolute_path) {
+    constexpr size_t max_legacy_win32_path_chars = 260;
+    if (absolute_path.size() < max_legacy_win32_path_chars) {
+        return std::wstring(absolute_path);
+    }
+    if (absolute_path.starts_with(L"\\\\?\\") ||
+        absolute_path.starts_with(L"\\\\.\\")) {
+        return std::wstring(absolute_path);
+    }
+    if (absolute_path.starts_with(L"\\\\")) {
+        std::wstring extended = L"\\\\?\\UNC\\";
+        extended += absolute_path.substr(2);
+        return extended;
+    }
+    bool const has_drive_letter =
+        absolute_path.size() >= 3 &&
+        ((absolute_path[0] >= L'A' && absolute_path[0] <= L'Z') ||
+         (absolute_path[0] >= L'a' && absolute_path[0] <= L'z')) &&
+        absolute_path[1] == L':' && absolute_path[2] == L'\\';
+    if (has_drive_letter) {
+        std::wstring extended = L"\\\\?\\";
+        extended += absolute_path;
+        return extended;
+    }
+    return std::wstring(absolute_path);
+}
+
 } // namespace greenflame::core

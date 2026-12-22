@@ -2439,3 +2439,52 @@ TEST(app_controller,
     EXPECT_EQ(result.exit_code, ProcessExitCode::CliCaptureSaveFailed);
     EXPECT_THAT(result.stderr_message, HasSubstr(L"disk full"));
 }
+
+TEST(app_controller, cli_annotate_rejects_unc_and_device_paths_without_io) {
+    std::array<std::wstring, 4> const blocked_paths = {{
+        L"\\\\server\\share\\annotations.json",
+        L"//server/share/annotations.json",
+        L"\\\\?\\UNC\\server\\share\\annotations.json",
+        L"\\\\.\\pipe\\annotations",
+    }};
+
+    for (std::wstring const &blocked_path : blocked_paths) {
+        ControllerFixture fixture;
+        RectPx const desktop = RectPx::From_ltrb(0, 0, 1920, 1080);
+
+        CliOptions options{};
+        options.capture_mode = CliCaptureMode::Desktop;
+        options.output_path = L"C:\\shots\\out.png";
+        options.overwrite_output = true;
+        options.annotate_value = blocked_path;
+
+        EXPECT_CALL(fixture.display, Get_virtual_desktop_bounds_px())
+            .WillRepeatedly(Return(desktop));
+        EXPECT_CALL(fixture.file_system, Resolve_absolute_path(_)).Times(0);
+        EXPECT_CALL(fixture.file_system, Try_read_text_file_utf8(_, _, _)).Times(0);
+        EXPECT_CALL(fixture.capture, Save_capture_to_file(_, _, _)).Times(0);
+
+        CliResult const result = fixture.controller.Run_cli_capture_mode(options);
+        EXPECT_EQ(result.exit_code, ProcessExitCode::CliAnnotationInputInvalid);
+        EXPECT_THAT(result.stderr_message, HasSubstr(L"--annotate:"));
+    }
+}
+
+TEST(app_controller, cli_default_output_fails_when_save_directory_unresolvable) {
+    ControllerFixture fixture;
+    RectPx const desktop = RectPx::From_ltrb(0, 0, 1920, 1080);
+
+    CliOptions options{};
+    options.capture_mode = CliCaptureMode::Desktop;
+
+    EXPECT_CALL(fixture.display, Get_virtual_desktop_bounds_px())
+        .WillRepeatedly(Return(desktop));
+    EXPECT_CALL(fixture.file_system, Resolve_save_directory(_)).WillOnce(Return(L""));
+    EXPECT_CALL(fixture.file_system, Reserve_unique_file_path(_)).Times(0);
+    EXPECT_CALL(fixture.capture, Save_capture_to_file(_, _, _)).Times(0);
+
+    CliResult const result = fixture.controller.Run_cli_capture_mode(options);
+    EXPECT_EQ(result.exit_code, ProcessExitCode::CliOutputPathFailure);
+    EXPECT_THAT(result.stderr_message,
+                HasSubstr(L"Unable to resolve output directory"));
+}

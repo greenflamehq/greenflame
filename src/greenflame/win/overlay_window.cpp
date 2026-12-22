@@ -4997,12 +4997,11 @@ std::wstring OverlayWindow::Resolve_default_save_directory() const {
     if (config_ && !config_->default_save_dir.empty()) {
         dir = config_->default_save_dir;
     } else {
-        wchar_t pictures_dir[MAX_PATH] = {};
-        SHGetFolderPathW(nullptr, CSIDL_MYPICTURES, nullptr, 0, pictures_dir);
-        dir = pictures_dir;
-        dir += L"\\greenflame";
+        dir = Resolve_default_pictures_save_directory();
     }
-    CreateDirectoryW(dir.c_str(), nullptr);
+    if (!dir.empty()) {
+        CreateDirectoryW(dir.c_str(), nullptr);
+    }
     return dir;
 }
 
@@ -5099,6 +5098,12 @@ void OverlayWindow::Save_directly_and_close(bool copy_saved_file_to_clipboard) {
     }
 
     std::wstring const save_dir = Resolve_default_save_directory();
+    if (save_dir.empty()) {
+        cropped.Free();
+        Show_warning_box(kSaveFailedMessage);
+        Destroy();
+        return;
+    }
 
     wchar_t default_name[256] = {};
     Build_default_save_name(save_dir, default_name);
@@ -5123,7 +5128,7 @@ void OverlayWindow::Save_directly_and_close(bool copy_saved_file_to_clipboard) {
 
     bool const saved = Save_capture_to_file(cropped, reserved_path.c_str(), format);
     if (!saved) {
-        (void)DeleteFileW(reserved_path.c_str());
+        (void)Release_and_delete_reserved_file_path(reserved_path);
         cropped.Free();
         Show_warning_box(kSaveFailedMessage);
         Destroy();
@@ -5165,21 +5170,21 @@ void OverlayWindow::Save_as_and_close(bool copy_saved_file_to_clipboard) {
     wchar_t default_name[256] = {};
     Build_default_save_name(initial_dir, default_name);
 
+    constexpr size_t save_dialog_path_buffer_chars = 32768;
     OPENFILENAMEW ofn = {};
-    std::array<wchar_t, MAX_PATH> path_buffer{};
-    std::span<wchar_t> path_span(path_buffer);
+    std::wstring path_buffer(save_dialog_path_buffer_chars, L'\0');
     {
         std::wstring_view const sv(default_name);
-        size_t const n = std::min(sv.size(), path_span.size() - 1);
-        std::copy_n(sv.begin(), n, path_span.begin());
-        path_span[n] = L'\0';
+        size_t const n = std::min(sv.size(), path_buffer.size() - 1u);
+        std::copy_n(sv.begin(), n, path_buffer.begin());
+        path_buffer[n] = L'\0';
     }
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = primary_hwnd_;
     ofn.lpstrFilter = L"PNG (*.png)\0*.png\0JPEG "
                       L"(*.jpg;*.jpeg)\0*.jpg;*.jpeg\0BMP (*.bmp)\0*.bmp\0\0";
     ofn.lpstrFile = path_buffer.data();
-    ofn.nMaxFile = MAX_PATH;
+    ofn.nMaxFile = static_cast<DWORD>(path_buffer.size());
     ofn.lpstrDefExt = L"png";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER;
 
@@ -5198,14 +5203,21 @@ void OverlayWindow::Save_as_and_close(bool copy_saved_file_to_clipboard) {
         return;
     }
 
-    std::wstring const resolved_path = core::Ensure_image_save_extension(
-        std::wstring_view(path_buffer.data()), ofn.nFilterIndex);
-    size_t const n = resolved_path.copy(path_buffer.data(), path_span.size() - 1);
-    path_span[n] = L'\0';
+    size_t const selected_len = path_buffer.find(L'\0');
+    std::wstring_view const selected_path(
+        path_buffer.data(),
+        selected_len == std::wstring::npos ? path_buffer.size() : selected_len);
+    std::wstring const resolved_path =
+        core::Ensure_image_save_extension(selected_path, ofn.nFilterIndex);
+    if (resolved_path.empty()) {
+        cropped.Free();
+        Show_warning_box(kSaveFailedMessage);
+        return;
+    }
 
     core::ImageSaveFormat const format =
-        core::Detect_image_save_format_from_path(std::wstring_view(path_buffer.data()));
-    bool const saved = Save_capture_to_file(cropped, path_buffer.data(), format);
+        core::Detect_image_save_format_from_path(resolved_path);
+    bool const saved = Save_capture_to_file(cropped, resolved_path.c_str(), format);
 
     if (!saved) {
         // The overlay stays open so another place can be chosen.
@@ -5215,21 +5227,17 @@ void OverlayWindow::Save_as_and_close(bool copy_saved_file_to_clipboard) {
     }
     bool file_copied_to_clipboard = false;
     if (copy_saved_file_to_clipboard) {
-        file_copied_to_clipboard = Copy_file_path_to_clipboard(
-            std::wstring_view(path_buffer.data()), primary_hwnd_);
+        file_copied_to_clipboard =
+            Copy_file_path_to_clipboard(resolved_path, primary_hwnd_);
     }
     bool const file_copy_failed =
         copy_saved_file_to_clipboard && !file_copied_to_clipboard;
-    std::wstring_view const path_view(path_buffer.data());
-    size_t const last_slash_pos = path_view.rfind(L'\\');
-    if (last_slash_pos != std::wstring_view::npos && config_) {
-        size_t const dir_len = last_slash_pos;
-        if (dir_len < path_span.size()) {
-            config_->last_save_as_dir.assign(path_buffer.data(), dir_len);
-            config_->Normalize();
-        }
+    size_t const last_slash_pos = resolved_path.find_last_of(L"\\/");
+    if (last_slash_pos != std::wstring::npos && config_) {
+        config_->last_save_as_dir.assign(resolved_path.data(), last_slash_pos);
+        config_->Normalize();
     }
-    Notify_save_and_close(cropped, path_view, file_copied_to_clipboard,
+    Notify_save_and_close(cropped, resolved_path, file_copied_to_clipboard,
                           file_copy_failed);
 }
 
