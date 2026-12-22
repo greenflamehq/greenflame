@@ -375,50 +375,66 @@ bool Capture_cursor_snapshot(CapturedCursorSnapshot &out) {
     return true;
 }
 
-bool Save_capture_to_bmp_handle(GdiCaptureResult const &capture, HANDLE file) {
-    if (!capture.Is_valid() || file == nullptr || file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
+namespace {
 
-    HDC const dc = GetDC(nullptr);
-    if (!dc) return false;
-
-    int const row_bytes = Row_bytes32(capture.width);
-    size_t const image_size =
-        static_cast<size_t>(row_bytes) * static_cast<size_t>(capture.height);
-
-    BITMAPINFOHEADER info;
-    Fill_bmi32_top_down(info, capture.width, capture.height);
-    info.biHeight = capture.height; // positive = bottom-up for BMP file
-
-    std::vector<uint8_t> pixels(image_size);
-    if (GetDIBits(dc, capture.bitmap, 0, static_cast<UINT>(capture.height),
-                  pixels.data(), reinterpret_cast<BITMAPINFO *>(&info),
-                  DIB_RGB_COLORS) == 0) {
-        ReleaseDC(nullptr, dc);
-        return false;
-    }
-    ReleaseDC(nullptr, dc);
-
-    std::vector<uint8_t> const bmp_bytes = greenflame::core::Build_bmp_bytes(
-        pixels, capture.width, capture.height, row_bytes);
-    if (bmp_bytes.empty() || bmp_bytes.size() > static_cast<size_t>(MAXDWORD)) {
-        return false;
-    }
-
-    std::span<uint8_t const> const bytes(bmp_bytes);
+[[nodiscard]] bool Write_all_bytes(HANDLE file,
+                                   std::span<uint8_t const> bytes) noexcept {
     size_t total_written = 0;
     while (total_written < bytes.size()) {
         std::span<uint8_t const> const remaining = bytes.subspan(total_written);
+        DWORD const chunk = static_cast<DWORD>(
+            (std::min)(remaining.size(), static_cast<size_t>(MAXDWORD)));
         DWORD written = 0;
-        if (WriteFile(file, remaining.data(), static_cast<DWORD>(remaining.size()),
-                      &written, nullptr) == 0 ||
+        if (WriteFile(file, remaining.data(), chunk, &written, nullptr) == 0 ||
             written == 0) {
             return false;
         }
         total_written += static_cast<size_t>(written);
     }
     return true;
+}
+
+} // namespace
+
+bool Save_capture_to_bmp_handle(GdiCaptureResult const &capture, HANDLE file) {
+    if (!capture.Is_valid() || file == nullptr || file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    int const row_bytes = Row_bytes32(capture.width);
+    std::optional<std::array<uint8_t, core::kBmpHeaderSize>> const header =
+        core::Build_bmp_header(capture.width, capture.height, row_bytes);
+    if (!header.has_value()) {
+        return false;
+    }
+
+    size_t const image_size =
+        static_cast<size_t>(row_bytes) * static_cast<size_t>(capture.height);
+
+    BITMAPINFOHEADER info{};
+    Fill_bmi32_top_down(info, capture.width, capture.height);
+    info.biHeight = capture.height; // positive = bottom-up for BMP file
+
+    std::vector<uint8_t> pixels;
+    try {
+        pixels.resize(image_size);
+    } catch (std::bad_alloc const &) {
+        return false;
+    }
+
+    {
+        ScopedScreenDc const dc;
+        if (!dc.Is_valid()) {
+            return false;
+        }
+        if (GetDIBits(dc.Get(), capture.bitmap, 0, static_cast<UINT>(capture.height),
+                      pixels.data(), reinterpret_cast<BITMAPINFO *>(&info),
+                      DIB_RGB_COLORS) == 0) {
+            return false;
+        }
+    }
+
+    return Write_all_bytes(file, *header) && Write_all_bytes(file, pixels);
 }
 
 bool Save_capture_to_bmp(GdiCaptureResult const &capture, wchar_t const *path) {
@@ -621,19 +637,15 @@ bool Copy_capture_to_clipboard(GdiCaptureResult const &capture, HWND owner_windo
             return false;
         }
 
-        try {
-            std::vector<uint8_t> buf(dib_size);
-            std::span<uint8_t> const buf_span(buf);
-            std::copy_n(reinterpret_cast<uint8_t const *>(&info),
-                        sizeof(BITMAPINFOHEADER), buf_span.begin());
-            if (GetDIBits(dc.Get(), capture.bitmap, 0,
-                          static_cast<UINT>(capture.height),
-                          buf_span.subspan(sizeof(BITMAPINFOHEADER)).data(),
-                          reinterpret_cast<BITMAPINFO *>(&info), DIB_RGB_COLORS) == 0) {
-                return false;
-            }
-            std::copy(buf.begin(), buf.end(), static_cast<uint8_t *>(lock.Get()));
-        } catch (std::bad_alloc const &) {
+        CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage-in-container")
+        std::span<uint8_t> const dib_bytes{static_cast<uint8_t *>(lock.Get()),
+                                           dib_size};
+        CLANG_WARN_IGNORE_POP()
+        std::copy_n(reinterpret_cast<uint8_t const *>(&info), sizeof(BITMAPINFOHEADER),
+                    dib_bytes.begin());
+        if (GetDIBits(dc.Get(), capture.bitmap, 0, static_cast<UINT>(capture.height),
+                      dib_bytes.subspan(sizeof(BITMAPINFOHEADER)).data(),
+                      reinterpret_cast<BITMAPINFO *>(&info), DIB_RGB_COLORS) == 0) {
             return false;
         }
     }

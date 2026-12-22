@@ -2998,6 +2998,56 @@ gesture to `%TEMP%\greenflame-debug.log`.
   - Changing opacity updates smoothly without lag or GDI handle growth.
   - Copying an unrotated pin preserves exact pixel content.
 
+### GF-MAN-PERF-005 - Debounced Tool-Size Config Saves And Self-Reload Suppression
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Configure valid `spell_check_languages` (e.g. `["en-US"]`) in `%USERPROFILE%\.config\greenflame\greenflame.json` and launch `greenflame.exe` in tray mode.
+  2. Open the overlay, select a region, activate the brush tool (`B`), and rapidly scroll the mouse wheel 10+ notches while watching `greenflame.json` modification timestamps (e.g. with Process Monitor or repeated directory polling).
+  3. Wait 1 second after scrolling stops, then confirm the final `brush.size` is persisted in `greenflame.json`.
+  4. Reopen the overlay, scroll the brush size by 2 notches, and immediately close with `Esc` (within 200 ms, before the 500 ms debounce elapses). Check `greenflame.json`.
+  5. While a text annotation draft is open in the overlay with spell checking active, trigger an external edit to `greenflame.json` that changes only a non-spell-check setting (e.g. `ui.show_balloons`), and then an external edit that changes `tools.text.spell_check_languages`.
+- Expected:
+  - Rapid wheel scrolling updates the tool size smoothly without saving `greenflame.json` on every notch; a single coalesced write occurs after the 500 ms debounce pause.
+  - Closing the overlay immediately after scrolling flushes the pending tool-size save so the updated size is never lost.
+  - Self-triggered saves do not trigger a config reload or COM spell-checker teardown; non-spell-check external edits apply without recreating spell checkers, while external changes to `spell_check_languages` rebuild and validate spell checkers cleanly.
+
+### GF-MAN-PERF-006 - Single-Decode CLI `--input`, Clipboard Copy, And BMP Export Parity
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Run `greenflame.exe --input <large_4k.png> --annotate <valid_annotations.json> --output <out.bmp> --overwrite` and also test `--output <out.png>` and `--output <out.jpg>`.
+  2. Open the overlay, select a large region, copy to clipboard (`Ctrl + C`), and paste into Paint.
+  3. Open the overlay, select a large region, and save as `.bmp` via Save As (`Ctrl + Shift + S`). Open the saved `.bmp` in Paint and Windows Photos.
+- Expected:
+  - CLI `--input` produces exact annotated outputs across PNG, JPEG, and BMP with no extra decode pass (observable via Process Monitor file-read counts) and clean exit code `0`.
+  - Clipboard copy (`CF_DIB`) and BMP export produce exact, uncorrupted pixel output with no GDI or memory leaks.
+
+### GF-MAN-PERF-007 - Overlay Animation Timers Pause When Locked, Display-Off, Or Under Modal Dialogs
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Open the overlay, select a region, draw a rectangle, and select it so the dashed selection marquee animates.
+  2. Lock the Windows session (`Win + L`) for 10 seconds, then unlock.
+  3. Start editing a text annotation so the text caret blinks; open the hotkey help overlay (`Ctrl + H`) for 5 seconds, then close it. Repeat while locking the session (`Win + L`) or waiting for display sleep, then wake/unlock.
+- Expected:
+  - While the session is locked, the display is off, or a top-layer modal dialog (hotkey help / obfuscate warning) is visible, marquee and caret blink timers stop firing (no background CPU/repaint churn).
+  - Upon unlocking, waking the display, or dismissing the modal dialog, marquee animation and caret blinking resume cleanly and the overlay repaints normally.
+
+### GF-MAN-PERF-008 - Tray Overflow `Capture current window` Timer Deferral
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Move the greenflame tray icon into the Windows taskbar overflow flyout (`^` chevron).
+  2. Open a recognizable target window (e.g. Notepad), click the taskbar overflow chevron, right-click the greenflame icon, and choose `Capture current window`.
+  3. Paste the clipboard image into Paint and observe CPU usage in Task Manager.
+- Expected:
+  - Greenflame waits for the overflow flyout to close via a 50 ms Win32 timer (no zero-delay `PostMessage` busy-spin) and captures the underlying target window cleanly without including the overflow flyout.
+
 ## Overlay State Integrity And Resource Cleanup Regressions
 
 ### GF-MAN-STATE-001 - Cross-Session Overlay Dialog Cleanup On Abrupt Close

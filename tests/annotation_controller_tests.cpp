@@ -2652,3 +2652,64 @@ TEST(annotation_controller, EditRelease_TwoOverlappingMovedObfuscatesEachBuiltOn
               (std::vector<RectPx>{Shifted(kRebuildA, 4), Shifted(kRebuildC, 4)}));
     Expect_same_as_full_rebuild(controller);
 }
+
+TEST(annotation_controller,
+     SelectedAnnotationEditTargetAt_InspectsSelectedAnnotationsOnly) {
+    AnnotationController controller;
+    UndoStack undo_stack;
+
+    // Commit a line (id 1), a rectangle (id 2), and a freehand stroke (id 3).
+    ASSERT_TRUE(controller.Toggle_tool(AnnotationToolId::Line));
+    ASSERT_TRUE(controller.On_primary_press({10, 10}));
+    ASSERT_TRUE(controller.On_pointer_move({64, 10}));
+    ASSERT_TRUE(controller.On_primary_release(undo_stack));
+
+    ASSERT_TRUE(controller.Toggle_tool(AnnotationToolId::Rectangle));
+    ASSERT_TRUE(controller.On_primary_press({100, 100}));
+    ASSERT_TRUE(controller.On_pointer_move({164, 164}));
+    ASSERT_TRUE(controller.On_primary_release(undo_stack));
+
+    ASSERT_TRUE(controller.Toggle_tool(AnnotationToolId::Freehand));
+    ASSERT_TRUE(controller.On_primary_press({256, 10}));
+    ASSERT_TRUE(controller.On_pointer_move({256, 64}));
+    ASSERT_TRUE(controller.On_primary_release(undo_stack));
+    ASSERT_TRUE(controller.Toggle_tool(AnnotationToolId::Freehand));
+
+    ASSERT_EQ(controller.Annotations().size(), 3u);
+
+    // Nothing selected: hovering any annotation handle or body returns nullopt.
+    EXPECT_FALSE(controller.Selected_annotation_edit_target_at({10, 10}).has_value());
+    EXPECT_FALSE(controller.Selected_annotation_edit_target_at({100, 100}).has_value());
+    EXPECT_FALSE(controller.Selected_annotation_edit_target_at({128, 128}).has_value());
+    EXPECT_FALSE(controller.Selected_annotation_edit_target_at({256, 32}).has_value());
+
+    // Select only the rectangle (id 2): its handle and body hit, others return nullopt.
+    ASSERT_TRUE(controller.Set_selected_annotation(2));
+    std::optional<AnnotationEditTarget> const rect_handle =
+        controller.Selected_annotation_edit_target_at({100, 100});
+    ASSERT_TRUE(rect_handle.has_value());
+    if (rect_handle.has_value()) {
+        EXPECT_EQ(rect_handle->annotation_id, 2u);
+        EXPECT_EQ(rect_handle->kind, AnnotationEditTargetKind::RectangleTopLeftHandle);
+    }
+    std::optional<AnnotationEditTarget> const rect_body =
+        controller.Selected_annotation_edit_target_at({128, 128});
+    ASSERT_TRUE(rect_body.has_value());
+    if (rect_body.has_value()) {
+        EXPECT_EQ(rect_body->annotation_id, 2u);
+        EXPECT_EQ(rect_body->kind, AnnotationEditTargetKind::Body);
+    }
+    EXPECT_FALSE(controller.Selected_annotation_edit_target_at({10, 10}).has_value());
+    EXPECT_FALSE(controller.Selected_annotation_edit_target_at({256, 32}).has_value());
+
+    // Multi-selection of line (id 1) and rectangle (id 2): combined bounds hit as
+    // SelectionBody while the unselected freehand stroke remains ignored.
+    ASSERT_TRUE(controller.Set_selected_annotations(std::array<uint64_t, 2>{1, 2}));
+    std::optional<AnnotationEditTarget> const group_target =
+        controller.Selected_annotation_edit_target_at({64, 64});
+    ASSERT_TRUE(group_target.has_value());
+    if (group_target.has_value()) {
+        EXPECT_EQ(group_target->kind, AnnotationEditTargetKind::SelectionBody);
+    }
+    EXPECT_FALSE(controller.Selected_annotation_edit_target_at({256, 32}).has_value());
+}

@@ -979,7 +979,9 @@ void D2DOverlayResources::Release_device_resources() {
     text_center.Reset();
     text_hint.Reset();
     measured_text = {};
-    measured_text_next = 0;
+    text_box_layouts = {};
+    measured_text_use_counter = 0;
+    text_box_layout_use_counter = 0;
     text_wheel_hue_brush.Reset();
     checker_brush.Reset();
     for (auto &glyph : toolbar_glyphs) {
@@ -1001,6 +1003,7 @@ void D2DOverlayResources::Release_device_resources() {
 
 void D2DOverlayResources::Release_all() {
     Release_device_resources();
+    freehand_geometries.clear();
     magnifier_clip_geometry.Reset();
     text_cursor_preview_cache.reset();
     arrow_cursor_preview_cache = {};

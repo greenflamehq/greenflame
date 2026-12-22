@@ -126,4 +126,40 @@ void AppConfig::Normalize() {
     default_save_format.clear();
 }
 
+bool Is_self_triggered_config_write(
+    std::optional<std::string_view> last_saved_json,
+    std::optional<std::string_view> current_file_json) noexcept {
+    return last_saved_json.has_value() && current_file_json.has_value() &&
+           *last_saved_json == *current_file_json;
+}
+
+bool Spell_check_settings_changed(AppConfig const &before, AppConfig const &after) {
+    return before.spell_check_languages != after.spell_check_languages;
+}
+
+ConfigReloadDecision Evaluate_config_reload(AppConfig const &current_config,
+                                            bool had_issue,
+                                            AppConfig const &reloaded_config,
+                                            bool has_issue,
+                                            bool matched_last_saved_json) {
+    bool const issue_recovered = had_issue && !has_issue;
+    bool const issue_introduced = !had_issue && has_issue;
+    if (matched_last_saved_json && !had_issue && !has_issue) {
+        return {};
+    }
+
+    bool const config_changed = !(current_config == reloaded_config);
+    if (!config_changed && !issue_recovered && !issue_introduced) {
+        return {};
+    }
+
+    return ConfigReloadDecision{
+        .should_apply = true,
+        .spell_check_changed =
+            Spell_check_settings_changed(current_config, reloaded_config),
+        .issue_recovered = issue_recovered,
+        .issue_introduced = issue_introduced,
+    };
+}
+
 } // namespace greenflame::core

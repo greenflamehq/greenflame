@@ -11,12 +11,13 @@ namespace {
 constexpr wchar_t kTrayWindowClass[] = L"GreenflameTray";
 constexpr wchar_t kToastWindowClass[] = L"GreenflameToast";
 constexpr UINT kTrayCallbackMessage = WM_APP + 1;
-constexpr UINT kDeferredCopyWindowMessage = WM_APP + 2;
+constexpr UINT_PTR kTrayOverflowRetryTimerId = 1;
+constexpr UINT kTrayOverflowRetryDelayMs = 50;
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kModNoRepeat = 0x4000u;
 constexpr UINT kDefaultDpi = 96;
 constexpr int kAppIconResourceId = 1;
-constexpr int kMaxDeferredCopyWindowRetries = 50;
+constexpr uint32_t kMaxDeferredCopyWindowRetries = 50;
 constexpr BYTE kOpaqueAlpha = 0xFF;
 
 enum CommandId : int {
@@ -1348,7 +1349,7 @@ LRESULT TrayWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
             Notify_start_capture();
             break;
         case CopyWindow:
-            PostMessage(hwnd_, kDeferredCopyWindowMessage, 0, 0);
+            Start_deferred_copy_window();
             break;
         case CopyMonitor:
             Notify_copy_monitor_to_clipboard();
@@ -1418,11 +1419,18 @@ LRESULT TrayWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
 #endif
         }
         return 0;
+    case WM_TIMER:
+        if (wparam == kTrayOverflowRetryTimerId) {
+            On_deferred_copy_window_timer();
+            return 0;
+        }
+        return DefWindowProcW(hwnd_, msg, wparam, lparam);
     case WM_CLOSE:
         // Same path as the menu's Exit; also what the installer sends.
         if (events_) events_->On_exit_requested();
         return 0;
     case WM_DESTROY: {
+        Cancel_deferred_copy_window();
         if (s_foreground_hook) {
             UnhookWinEvent(s_foreground_hook);
             s_foreground_hook = nullptr;
@@ -1461,20 +1469,42 @@ LRESULT TrayWindow::Wnd_proc(UINT msg, WPARAM wparam, LPARAM lparam) {
             }
             return 0;
         }
-        if (msg == kDeferredCopyWindowMessage) {
-            HWND overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
-            int retries = static_cast<int>(wparam);
-            if (overflow != nullptr && IsWindowVisible(overflow) &&
-                retries < kMaxDeferredCopyWindowRetries) {
-                WPARAM const next_retry = static_cast<WPARAM>(retries) + 1;
-                PostMessage(hwnd_, kDeferredCopyWindowMessage, next_retry, 0);
-                return 0;
-            }
-            Notify_copy_window_to_clipboard();
-            return 0;
-        }
         return DefWindowProcW(hwnd_, msg, wparam, lparam);
     }
+}
+
+void TrayWindow::Start_deferred_copy_window() {
+    tray_overflow_retry_count_ = 0;
+    if (hwnd_ == nullptr) {
+        Notify_copy_window_to_clipboard();
+        return;
+    }
+    if (SetTimer(hwnd_, kTrayOverflowRetryTimerId, kTrayOverflowRetryDelayMs,
+                 nullptr) != 0) {
+        tray_overflow_timer_active_ = true;
+        return;
+    }
+    tray_overflow_timer_active_ = false;
+    Notify_copy_window_to_clipboard();
+}
+
+void TrayWindow::Cancel_deferred_copy_window() noexcept {
+    if (tray_overflow_timer_active_ && hwnd_ != nullptr) {
+        (void)KillTimer(hwnd_, kTrayOverflowRetryTimerId);
+    }
+    tray_overflow_timer_active_ = false;
+    tray_overflow_retry_count_ = 0;
+}
+
+void TrayWindow::On_deferred_copy_window_timer() {
+    HWND const overflow = FindWindowW(L"NotifyIconOverflowWindow", nullptr);
+    if (overflow != nullptr && IsWindowVisible(overflow) != 0 &&
+        tray_overflow_retry_count_ < kMaxDeferredCopyWindowRetries) {
+        ++tray_overflow_retry_count_;
+        return;
+    }
+    Cancel_deferred_copy_window();
+    Notify_copy_window_to_clipboard();
 }
 
 void TrayWindow::Show_context_menu() {

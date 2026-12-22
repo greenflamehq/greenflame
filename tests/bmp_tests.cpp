@@ -199,3 +199,45 @@ TEST(bmp, Diff_bmp_bytes_OverlappingMaskRectsCountOnce) {
         EXPECT_EQ(diff->differing_pixels, 1u);
     }
 }
+
+TEST(bmp, BuildBmpHeader_MatchesBuildBmpBytesAcrossSizes) {
+    struct SizeCase final {
+        int width;
+        int height;
+    };
+    constexpr std::array<SizeCase, 4> cases = {{
+        {1, 1},
+        {2, 2},
+        {kDiffWidth, kDiffHeight},
+        {16, 8},
+    }};
+
+    for (SizeCase const &test_case : cases) {
+        int const row_bytes = test_case.width * 4;
+        std::vector<uint8_t> const pixels(static_cast<size_t>(row_bytes) *
+                                              static_cast<size_t>(test_case.height),
+                                          kGrey);
+        std::vector<uint8_t> const full_bmp =
+            Build_bmp_bytes(pixels, test_case.width, test_case.height, row_bytes);
+        ASSERT_GE(full_bmp.size(), kBmpHeaderSize);
+
+        std::optional<std::array<uint8_t, kBmpHeaderSize>> const header =
+            Build_bmp_header(test_case.width, test_case.height, row_bytes);
+        ASSERT_TRUE(header.has_value());
+        if (header.has_value()) {
+            EXPECT_TRUE(std::equal(header->begin(), header->end(), full_bmp.begin()));
+        }
+    }
+}
+
+TEST(bmp, BuildBmpHeader_RejectsInvalidDimensionsStrideAndOverflow) {
+    EXPECT_FALSE(Build_bmp_header(0, 1, 4).has_value());
+    EXPECT_FALSE(Build_bmp_header(1, 0, 4).has_value());
+    EXPECT_FALSE(Build_bmp_header(1, 1, 0).has_value());
+    EXPECT_FALSE(Build_bmp_header(2, 2, 16).has_value());
+    EXPECT_FALSE(Build_bmp_header(2, 2, 4).has_value());
+    int const overflowing_width = std::numeric_limits<int>::max() / 2;
+    EXPECT_FALSE(Build_bmp_header(overflowing_width, 1, 4).has_value());
+    constexpr int huge_dim = 65536;
+    EXPECT_FALSE(Build_bmp_header(huge_dim, huge_dim, huge_dim * 4).has_value());
+}

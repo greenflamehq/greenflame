@@ -45,18 +45,40 @@ constexpr float kArrowHeadShaftOverlapPerStrokePx = 2.0F;
     return dx * dx + dy * dy;
 }
 
+[[nodiscard]] bool Segment_aabb_overlaps_box(PointPx a, PointPx b, float min_x,
+                                             float min_y, float max_x,
+                                             float max_y) noexcept {
+    float const seg_min_x = static_cast<float>(std::min(a.x, b.x));
+    float const seg_max_x = static_cast<float>(std::max(a.x, b.x));
+    if (seg_max_x < min_x || seg_min_x > max_x) {
+        return false;
+    }
+    float const seg_min_y = static_cast<float>(std::min(a.y, b.y));
+    float const seg_max_y = static_cast<float>(std::max(a.y, b.y));
+    return seg_max_y >= min_y && seg_min_y <= max_y;
+}
+
 [[nodiscard]] bool Pixel_covered_by_polyline(float center_x, float center_y,
                                              std::span<const PointPx> points,
-                                             float radius_sq) noexcept {
+                                             float radius) noexcept {
     if (points.empty()) {
         return false;
     }
+    float const radius_sq = radius * radius;
     if (points.size() == 1) {
         float const dx = center_x - static_cast<float>(points.front().x);
         float const dy = center_y - static_cast<float>(points.front().y);
         return dx * dx + dy * dy <= radius_sq;
     }
+    float const min_x = center_x - radius;
+    float const min_y = center_y - radius;
+    float const max_x = center_x + radius;
+    float const max_y = center_y + radius;
     for (size_t i = 1; i < points.size(); ++i) {
+        if (!Segment_aabb_overlaps_box(points[i - 1], points[i], min_x, min_y, max_x,
+                                       max_y)) {
+            continue;
+        }
         if (Distance_sq_to_segment(center_x, center_y, points[i - 1], points[i]) <=
             radius_sq) {
             return true;
@@ -219,6 +241,10 @@ Pixel_covered_by_square_capped_polyline(float center_x, float center_y,
     float const right = center_x + half_extent;
     float const bottom = center_y + half_extent;
     for (size_t i = 1; i < points.size(); ++i) {
+        if (!Segment_aabb_overlaps_box(points[i - 1], points[i], left, top, right,
+                                       bottom)) {
+            continue;
+        }
         if (Segment_intersects_axis_aligned_rect(points[i - 1], points[i], left, top,
                                                  right, bottom)) {
             return true;
@@ -307,19 +333,6 @@ struct ArrowGeometry final {
     return geom;
 }
 
-// Test if (px, py) is covered by the given arrow geometry using 4x4 supersampling
-// at the specific sample point. Used for hit testing at integer pixel positions.
-[[nodiscard]] bool Sample_covered_by_arrow(float px, float py,
-                                           ArrowGeometry const &geom) noexcept {
-    if (geom.has_head && Point_inside_triangle(px, py, geom.head)) {
-        return true;
-    }
-    if (geom.has_shaft && Point_inside_line_shape(px, py, geom.shaft_frame)) {
-        return true;
-    }
-    return false;
-}
-
 // Tight pixel AABB from float extents. Pixel i covers [i, i+1) so right/bottom
 // are exclusive: right = floor(max_x) + 1.
 [[nodiscard]] RectPx Tight_float_aabb_px(float min_x, float min_y, float max_x,
@@ -396,6 +409,21 @@ struct ArrowGeometry final {
                              static_cast<int32_t>(std::floor(min_y)) - 1,
                              static_cast<int32_t>(std::ceil(max_x)) + 2,
                              static_cast<int32_t>(std::ceil(max_y)) + 2);
+}
+
+[[nodiscard]] RectPx Coarse_line_hit_bounds_px(LineAnnotation const &line) noexcept {
+    int32_t const min_x = std::min(line.start.x, line.end.x);
+    int32_t const min_y = std::min(line.start.y, line.end.y);
+    int32_t const max_x = std::max(line.start.x, line.end.x);
+    int32_t const max_y = std::max(line.start.y, line.end.y);
+    int32_t const stroke_width =
+        std::max<int32_t>(StrokeStyle::kMinWidthPx, line.style.width_px);
+    int32_t const pad =
+        line.arrow_head
+            ? (static_cast<int32_t>(kArrowHeadBaseWidthPx) / 2) + stroke_width + 2
+            : stroke_width + 1;
+    return RectPx::From_ltrb(min_x - pad, min_y - pad, max_x + pad + 1,
+                             max_y + pad + 1);
 }
 
 [[nodiscard]] RectPx Combine_bounds(RectPx a, RectPx b) noexcept {
@@ -668,7 +696,11 @@ bool Selection_contains_annotation_id(std::span<const uint64_t> selection_ids,
 std::optional<RectPx>
 Annotation_selection_bounds(std::span<const Annotation> annotations,
                             std::span<const uint64_t> selection_ids) noexcept {
+    if (selection_ids.empty()) {
+        return std::nullopt;
+    }
     std::optional<RectPx> bounds = std::nullopt;
+    size_t matched = 0;
     for (Annotation const &annotation : annotations) {
         if (!Selection_contains_annotation_id(selection_ids, annotation.id)) {
             continue;
@@ -676,6 +708,10 @@ Annotation_selection_bounds(std::span<const Annotation> annotations,
         RectPx const frame_bounds = Annotation_selection_frame_bounds(annotation);
         bounds =
             bounds.has_value() ? RectPx::Union(*bounds, frame_bounds) : frame_bounds;
+        ++matched;
+        if (matched == selection_ids.size()) {
+            break;
+        }
     }
     return bounds;
 }
@@ -715,9 +751,13 @@ bool Annotation_hits_point(Annotation const &annotation, PointPx point) noexcept
                 }
                 float const radius =
                     std::max(1.0F, static_cast<float>(fh.style.width_px)) * 0.5f;
-                return Pixel_covered_by_polyline(cx, cy, fh.points, radius * radius);
+                return Pixel_covered_by_polyline(cx, cy, fh.points, radius);
             },
             [&](LineAnnotation const &line) -> bool {
+                // Reject distant points before building geometry or supersampling.
+                if (!Coarse_line_hit_bounds_px(line).Contains(point)) {
+                    return false;
+                }
                 // Use 4x4 supersampling at the queried pixel to match raster behavior.
                 constexpr int samples = kLineRasterSamplesPerAxis;
                 constexpr float step = 1.0F / static_cast<float>(samples);
@@ -726,6 +766,14 @@ bool Annotation_hits_point(Annotation const &annotation, PointPx point) noexcept
                 if (line.arrow_head) {
                     ArrowGeometry const geom =
                         Build_arrow_geometry(start_f, end_f, line.style);
+                    bool const test_head =
+                        geom.has_head && Triangle_bounds_px(geom.head).Contains(point);
+                    bool const test_shaft =
+                        geom.has_shaft &&
+                        Line_frame_bounds_px(geom.shaft_frame).Contains(point);
+                    if (!test_head && !test_shaft) {
+                        return false;
+                    }
                     for (int sy = 0; sy < samples; ++sy) {
                         float const sample_y = static_cast<float>(point.y) +
                                                (static_cast<float>(sy) + 0.5f) * step;
@@ -733,7 +781,11 @@ bool Annotation_hits_point(Annotation const &annotation, PointPx point) noexcept
                             float const sample_x =
                                 static_cast<float>(point.x) +
                                 (static_cast<float>(sx) + 0.5f) * step;
-                            if (Sample_covered_by_arrow(sample_x, sample_y, geom)) {
+                            if ((test_head && Point_inside_triangle(sample_x, sample_y,
+                                                                    geom.head)) ||
+                                (test_shaft &&
+                                 Point_inside_line_shape(sample_x, sample_y,
+                                                         geom.shaft_frame))) {
                                 return true;
                             }
                         }
@@ -742,6 +794,9 @@ bool Annotation_hits_point(Annotation const &annotation, PointPx point) noexcept
                 }
                 LineRasterFrame const frame =
                     Build_line_raster_frame(start_f, end_f, line.style);
+                if (!Line_frame_bounds_px(frame).Contains(point)) {
+                    return false;
+                }
                 for (int sy = 0; sy < samples; ++sy) {
                     float const sample_y = static_cast<float>(point.y) +
                                            (static_cast<float>(sy) + 0.5f) * step;

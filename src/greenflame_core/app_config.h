@@ -67,6 +67,30 @@ struct AppConfig final {
     bool overlay_window_per_monitor = true;
 
     void Normalize();
+
+    [[nodiscard]] bool operator==(AppConfig const &) const = default;
 };
+
+struct ConfigReloadDecision final {
+    bool should_apply = false;
+    bool spell_check_changed = false;
+    bool issue_recovered = false;
+    bool issue_introduced = false;
+
+    [[nodiscard]] constexpr bool
+    operator==(ConfigReloadDecision const &) const noexcept = default;
+};
+
+[[nodiscard]] bool Is_self_triggered_config_write(
+    std::optional<std::string_view> last_saved_json,
+    std::optional<std::string_view> current_file_json) noexcept;
+
+[[nodiscard]] bool Spell_check_settings_changed(AppConfig const &before,
+                                                AppConfig const &after);
+
+[[nodiscard]] ConfigReloadDecision
+Evaluate_config_reload(AppConfig const &current_config, bool had_issue,
+                       AppConfig const &reloaded_config, bool has_issue,
+                       bool matched_last_saved_json);
 
 } // namespace greenflame::core

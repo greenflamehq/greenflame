@@ -582,3 +582,77 @@ TEST(annotation_hit_test, TextHitTest_RejectsSignedRowBytesOverflow) {
     Annotation const annotation{.id = 1, .data = std::move(text)};
     EXPECT_FALSE(Annotation_hits_point(annotation, {0, 0}));
 }
+
+TEST(annotation_hit_test,
+     AnnotationHitsPoint_FreehandRoundAndSquareBoundaryAndCullingAccuracy) {
+    constexpr int32_t stroke_width = 4;
+    StrokeStyle const style = {.width_px = stroke_width};
+    Annotation const round_stroke = Make_freehand(1, {{10, 10}, {32, 10}, {32, 32}},
+                                                  style, FreehandTipShape::Round);
+    EXPECT_TRUE(Annotation_hits_point(round_stroke, {10, 10}));
+    EXPECT_TRUE(Annotation_hits_point(round_stroke, {20, 10}));
+    EXPECT_TRUE(Annotation_hits_point(round_stroke, {32, 20}));
+    EXPECT_TRUE(Annotation_hits_point(round_stroke, {20, 11}));
+    EXPECT_FALSE(Annotation_hits_point(round_stroke, {20, 13}));
+    EXPECT_FALSE(Annotation_hits_point(round_stroke, {10, 32}));
+    EXPECT_FALSE(Annotation_hits_point(round_stroke, {100, 100}));
+
+    Annotation const square_stroke = Make_freehand(2, {{10, 10}, {32, 10}, {32, 32}},
+                                                   style, FreehandTipShape::Square);
+    EXPECT_TRUE(Annotation_hits_point(square_stroke, {10, 10}));
+    EXPECT_TRUE(Annotation_hits_point(square_stroke, {20, 11}));
+    EXPECT_TRUE(Annotation_hits_point(square_stroke, {32, 20}));
+    EXPECT_FALSE(Annotation_hits_point(square_stroke, {20, 13}));
+    EXPECT_FALSE(Annotation_hits_point(square_stroke, {10, 32}));
+    EXPECT_FALSE(Annotation_hits_point(square_stroke, {100, 100}));
+}
+
+TEST(annotation_hit_test, AnnotationHitsPoint_LineAndArrowBoundaryAndCullingAccuracy) {
+    constexpr int32_t thin_width = 2;
+    constexpr int32_t thick_width = 8;
+    constexpr int32_t diag_end = 64;
+    constexpr int32_t mid = 32;
+    constexpr int32_t far_coord = 256;
+
+    Annotation const diag_line =
+        Make_line(1, {0, 0}, {diag_end, diag_end}, thin_width, false);
+    EXPECT_TRUE(Annotation_hits_point(diag_line, {0, 0}));
+    EXPECT_TRUE(Annotation_hits_point(diag_line, {mid, mid}));
+    EXPECT_TRUE(Annotation_hits_point(diag_line, {diag_end, diag_end}));
+    // Empty corners of the diagonal's coarse bounding box must miss.
+    EXPECT_FALSE(Annotation_hits_point(diag_line, {0, diag_end}));
+    EXPECT_FALSE(Annotation_hits_point(diag_line, {diag_end, 0}));
+    EXPECT_FALSE(Annotation_hits_point(diag_line, {far_coord, far_coord}));
+
+    Annotation const arrow = Make_line(2, {10, 32}, {100, 32}, thick_width, true);
+    // Shaft center and arrow tip must hit.
+    EXPECT_TRUE(Annotation_hits_point(arrow, {10, 32}));
+    EXPECT_TRUE(Annotation_hits_point(arrow, {32, 32}));
+    EXPECT_TRUE(Annotation_hits_point(arrow, {100, 32}));
+    // Points outside shaft half-width (4 px) near the start must miss, while wider
+    // arrowhead wings near the end must still hit.
+    constexpr int32_t head_x = 80;
+    constexpr int32_t wing_y = 26;
+    constexpr int32_t miss_near_start_y = 22;
+    EXPECT_TRUE(Annotation_hits_point(arrow, {head_x, wing_y}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {20, miss_near_start_y}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {far_coord, 32}));
+}
+
+TEST(annotation_hit_test, AnnotationSelectionBounds_EmptyAndMultiSubset) {
+    std::vector<Annotation> const annotations = {
+        Make_rectangle(1, RectPx::From_ltrb(10, 10, 32, 32), 2),
+        Make_rectangle(2, RectPx::From_ltrb(64, 10, 100, 32), 2),
+        Make_rectangle(3, RectPx::From_ltrb(256, 256, 288, 288), 2),
+    };
+
+    EXPECT_FALSE(Annotation_selection_bounds(annotations, {}).has_value());
+
+    std::array<uint64_t, 2> const pair_ids = {1, 2};
+    std::optional<RectPx> const pair_bounds =
+        Annotation_selection_bounds(annotations, pair_ids);
+    ASSERT_TRUE(pair_bounds.has_value());
+    if (pair_bounds.has_value()) {
+        EXPECT_EQ(*pair_bounds, RectPx::From_ltrb(9, 9, 101, 33));
+    }
+}

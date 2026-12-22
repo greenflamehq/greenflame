@@ -60,6 +60,12 @@ class IOverlayButton {
 
     virtual void Draw_d2d(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
                           ID2D1Bitmap *glyph, ButtonDrawContext const &ctx) const = 0;
+    virtual void Draw_d2d_background(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
+                                     ButtonDrawContext const &ctx) const = 0;
+    // Caller must have set D2D1_ANTIALIAS_MODE_ALIASED before invoking.
+    virtual void Draw_d2d_glyph(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
+                                ID2D1Bitmap *glyph,
+                                ButtonDrawContext const &ctx) const = 0;
 
     [[nodiscard]] virtual core::RectPx Bounds() const = 0;
     [[nodiscard]] virtual bool Hit_test(core::PointPx pt) const = 0;
@@ -87,6 +93,11 @@ class OverlayButton final : public IOverlayButton {
 
     void Draw_d2d(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
                   ID2D1Bitmap *glyph, ButtonDrawContext const &ctx) const override;
+    void Draw_d2d_background(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
+                             ButtonDrawContext const &ctx) const override;
+    void Draw_d2d_glyph(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
+                        ID2D1Bitmap *glyph,
+                        ButtonDrawContext const &ctx) const override;
     [[nodiscard]] core::RectPx Bounds() const override;
     [[nodiscard]] bool Hit_test(core::PointPx pt) const override;
     [[nodiscard]] bool Is_hovered() const override { return hovered_; }

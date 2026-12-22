@@ -1079,3 +1079,119 @@ TEST(app_config, Normalize_ClearsUnsafeFilenamePatterns) {
     EXPECT_TRUE(config.filename_pattern_monitor.empty());
     EXPECT_EQ(config.filename_pattern_window, L"valid_${title}");
 }
+
+TEST(app_config, IsSelfTriggeredConfigWrite_MatchesIdenticalBytesOnly) {
+    EXPECT_FALSE(Is_self_triggered_config_write(std::nullopt, std::nullopt));
+    EXPECT_FALSE(Is_self_triggered_config_write(std::nullopt, "{}"));
+    EXPECT_FALSE(Is_self_triggered_config_write("{}", std::nullopt));
+    EXPECT_FALSE(Is_self_triggered_config_write("{\"ui\":{}}", "{}"));
+    EXPECT_TRUE(Is_self_triggered_config_write("{\"ui\":{}}", "{\"ui\":{}}"));
+}
+
+TEST(app_config, SpellCheckSettingsChanged_DetectsLanguageListChangesOnly) {
+    AppConfig before{};
+    AppConfig after{};
+    EXPECT_FALSE(Spell_check_settings_changed(before, after));
+
+    after.brush_size = 8;
+    after.show_balloons = false;
+    EXPECT_FALSE(Spell_check_settings_changed(before, after));
+
+    after.spell_check_languages = {L"en-US"};
+    EXPECT_TRUE(Spell_check_settings_changed(before, after));
+
+    before.spell_check_languages = {L"en-US"};
+    EXPECT_FALSE(Spell_check_settings_changed(before, after));
+
+    after.spell_check_languages = {L"en-US", L"fr-CA"};
+    EXPECT_TRUE(Spell_check_settings_changed(before, after));
+}
+
+TEST(app_config, EvaluateConfigReload_SkipsSelfTriggeredAndNoOpReloads) {
+    AppConfig current{};
+    current.brush_size = 8;
+    AppConfig reloaded = current;
+
+    // Self-triggered write with no issue transition is skipped even if in-memory
+    // state has moved ahead of what was just written.
+    reloaded.brush_size = 4;
+    ConfigReloadDecision const self_saved =
+        Evaluate_config_reload(current, false, reloaded, false, true);
+    EXPECT_FALSE(self_saved.should_apply);
+    EXPECT_FALSE(self_saved.spell_check_changed);
+    EXPECT_FALSE(self_saved.issue_recovered);
+    EXPECT_FALSE(self_saved.issue_introduced);
+
+    // External touch producing an identical normalized config with no issue change
+    // is also skipped.
+    ConfigReloadDecision const identical_external =
+        Evaluate_config_reload(current, false, current, false, false);
+    EXPECT_FALSE(identical_external.should_apply);
+    EXPECT_FALSE(identical_external.spell_check_changed);
+}
+
+TEST(app_config,
+     EvaluateConfigReload_AppliesExternalNonSpellCheckChangeWithoutRebuild) {
+    AppConfig current{};
+    current.spell_check_languages = {L"en-US"};
+    AppConfig reloaded = current;
+    reloaded.show_balloons = false;
+
+    ConfigReloadDecision const decision =
+        Evaluate_config_reload(current, false, reloaded, false, false);
+    EXPECT_TRUE(decision.should_apply);
+    EXPECT_FALSE(decision.spell_check_changed);
+    EXPECT_FALSE(decision.issue_recovered);
+    EXPECT_FALSE(decision.issue_introduced);
+}
+
+TEST(app_config, EvaluateConfigReload_AppliesSpellCheckChangeWithRebuild) {
+    AppConfig current{};
+    current.spell_check_languages = {L"en-US"};
+    AppConfig reloaded = current;
+    reloaded.spell_check_languages = {L"fr-CA"};
+
+    ConfigReloadDecision const decision =
+        Evaluate_config_reload(current, false, reloaded, false, false);
+    EXPECT_TRUE(decision.should_apply);
+    EXPECT_TRUE(decision.spell_check_changed);
+    EXPECT_FALSE(decision.issue_recovered);
+    EXPECT_FALSE(decision.issue_introduced);
+}
+
+TEST(app_config, EvaluateConfigReload_DoesNotSkipRecoveryEvenWhenBytesMatchLastSaved) {
+    AppConfig const defaults{};
+    AppConfig restored = defaults;
+    restored.spell_check_languages = {L"en-US"};
+
+    // Recovering from a broken config back to previously self-saved bytes must still
+    // apply and report recovery.
+    ConfigReloadDecision const recovered =
+        Evaluate_config_reload(defaults, true, restored, false, true);
+    EXPECT_TRUE(recovered.should_apply);
+    EXPECT_TRUE(recovered.spell_check_changed);
+    EXPECT_TRUE(recovered.issue_recovered);
+    EXPECT_FALSE(recovered.issue_introduced);
+
+    // Recovering to identical defaults must still report recovery without spell-check
+    // rebuild.
+    ConfigReloadDecision const recovered_defaults =
+        Evaluate_config_reload(defaults, true, defaults, false, false);
+    EXPECT_TRUE(recovered_defaults.should_apply);
+    EXPECT_FALSE(recovered_defaults.spell_check_changed);
+    EXPECT_TRUE(recovered_defaults.issue_recovered);
+    EXPECT_FALSE(recovered_defaults.issue_introduced);
+}
+
+TEST(app_config, EvaluateConfigReload_ReportsIssueIntroduction) {
+    AppConfig current{};
+    current.spell_check_languages = {L"en-US"};
+    AppConfig const fallback_defaults{};
+
+    ConfigReloadDecision const broken =
+        Evaluate_config_reload(current, false, fallback_defaults, true, false);
+    EXPECT_TRUE(broken.should_apply);
+    EXPECT_TRUE(broken.spell_check_changed);
+    EXPECT_FALSE(broken.issue_recovered);
+    EXPECT_TRUE(broken.issue_introduced);
+}

@@ -4,8 +4,8 @@ namespace greenflame::core {
 
 namespace {
 
-constexpr size_t kFileHeaderSize = 14;
-constexpr size_t kInfoHeaderSize = 40;
+constexpr size_t kFileHeaderSize = kBmpFileHeaderSize;
+constexpr size_t kInfoHeaderSize = kBmpInfoHeaderSize;
 constexpr uint16_t kBmpMagic = 0x4D42; // 'BM'
 
 #pragma pack(push, 1)
@@ -14,11 +14,11 @@ struct BmpFileHeader {
     uint32_t bfSize = 0;
     uint16_t bfReserved1 = 0;
     uint16_t bfReserved2 = 0;
-    uint32_t bfOffBits = kFileHeaderSize + kInfoHeaderSize;
+    uint32_t bfOffBits = static_cast<uint32_t>(kBmpHeaderSize);
 };
 
 struct BmpInfoHeader {
-    uint32_t biSize = kInfoHeaderSize;
+    uint32_t biSize = static_cast<uint32_t>(kInfoHeaderSize);
     int32_t biWidth = 0;
     int32_t biHeight = 0; // positive = bottom-up
     uint16_t biPlanes = 1;
@@ -34,42 +34,54 @@ struct BmpInfoHeader {
 
 } // namespace
 
-std::vector<uint8_t> Build_bmp_bytes(std::span<const uint8_t> pixels, int width,
-                                     int height, int row_bytes) {
+std::optional<std::array<uint8_t, kBmpHeaderSize>>
+Build_bmp_header(int width, int height, int row_bytes) noexcept {
     if (width <= 0 || height <= 0 || row_bytes <= 0) {
-        return {};
+        return std::nullopt;
     }
     int64_t const expected_row_bytes = static_cast<int64_t>(width) * 4;
     if (static_cast<int64_t>(row_bytes) != expected_row_bytes) {
-        return {};
+        return std::nullopt;
     }
     uint64_t const image_size64 =
         static_cast<uint64_t>(expected_row_bytes) * static_cast<uint64_t>(height);
-    if (image_size64 > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) -
-                           (kFileHeaderSize + kInfoHeaderSize)) {
-        return {};
-    }
-    size_t const image_size = static_cast<size_t>(image_size64);
-    if (pixels.size() < image_size) {
-        return {};
+    if (image_size64 >
+        static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) - kBmpHeaderSize) {
+        return std::nullopt;
     }
 
     BmpFileHeader file_header;
-    file_header.bfSize =
-        static_cast<uint32_t>(kFileHeaderSize + kInfoHeaderSize + image_size);
+    file_header.bfSize = static_cast<uint32_t>(kBmpHeaderSize + image_size64);
 
     BmpInfoHeader info_header;
     info_header.biWidth = width;
     info_header.biHeight = height;
-    info_header.biSizeImage = static_cast<uint32_t>(image_size);
+    info_header.biSizeImage = static_cast<uint32_t>(image_size64);
+
+    std::array<uint8_t, kBmpHeaderSize> header = {};
+    std::copy_n(reinterpret_cast<uint8_t const *>(&file_header), kFileHeaderSize,
+                header.begin());
+    std::copy_n(reinterpret_cast<uint8_t const *>(&info_header), kInfoHeaderSize,
+                header.begin() + static_cast<std::ptrdiff_t>(kFileHeaderSize));
+    return header;
+}
+
+std::vector<uint8_t> Build_bmp_bytes(std::span<const uint8_t> pixels, int width,
+                                     int height, int row_bytes) {
+    std::optional<std::array<uint8_t, kBmpHeaderSize>> const header =
+        Build_bmp_header(width, height, row_bytes);
+    if (!header.has_value()) {
+        return {};
+    }
+    size_t const image_size =
+        static_cast<size_t>(row_bytes) * static_cast<size_t>(height);
+    if (pixels.size() < image_size) {
+        return {};
+    }
 
     std::vector<uint8_t> out;
-    out.reserve(kFileHeaderSize + kInfoHeaderSize + image_size);
-    out.resize(kFileHeaderSize + kInfoHeaderSize);
-    std::copy_n(reinterpret_cast<uint8_t const *>(&file_header), kFileHeaderSize,
-                out.begin());
-    std::copy_n(reinterpret_cast<uint8_t const *>(&info_header), kInfoHeaderSize,
-                out.begin() + static_cast<std::ptrdiff_t>(kFileHeaderSize));
+    out.reserve(kBmpHeaderSize + image_size);
+    out.insert(out.end(), header->begin(), header->end());
     out.insert(out.end(), pixels.begin(),
                pixels.begin() + static_cast<std::ptrdiff_t>(image_size));
     return out;

@@ -167,18 +167,30 @@ struct D2DOverlayResources final {
     Microsoft::WRL::ComPtr<IDWriteTextFormat> text_dim;    // 12pt Segoe UI
     Microsoft::WRL::ComPtr<IDWriteTextFormat> text_center; // 36pt Segoe UI Black
     Microsoft::WRL::ComPtr<IDWriteTextFormat> text_hint;   // 16pt Segoe UI
-    // The last few texts measured for overlay labels, so a frame drawn into several
-    // per-monitor targets lays each label out once, not once per target. Cleared with
-    // the text formats it is keyed by.
+    // LRU caches for measured overlay labels and DirectWrite text box layouts so
+    // frames with multiple labels or per-monitor targets reuse layouts instead of
+    // recreating IDWriteTextLayout on every draw. Cleared with the text formats.
     struct MeasuredText final {
         IDWriteTextFormat *format = nullptr;
         std::wstring text = {};
+        uint64_t last_used = 0;
         float width = 0.f;
         float height = 0.f;
     };
-    static constexpr size_t kMeasuredTextSlots = 4;
+    struct CachedTextBoxLayout final {
+        IDWriteTextFormat *format = nullptr;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        std::wstring text = {};
+        uint64_t last_used = 0;
+        float max_width = 0.f;
+        float max_height = 0.f;
+        DWRITE_TEXT_ALIGNMENT text_align = DWRITE_TEXT_ALIGNMENT_CENTER;
+    };
+    static constexpr size_t kMeasuredTextSlots = 32;
     std::array<MeasuredText, kMeasuredTextSlots> measured_text = {};
-    size_t measured_text_next = 0;
+    std::array<CachedTextBoxLayout, kMeasuredTextSlots> text_box_layouts = {};
+    uint64_t measured_text_use_counter = 0;
+    uint64_t text_box_layout_use_counter = 0;
     Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> text_wheel_hue_brush;
     Microsoft::WRL::ComPtr<ID2D1BitmapBrush> checker_brush;
 
@@ -197,6 +209,9 @@ struct D2DOverlayResources final {
     D2DUploadStats obfuscate_uploads = {};
     D2DAnnotationBitmapMap text_bitmaps;
     D2DAnnotationBitmapMap bubble_bitmaps;
+    // Device-independent cached path geometries for committed round-tip freehand
+    // strokes; pruned when annotations are removed and cleared in Release_all().
+    D2DFreehandGeometryMap freehand_geometries;
 
     // Cached glyph outline geometry for the text cursor preview ("A").
     // Device-independent (path geometry from factory); cleared only in Release_all().
