@@ -3180,6 +3180,7 @@ void OverlayWindow::Reset_caret_blink() {
 }
 
 void OverlayWindow::Stop_caret_blink() noexcept {
+    pending_high_surrogate_ = L'\0';
     caret_blink_visible_ = true;
     caret_blink_step_qpc_ = 0;
     if (primary_hwnd_ != nullptr) {
@@ -3863,6 +3864,7 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
 #endif
 
     if (wparam == VK_ESCAPE) {
+        pending_high_surrogate_ = L'\0';
         if (obfuscate_warning_dialog_.Is_visible()) {
             Reject_obfuscate_warning();
             return 0;
@@ -3940,8 +3942,15 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
     if (had_text_edit) {
         core::TextEditController *const text_edit = controller_.Active_text_edit();
         if (text_edit == nullptr) {
+            pending_high_surrogate_ = L'\0';
             return 0;
         }
+
+        // On Windows international keyboards, AltGr sets both VK_CONTROL and
+        // VK_MENU. Exclude AltGr combos from Ctrl+key shortcuts so characters
+        // typed with AltGr pass through to WM_CHAR.
+        bool const pure_ctrl = eff_ctrl && !eff_alt;
+        bool const pure_alt = eff_alt && !eff_ctrl;
 
         auto repaint_text_draft = [&]() {
             Reset_caret_blink();
@@ -3950,7 +3959,8 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         };
 
         if (wparam == VK_RETURN) {
-            if (eff_ctrl) {
+            pending_high_surrogate_ = L'\0';
+            if (pure_ctrl) {
                 text_edit->On_text_input(L"\n");
                 repaint_text_draft();
             } else if (controller_.Commit_active_text_edit()) {
@@ -3969,53 +3979,63 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             return 0;
         }
         if (std::optional<core::TextNavigationAction> const action =
-                Text_navigation_action_for_key(wparam, eff_ctrl);
+                Text_navigation_action_for_key(wparam, pure_ctrl);
             action.has_value()) {
+            pending_high_surrogate_ = L'\0';
             text_edit->On_navigation(*action, eff_shift);
             repaint_text_draft();
             return 0;
         }
         if (wparam == VK_BACK) {
-            text_edit->On_backspace(eff_ctrl);
+            pending_high_surrogate_ = L'\0';
+            text_edit->On_backspace(pure_ctrl);
             repaint_text_draft();
             return 0;
         }
         if (wparam == VK_DELETE) {
-            text_edit->On_delete(eff_ctrl);
+            pending_high_surrogate_ = L'\0';
+            text_edit->On_delete(pure_ctrl);
             repaint_text_draft();
             return 0;
         }
         if (wparam == VK_INSERT) {
+            pending_high_surrogate_ = L'\0';
             text_edit->Toggle_insert_mode();
             repaint_text_draft();
             return 0;
         }
-        if (eff_ctrl && wparam == L'B') {
+        if (pure_ctrl && wparam == L'B') {
+            pending_high_surrogate_ = L'\0';
             text_edit->Toggle_style(core::TextStyleToggle::Bold);
             repaint_text_draft();
             return 0;
         }
-        if (eff_ctrl && wparam == L'I') {
+        if (pure_ctrl && wparam == L'I') {
+            pending_high_surrogate_ = L'\0';
             text_edit->Toggle_style(core::TextStyleToggle::Italic);
             repaint_text_draft();
             return 0;
         }
-        if (eff_ctrl && wparam == L'U') {
+        if (pure_ctrl && wparam == L'U') {
+            pending_high_surrogate_ = L'\0';
             text_edit->Toggle_style(core::TextStyleToggle::Underline);
             repaint_text_draft();
             return 0;
         }
-        if (eff_alt && eff_shift && wparam == L'5') {
+        if (pure_alt && eff_shift && wparam == L'5') {
+            pending_high_surrogate_ = L'\0';
             text_edit->Toggle_style(core::TextStyleToggle::Strikethrough);
             repaint_text_draft();
             return 0;
         }
-        if (eff_ctrl && wparam == L'A') {
+        if (pure_ctrl && wparam == L'A') {
+            pending_high_surrogate_ = L'\0';
             text_edit->On_select_all();
             repaint_text_draft();
             return 0;
         }
-        if (eff_ctrl && wparam == L'C') {
+        if (pure_ctrl && wparam == L'C') {
+            pending_high_surrogate_ = L'\0';
             std::vector<core::TextRun> const selected_runs =
                 text_edit->Copy_selected_runs();
             std::wstring const copied_text = text_edit->Copy_selected_text();
@@ -4025,7 +4045,8 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             }
             return 0;
         }
-        if (eff_ctrl && wparam == L'X') {
+        if (pure_ctrl && wparam == L'X') {
+            pending_high_surrogate_ = L'\0';
             // Capture runs before the cut removes them from the buffer.
             std::vector<core::TextRun> const cut_runs = text_edit->Copy_selected_runs();
             std::wstring const cut_text = text_edit->Cut_selected_text();
@@ -4036,8 +4057,9 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             }
             return 0;
         }
-        if (eff_ctrl && wparam == L'V') {
-            // Try CF_RTF first (highest fidelity: Greenflame→Greenflame).
+        if (pure_ctrl && wparam == L'V') {
+            pending_high_surrogate_ = L'\0';
+            // Try CF_RTF first (highest fidelity: greenflame->greenflame).
             std::string rtf_bytes;
             if (Read_clipboard_rtf(rtf_bytes)) {
                 std::vector<core::TextRun> runs = core::Decode_rtf(rtf_bytes);
@@ -4066,7 +4088,8 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             }
             return 0;
         }
-        if (eff_ctrl && wparam == L'Z') {
+        if (pure_ctrl && wparam == L'Z') {
+            pending_high_surrogate_ = L'\0';
             if (eff_shift) {
                 text_edit->Redo();
             } else {
@@ -4210,19 +4233,48 @@ LRESULT OverlayWindow::On_key_up(HWND hwnd, WPARAM wparam, LPARAM lparam) {
 LRESULT OverlayWindow::On_char(WPARAM wparam) {
     core::TextEditController *const text_edit = controller_.Active_text_edit();
     if (text_edit == nullptr) {
+        pending_high_surrogate_ = L'\0';
         return 0;
     }
 
     // Ctrl+letter accelerators can still generate WM_CHAR (for example Ctrl+I as
-    // tab). The shortcut is already handled in WM_KEYDOWN, so suppress the char.
+    // tab). Allow AltGr (which sets both VK_CONTROL and VK_MENU on Windows
+    // international keyboards), and suppress plain Ctrl or plain Alt.
     bool const ctrl_down = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool const alt_down = (GetKeyState(VK_MENU) & 0x8000) != 0;
-    if (ctrl_down || alt_down) {
+    if (ctrl_down != alt_down) {
+        pending_high_surrogate_ = L'\0';
         return 0;
     }
 
+    constexpr wchar_t high_surrogate_min = 0xD800;
+    constexpr wchar_t high_surrogate_max = 0xDBFF;
+    constexpr wchar_t low_surrogate_min = 0xDC00;
+    constexpr wchar_t low_surrogate_max = 0xDFFF;
+    constexpr wchar_t ascii_del = 0x007F;
+
     wchar_t const code_unit = static_cast<wchar_t>(wparam);
-    if (code_unit < 32 && code_unit != L'\t') {
+    if (code_unit >= high_surrogate_min && code_unit <= high_surrogate_max) {
+        pending_high_surrogate_ = code_unit;
+        return 0;
+    }
+    if (code_unit >= low_surrogate_min && code_unit <= low_surrogate_max) {
+        if (pending_high_surrogate_ == L'\0') {
+            return 0;
+        }
+        std::array<wchar_t, 2> const pair = {{pending_high_surrogate_, code_unit}};
+        pending_high_surrogate_ = L'\0';
+        text_edit->On_text_input(
+            std::wstring_view(pair.data(), static_cast<size_t>(pair.size())));
+        Reset_caret_blink();
+        Request_repaint();
+        return 0;
+    }
+
+    pending_high_surrogate_ = L'\0';
+
+    if ((code_unit < 32 && (code_unit != L'\t' || ctrl_down || alt_down)) ||
+        code_unit == ascii_del) {
         return 0;
     }
 
@@ -4235,6 +4287,7 @@ LRESULT OverlayWindow::On_char(WPARAM wparam) {
 }
 
 LRESULT OverlayWindow::On_l_button_down() {
+    pending_high_surrogate_ = L'\0';
     if (resources_ == nullptr || !resources_->Active_display_capture().Is_valid()) {
         return 0;
     }
@@ -4572,6 +4625,7 @@ LRESULT OverlayWindow::On_mouse_wheel(WPARAM wparam) {
 }
 
 LRESULT OverlayWindow::On_l_button_dbl_clk() {
+    pending_high_surrogate_ = L'\0';
     // The window class has CS_DBLCLKS, so a fast second click arrives here. With a
     // tool armed it starts a new stroke or shape like any press. A click on overlay UI
     // (a toolbar button, the warning dialog, the wheel, help) is a press too, and so
@@ -4738,6 +4792,7 @@ LRESULT OverlayWindow::On_l_button_up() {
 }
 
 LRESULT OverlayWindow::On_r_button_down() {
+    pending_high_surrogate_ = L'\0';
     if (resources_ == nullptr || !resources_->Active_display_capture().Is_valid()) {
         return 0;
     }
@@ -4862,9 +4917,14 @@ LRESULT OverlayWindow::Wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
     case WM_MOUSEACTIVATE:
         return On_mouse_activate(hwnd, wparam, lparam);
     case WM_ACTIVATEAPP:
+        pending_high_surrogate_ = L'\0';
         if (wparam != FALSE) {
             Reassert_topmost();
         }
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    case WM_KILLFOCUS:
+    case WM_SETFOCUS:
+        pending_high_surrogate_ = L'\0';
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     case WM_DISPLAYCHANGE:
         Check_layout_still_matches(/*recheck_monitors=*/true);
@@ -5767,6 +5827,7 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
 }
 
 LRESULT OverlayWindow::On_destroy() {
+    pending_high_surrogate_ = L'\0';
     Shutdown_wgc_preview_worker();
     Clear_transient_center_label(false);
     Stop_caret_blink();

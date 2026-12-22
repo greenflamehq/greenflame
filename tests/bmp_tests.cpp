@@ -42,6 +42,17 @@ TEST(bmp, Build_bmp_bytes_InvalidInput_ReturnsEmpty) {
     EXPECT_TRUE(Build_bmp_bytes(small, 10, 10, 40).empty()); // buffer too small
 }
 
+TEST(bmp, Build_bmp_bytes_RejectsPaddedUnderSizedAndOverflowingStride) {
+    std::vector<uint8_t> const buf(32, 0x80);
+    // Padded stride (row_bytes > width * 4) is invalid for packed 32bpp BMP.
+    EXPECT_TRUE(Build_bmp_bytes(buf, 2, 2, 16).empty());
+    // Under-stride (row_bytes < width * 4).
+    EXPECT_TRUE(Build_bmp_bytes(buf, 2, 2, 4).empty());
+    // Signed int32 overflow in width * 4.
+    int const overflowing_width = std::numeric_limits<int>::max() / 2;
+    EXPECT_TRUE(Build_bmp_bytes(buf, overflowing_width, 1, 4).empty());
+}
+
 namespace {
 
 constexpr int kDiffWidth = 3;

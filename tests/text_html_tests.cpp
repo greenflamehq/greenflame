@@ -648,3 +648,53 @@ TEST(text_html, Encode_NonBmpCharacter_RoundTrips) {
     ASSERT_EQ(decoded.size(), 1u);
     EXPECT_EQ(decoded[0].text, emoji);
 }
+
+TEST(text_html, Decode_HugeNumericFontWeight_SaturatesWithoutOverflow) {
+    auto const bold_runs = Decode_html_clipboard(
+        "<span style=\"font-weight:99999999999999999999\">Huge</span>");
+    ASSERT_TRUE(Runs_equal(bold_runs, {Bold(L"Huge")}));
+
+    auto const negative_runs =
+        Decode_html_clipboard("<span style=\"font-weight:-700\">Neg</span>");
+    ASSERT_TRUE(Runs_equal(negative_runs, {Plain(L"Neg")}));
+}
+
+TEST(text_html, Decode_NumericEntity_RejectsWraparoundOutOfRangeSurrogatesAndNul) {
+    // 0x100000041 and 4294967361 (2^32 + 65) must not wrap modulo 2^32 to 'A'.
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#x100000041;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#4294967361;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#x110000;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#1114112;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#xD800;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#55296;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#xDFFF;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#x;")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#xZZ;")), L"\uFFFD");
+
+    // NUL numeric references are dropped without truncating surrounding text.
+    EXPECT_EQ(All_text(Decode_html_clipboard("A&#0;B&#x0;C")), L"ABC");
+
+    // Maximum valid Unicode scalar value (U+10FFFF) encodes to a valid surrogate pair.
+    std::wstring const max_scalar = {static_cast<wchar_t>(0xDBFF),
+                                     static_cast<wchar_t>(0xDFFF)};
+    EXPECT_EQ(All_text(Decode_html_clipboard("&#x10FFFF;")), max_scalar);
+}
+
+TEST(text_html, Decode_Utf8_RejectsOverlongSurrogatesOutOfRangeAndNul) {
+    // 3-byte overlong '/' (0x2F) and NUL (0x00).
+    EXPECT_EQ(All_text(Decode_html_clipboard("\xE0\x80\xAF")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("\xE0\x80\x80")), L"\uFFFD");
+
+    // 3-byte UTF-8 encoded UTF-16 surrogates (U+D800 and U+DFFF).
+    EXPECT_EQ(All_text(Decode_html_clipboard("\xED\xA0\x80")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("\xED\xBF\xBF")), L"\uFFFD");
+
+    // 4-byte overlong '/' and out-of-range U+110000.
+    EXPECT_EQ(All_text(Decode_html_clipboard("\xF0\x80\x80\xAF")), L"\uFFFD");
+    EXPECT_EQ(All_text(Decode_html_clipboard("\xF4\x90\x80\x80")), L"\uFFFD");
+
+    // Raw embedded NUL byte is stripped.
+    constexpr char raw_nul_html[] = "A\0B";
+    std::string_view const raw_view(raw_nul_html, sizeof(raw_nul_html) - 1u);
+    EXPECT_EQ(All_text(Decode_html_clipboard(raw_view)), L"AB");
+}

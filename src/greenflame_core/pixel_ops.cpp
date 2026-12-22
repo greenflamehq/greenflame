@@ -40,22 +40,29 @@ constexpr uint8_t Colorref_blue(COLORREF color) noexcept {
     return static_cast<uint8_t>((blended + kAlphaBlendRoundBias) / 255u);
 }
 
+[[nodiscard]] bool Buffer_inputs_are_valid(size_t buffer_size, int width, int height,
+                                           int row_bytes) noexcept {
+    if (width <= 0 || height <= 0 || row_bytes <= 0) {
+        return false;
+    }
+    int64_t const min_row_bytes = static_cast<int64_t>(width) * 4;
+    if (static_cast<int64_t>(row_bytes) < min_row_bytes) {
+        return false;
+    }
+    size_t const stride = static_cast<size_t>(row_bytes);
+    size_t const height_u = static_cast<size_t>(height);
+    if (height_u > std::numeric_limits<size_t>::max() / stride) {
+        return false;
+    }
+    return buffer_size >= stride * height_u;
+}
+
 [[nodiscard]] bool Layer_inputs_are_valid(std::span<uint8_t> pixels, int width,
                                           int height, int row_bytes,
                                           std::span<const uint8_t> layer_pixels,
                                           int layer_row_bytes) noexcept {
-    if (width <= 0 || height <= 0 || row_bytes <= 0 || layer_row_bytes <= 0) {
-        return false;
-    }
-    if (row_bytes < width * 4 || layer_row_bytes < width * 4) {
-        return false;
-    }
-
-    size_t const dest_required =
-        static_cast<size_t>(row_bytes) * static_cast<size_t>(height);
-    size_t const layer_required =
-        static_cast<size_t>(layer_row_bytes) * static_cast<size_t>(height);
-    return pixels.size() >= dest_required && layer_pixels.size() >= layer_required;
+    return Buffer_inputs_are_valid(pixels.size(), width, height, row_bytes) &&
+           Buffer_inputs_are_valid(layer_pixels.size(), width, height, layer_row_bytes);
 }
 
 [[nodiscard]] bool Bitmap_inputs_are_valid(std::span<uint8_t> pixels, int width,
@@ -63,19 +70,9 @@ constexpr uint8_t Colorref_blue(COLORREF color) noexcept {
                                            std::span<const uint8_t> layer_pixels,
                                            int layer_width, int layer_height,
                                            int layer_row_bytes) noexcept {
-    if (width <= 0 || height <= 0 || row_bytes <= 0 || layer_width <= 0 ||
-        layer_height <= 0 || layer_row_bytes <= 0) {
-        return false;
-    }
-    if (row_bytes < width * 4 || layer_row_bytes < layer_width * 4) {
-        return false;
-    }
-
-    size_t const dest_required =
-        static_cast<size_t>(row_bytes) * static_cast<size_t>(height);
-    size_t const layer_required =
-        static_cast<size_t>(layer_row_bytes) * static_cast<size_t>(layer_height);
-    return pixels.size() >= dest_required && layer_pixels.size() >= layer_required;
+    return Buffer_inputs_are_valid(pixels.size(), width, height, row_bytes) &&
+           Buffer_inputs_are_valid(layer_pixels.size(), layer_width, layer_height,
+                                   layer_row_bytes);
 }
 
 template <typename BlendPixelFn>
@@ -181,7 +178,9 @@ void Force_alpha_opaque(std::span<uint8_t> bgra_pixels) noexcept {
 
 void Dim_pixels_outside_rect(std::span<uint8_t> pixels, int width, int height,
                              int row_bytes, RectPx selection) noexcept {
-    if (width <= 0 || height <= 0 || row_bytes <= 0) return;
+    if (!Buffer_inputs_are_valid(pixels.size(), width, height, row_bytes)) {
+        return;
+    }
     for (int y = 0; y < height; ++y) {
         size_t const row_offset =
             static_cast<size_t>(y) * static_cast<size_t>(row_bytes);
@@ -203,7 +202,10 @@ void Dim_pixels_outside_rect(std::span<uint8_t> pixels, int width, int height,
 void Blend_rect_onto_pixels(std::span<uint8_t> pixels, int width, int height,
                             int row_bytes, RectPx rect, COLORREF color,
                             uint8_t alpha) noexcept {
-    if (width <= 0 || height <= 0 || row_bytes <= 0 || alpha == 0) return;
+    if (alpha == 0 ||
+        !Buffer_inputs_are_valid(pixels.size(), width, height, row_bytes)) {
+        return;
+    }
     float const a = static_cast<float>(alpha) / kColorChannelMaxF;
     float const ia = 1.f - a;
     int const r = Colorref_red(color);

@@ -17,7 +17,7 @@ static_assert(static_cast<uint64_t>(kObfuscateMaxBlockSize) * kObfuscateMaxBlock
 
 [[nodiscard]] size_t Pixel_offset(int32_t x, int32_t y, int32_t row_bytes) noexcept {
     return static_cast<size_t>(y) * static_cast<size_t>(row_bytes) +
-           static_cast<size_t>(x * kChannelsPerPixel);
+           static_cast<size_t>(x) * static_cast<size_t>(kChannelsPerPixel);
 }
 
 struct BlurScratch {

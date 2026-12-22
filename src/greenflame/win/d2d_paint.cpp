@@ -672,21 +672,40 @@ Ensure_draft_text_cache(D2DOverlayResources &res,
                 SUCCEEDED(path->Open(sink.GetAddressOf()))) {
                 float const origin_x = static_cast<float>(annotation.origin.x);
                 float const origin_y = static_cast<float>(annotation.origin.y);
+                size_t total_text_length = 0;
+                for (core::TextRun const &run : cache.runs) {
+                    total_text_length += run.text.size();
+                }
+                int32_t const text_length = static_cast<int32_t>(std::min<size_t>(
+                    total_text_length,
+                    static_cast<size_t>(std::numeric_limits<int32_t>::max())));
                 std::vector<DWRITE_HIT_TEST_METRICS> metrics(
                     kSpellSquiggleHitTestInitialCapacity);
                 bool any_figure = false;
                 for (core::SpellError const &error : spell_errors) {
-                    if (error.length_utf16 <= 0) {
+                    if (error.length_utf16 <= 0 || error.start_utf16 >= text_length) {
                         continue;
                     }
-                    auto const err_start = static_cast<UINT32>(error.start_utf16);
-                    auto const err_length = static_cast<UINT32>(error.length_utf16);
+                    int32_t const clamped_start =
+                        std::clamp(error.start_utf16, 0, text_length);
+                    int64_t const raw_end = static_cast<int64_t>(error.start_utf16) +
+                                            static_cast<int64_t>(error.length_utf16);
+                    int32_t const clamped_end = static_cast<int32_t>(
+                        std::clamp<int64_t>(raw_end, clamped_start, text_length));
+                    int32_t const clamped_length = clamped_end - clamped_start;
+                    if (clamped_length <= 0) {
+                        continue;
+                    }
+                    auto const err_start = static_cast<UINT32>(clamped_start);
+                    auto const err_length = static_cast<UINT32>(clamped_length);
                     UINT32 actual_count = 0;
                     HRESULT hr = cache.layout->HitTestTextRange(
                         err_start, err_length, origin_x, origin_y, metrics.data(),
                         static_cast<UINT32>(metrics.size()), &actual_count);
-                    if (hr == E_NOT_SUFFICIENT_BUFFER) {
-                        metrics.resize(actual_count);
+                    if (hr == E_NOT_SUFFICIENT_BUFFER && actual_count > 0) {
+                        if (actual_count > metrics.size()) {
+                            metrics.resize(actual_count);
+                        }
                         hr = cache.layout->HitTestTextRange(
                             err_start, err_length, origin_x, origin_y, metrics.data(),
                             static_cast<UINT32>(metrics.size()), &actual_count);
@@ -694,7 +713,9 @@ Ensure_draft_text_cache(D2DOverlayResources &res,
                     if (FAILED(hr)) {
                         continue;
                     }
-                    for (UINT32 i = 0; i < actual_count; ++i) {
+                    size_t const metric_count =
+                        std::min<size_t>(actual_count, metrics.size());
+                    for (size_t i = 0; i < metric_count; ++i) {
                         DWRITE_HIT_TEST_METRICS const &m = metrics[i];
                         float const y_base = m.top + m.height;
                         float const x_end = m.left + m.width;
@@ -3241,7 +3262,7 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     bool const show_cursor_guides = input.final_selection.Is_empty() &&
                                     !input.handle_dragging && !input.move_dragging &&
                                     !input.modifier_preview;
-    if (show_cursor_guides) {
+    if (show_cursor_guides && vd_width > 0 && vd_height > 0) {
         core::PointPx const raw_guide_point =
             input.dragging && input.selection_drag_corner_guide_px.has_value()
                 ? *input.selection_drag_corner_guide_px
@@ -3250,16 +3271,13 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             std::clamp(raw_guide_point.x, 0, vd_width - 1),
             std::clamp(raw_guide_point.y, 0, vd_height - 1),
         };
-        if (guide_point.x >= 0 && guide_point.x < vd_width && guide_point.y >= 0 &&
-            guide_point.y < vd_height) {
-            if (!input.dragging) {
-                Draw_crosshair(rt, res, input.cursor_client_px, vd_width, vd_height);
-                Draw_coord_tooltip(rt, res, input.cursor_client_px,
-                                   input.monitor_rects_client, vd_width, vd_height);
-            }
-            Draw_magnifier(rt, res, guide_point, input.monitor_rects_client, vd_width,
-                           vd_height);
+        if (!input.dragging) {
+            Draw_crosshair(rt, res, input.cursor_client_px, vd_width, vd_height);
+            Draw_coord_tooltip(rt, res, input.cursor_client_px,
+                               input.monitor_rects_client, vd_width, vd_height);
         }
+        Draw_magnifier(rt, res, guide_point, input.monitor_rects_client, vd_width,
+                       vd_height);
     }
 
     // Border highlight (hovered selection handle edge).

@@ -300,10 +300,12 @@ Build_placeholder_layout(IDWriteFactory *factory,
 [[nodiscard]] int32_t
 Insertion_offset_from_hit_test(DWRITE_HIT_TEST_METRICS const &metrics,
                                BOOL trailing_hit, int32_t text_length) noexcept {
-    int32_t const trailing_delta =
-        trailing_hit != FALSE ? static_cast<int32_t>(metrics.length) : 0;
-    return std::clamp(static_cast<int32_t>(metrics.textPosition) + trailing_delta, 0,
-                      text_length);
+    uint64_t const raw_offset =
+        static_cast<uint64_t>(metrics.textPosition) +
+        (trailing_hit != FALSE ? static_cast<uint64_t>(metrics.length) : 0ull);
+    uint64_t const clamped_max =
+        text_length > 0 ? static_cast<uint64_t>(text_length) : 0ull;
+    return static_cast<int32_t>(std::min(raw_offset, clamped_max));
 }
 
 } // namespace
@@ -435,10 +437,12 @@ D2DTextLayoutEngine::Build_draft_layout(core::TextDraftBuffer const &buf,
             metrics.widthIncludingTrailingWhitespace, metrics.height);
     }
 
-    int32_t const selection_start =
-        std::min(buf.selection.anchor_utf16, buf.selection.active_utf16);
-    int32_t const selection_end =
-        std::max(buf.selection.anchor_utf16, buf.selection.active_utf16);
+    int32_t const clamped_anchor =
+        std::clamp(buf.selection.anchor_utf16, 0, text_length);
+    int32_t const clamped_active =
+        std::clamp(buf.selection.active_utf16, 0, text_length);
+    int32_t const selection_start = std::min(clamped_anchor, clamped_active);
+    int32_t const selection_end = std::max(clamped_anchor, clamped_active);
     if (selection_start < selection_end) {
         UINT32 actual_count = 0;
         (void)layout->HitTestTextRange(
@@ -452,8 +456,9 @@ D2DTextLayoutEngine::Build_draft_layout(core::TextDraftBuffer const &buf,
                     static_cast<UINT32>(selection_start),
                     static_cast<UINT32>(selection_end - selection_start),
                     static_cast<float>(origin.x), static_cast<float>(origin.y),
-                    hit_metrics.data(), actual_count, &actual_count))) {
-                hit_metrics.resize(actual_count);
+                    hit_metrics.data(), static_cast<UINT32>(hit_metrics.size()),
+                    &actual_count))) {
+                hit_metrics.resize(std::min<size_t>(actual_count, hit_metrics.size()));
                 result.selection_rects.reserve(hit_metrics.size());
                 for (DWRITE_HIT_TEST_METRICS const &metric : hit_metrics) {
                     if (metric.width <= 0.0f || metric.height <= 0.0f) {
@@ -469,23 +474,35 @@ D2DTextLayoutEngine::Build_draft_layout(core::TextDraftBuffer const &buf,
     float caret_x = 0.0f;
     float caret_y = 0.0f;
     DWRITE_HIT_TEST_METRICS caret_metrics{};
-    if (SUCCEEDED(layout->HitTestTextPosition(
-            static_cast<UINT32>(std::clamp(buf.selection.active_utf16, 0, text_length)),
-            FALSE, &caret_x, &caret_y, &caret_metrics))) {
+    if (SUCCEEDED(layout->HitTestTextPosition(static_cast<UINT32>(clamped_active),
+                                              FALSE, &caret_x, &caret_y,
+                                              &caret_metrics))) {
         result.caret_rect =
             Caret_rect_from_hit_metrics(origin, caret_x, caret_y, caret_metrics, 1);
         result.preferred_x_px = Round_to_int(caret_x);
 
         int32_t overwrite_width = 1;
-        int32_t const active_offset =
-            std::clamp(buf.selection.active_utf16, 0, text_length);
-        if (active_offset < static_cast<int32_t>(flattened_text.size()) &&
-            flattened_text[static_cast<size_t>(active_offset)] != L'\n') {
+        size_t const active_index = static_cast<size_t>(clamped_active);
+        if (active_index < flattened_text.size() &&
+            flattened_text[active_index] != L'\n') {
+            int32_t step = 1;
+            if (active_index + 1u < flattened_text.size()) {
+                constexpr wchar_t high_surrogate_min = 0xD800;
+                constexpr wchar_t high_surrogate_max = 0xDBFF;
+                constexpr wchar_t low_surrogate_min = 0xDC00;
+                constexpr wchar_t low_surrogate_max = 0xDFFF;
+                wchar_t const first = flattened_text[active_index];
+                wchar_t const second = flattened_text[active_index + 1u];
+                if (first >= high_surrogate_min && first <= high_surrogate_max &&
+                    second >= low_surrogate_min && second <= low_surrogate_max) {
+                    step = 2;
+                }
+            }
             float next_x = caret_x;
             float next_y = caret_y;
             DWRITE_HIT_TEST_METRICS next_metrics{};
             if (SUCCEEDED(layout->HitTestTextPosition(
-                    static_cast<UINT32>(active_offset + 1), FALSE, &next_x, &next_y,
+                    static_cast<UINT32>(clamped_active + step), FALSE, &next_x, &next_y,
                     &next_metrics))) {
                 overwrite_width = std::max(1, Round_to_int(next_x - caret_x));
             } else {
@@ -555,10 +572,15 @@ int32_t D2DTextLayoutEngine::Move_vertical(core::TextDraftBuffer const &buf,
     }
 
     std::vector<DWRITE_LINE_METRICS> line_metrics(line_count);
-    if (FAILED(layout->GetLineMetrics(line_metrics.data(), line_count, &line_count))) {
+    if (FAILED(layout->GetLineMetrics(line_metrics.data(),
+                                      static_cast<UINT32>(line_metrics.size()),
+                                      &line_count))) {
         return std::clamp(offset, 0, text_length);
     }
-    line_metrics.resize(line_count);
+    line_metrics.resize(std::min<size_t>(line_count, line_metrics.size()));
+    if (line_metrics.empty()) {
+        return std::clamp(offset, 0, text_length);
+    }
 
     std::vector<float> line_tops(line_metrics.size(), 0.0f);
     float current_top = 0.0f;

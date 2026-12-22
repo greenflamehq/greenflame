@@ -56,6 +56,63 @@ Collapse_runs(std::span<const StyledCodeUnit> code_units) {
     return std::clamp(offset, 0, static_cast<int32_t>(text.size()));
 }
 
+constexpr wchar_t kHighSurrogateMin = 0xD800;
+constexpr wchar_t kHighSurrogateMax = 0xDBFF;
+constexpr wchar_t kLowSurrogateMin = 0xDC00;
+constexpr wchar_t kLowSurrogateMax = 0xDFFF;
+
+[[nodiscard]] bool Is_high_surrogate(wchar_t ch) noexcept {
+    return ch >= kHighSurrogateMin && ch <= kHighSurrogateMax;
+}
+
+[[nodiscard]] bool Is_low_surrogate(wchar_t ch) noexcept {
+    return ch >= kLowSurrogateMin && ch <= kLowSurrogateMax;
+}
+
+[[nodiscard]] bool Is_inside_surrogate_pair(std::wstring_view text,
+                                            int32_t offset) noexcept {
+    return offset > 0 && offset < static_cast<int32_t>(text.size()) &&
+           Is_high_surrogate(text[static_cast<size_t>(offset - 1)]) &&
+           Is_low_surrogate(text[static_cast<size_t>(offset)]);
+}
+
+[[nodiscard]] int32_t
+Snap_offset_to_codepoint_boundary(std::wstring_view text, int32_t offset,
+                                  bool bias_right = false) noexcept {
+    int32_t const clamped = Clamp_offset(text, offset);
+    if (!Is_inside_surrogate_pair(text, clamped)) {
+        return clamped;
+    }
+    return bias_right ? clamped + 1 : clamped - 1;
+}
+
+[[nodiscard]] int32_t Step_offset_left(std::wstring_view text,
+                                       int32_t offset) noexcept {
+    int32_t pos = Clamp_offset(text, offset);
+    if (pos == 0) {
+        return 0;
+    }
+    --pos;
+    if (Is_inside_surrogate_pair(text, pos)) {
+        --pos;
+    }
+    return pos;
+}
+
+[[nodiscard]] int32_t Step_offset_right(std::wstring_view text,
+                                        int32_t offset) noexcept {
+    int32_t const text_length = static_cast<int32_t>(text.size());
+    int32_t pos = Clamp_offset(text, offset);
+    if (pos >= text_length) {
+        return text_length;
+    }
+    ++pos;
+    if (Is_inside_surrogate_pair(text, pos)) {
+        ++pos;
+    }
+    return pos;
+}
+
 [[nodiscard]] int32_t Selection_start(TextSelection const &selection) noexcept {
     return std::min(selection.anchor_utf16, selection.active_utf16);
 }
@@ -242,17 +299,19 @@ void TextEditController::On_navigation(TextNavigationAction action,
     if (!collapsed_selection) {
         switch (action) {
         case TextNavigationAction::Left:
-            next_offset = std::max(0, caret - 1);
+            next_offset = Step_offset_left(text, caret);
             break;
         case TextNavigationAction::Right:
-            next_offset = std::min(text_length, caret + 1);
+            next_offset = Step_offset_right(text, caret);
             break;
         case TextNavigationAction::Up:
-            next_offset = Move_vertical(caret, -1);
+            next_offset =
+                Snap_offset_to_codepoint_boundary(text, Move_vertical(caret, -1));
             preserve_preferred_x = true;
             break;
         case TextNavigationAction::Down:
-            next_offset = Move_vertical(caret, 1);
+            next_offset =
+                Snap_offset_to_codepoint_boundary(text, Move_vertical(caret, 1));
             preserve_preferred_x = true;
             break;
         case TextNavigationAction::Home:
@@ -270,10 +329,12 @@ void TextEditController::On_navigation(TextNavigationAction action,
             next_offset = text_length;
             break;
         case TextNavigationAction::WordLeft:
-            next_offset = Find_word_left(text, caret);
+            next_offset =
+                Snap_offset_to_codepoint_boundary(text, Find_word_left(text, caret));
             break;
         case TextNavigationAction::WordRight:
-            next_offset = Find_word_right(text, caret);
+            next_offset = Snap_offset_to_codepoint_boundary(
+                text, Find_word_right(text, caret), true);
             break;
         }
     }
@@ -306,7 +367,10 @@ void TextEditController::On_backspace(bool by_word) {
     if (!Has_selection(buffer_.selection)) {
         int32_t const caret = Clamp_offset(text, buffer_.selection.active_utf16);
         int32_t const delete_end = caret;
-        delete_start = by_word ? Find_word_left(text, caret) : std::max(0, caret - 1);
+        delete_start =
+            by_word
+                ? Snap_offset_to_codepoint_boundary(text, Find_word_left(text, caret))
+                : Step_offset_left(text, caret);
         if (delete_start == delete_end) {
             return;
         }
@@ -326,9 +390,10 @@ void TextEditController::On_delete(bool by_word) {
     int32_t delete_start = Selection_start(buffer_.selection);
     if (!Has_selection(buffer_.selection)) {
         int32_t const caret = Clamp_offset(text, buffer_.selection.active_utf16);
-        int32_t const delete_end =
-            by_word ? Find_word_right(text, caret)
-                    : std::min(static_cast<int32_t>(text.size()), caret + 1);
+        int32_t const delete_end = by_word
+                                       ? Snap_offset_to_codepoint_boundary(
+                                             text, Find_word_right(text, caret), true)
+                                       : Step_offset_right(text, caret);
         delete_start = caret;
         if (delete_start == delete_end) {
             return;
@@ -592,12 +657,18 @@ void TextEditController::Refresh_preferred_x_from_layout() noexcept {
 }
 
 void TextEditController::Push_snapshot_if_changed() {
-    if (!history_.empty() && history_[history_index_].buffer == buffer_) {
-        return;
+    if (!history_.empty()) {
+        if (history_[history_index_].buffer == buffer_) {
+            return;
+        }
+        history_.resize(history_index_ + 1);
     }
-
-    history_.resize(history_index_ + 1);
     history_.push_back(TextDraftSnapshot{buffer_});
+    if (history_.size() > kMaxTextEditHistoryEntries) {
+        size_t const excess = history_.size() - kMaxTextEditHistoryEntries;
+        history_.erase(history_.begin(),
+                       history_.begin() + static_cast<std::ptrdiff_t>(excess));
+    }
     history_index_ = history_.size() - 1;
 }
 
@@ -636,11 +707,27 @@ void TextEditController::Replace_selection_with_text(std::wstring_view text,
         result.insert(result.end(), code_units.begin(),
                       code_units.begin() + static_cast<std::ptrdiff_t>(insert_offset));
         size_t read_pos = static_cast<size_t>(insert_offset);
-        for (wchar_t const code_unit : text) {
-            result.push_back(StyledCodeUnit{code_unit, buffer_.typing_style.flags});
+        for (size_t i = 0; i < text.size();) {
+            wchar_t const code_unit = text[i];
+            size_t input_step = 1;
+            if (Is_high_surrogate(code_unit) && i + 1 < text.size() &&
+                Is_low_surrogate(text[i + 1])) {
+                input_step = 2;
+            }
+            for (size_t k = 0; k < input_step; ++k) {
+                result.push_back(
+                    StyledCodeUnit{text[i + k], buffer_.typing_style.flags});
+            }
+            i += input_step;
             if (code_unit != L'\n' && read_pos < code_units.size() &&
                 code_units[read_pos].code_unit != L'\n') {
-                ++read_pos;
+                size_t const overwrite_step =
+                    (read_pos + 1 < code_units.size() &&
+                     Is_high_surrogate(code_units[read_pos].code_unit) &&
+                     Is_low_surrogate(code_units[read_pos + 1].code_unit))
+                        ? 2u
+                        : 1u;
+                read_pos += overwrite_step;
             }
         }
         insert_offset = static_cast<int32_t>(result.size());
@@ -682,8 +769,9 @@ int32_t TextEditController::Hit_test_offset(PointPx cursor) const {
     if (layout_engine_ == nullptr) {
         return 0;
     }
-    return std::clamp(layout_engine_->Hit_test_point(buffer_, origin_, cursor), 0,
-                      Current_text_length());
+    std::wstring const text = Flatten_text(buffer_.runs);
+    return Snap_offset_to_codepoint_boundary(
+        text, layout_engine_->Hit_test_point(buffer_, origin_, cursor));
 }
 
 void TextEditController::Sync_typing_style_to_cursor() {

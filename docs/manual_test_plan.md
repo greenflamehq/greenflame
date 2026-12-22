@@ -1784,6 +1784,37 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Bold, italic, underline, and strikethrough are visible in Google Docs using its default font.
   - No extra formatting (no colored text, no unexpected font size change).
 
+### GF-MAN-TXT-INPUT-001 - AltGr Characters In Overlay Text Tool
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Setup: An international keyboard layout that uses `AltGr` (`Right Alt`) for printable characters (for example US-International, German, or French).
+- Steps:
+  1. Start an interactive capture, create a selection, arm the Text tool, and click to open a text draft.
+  2. Type several `AltGr` characters, including combinations whose base keys match editor shortcuts (for example `AltGr + A`, `AltGr + C`, `AltGr + I`, `AltGr + U`, `AltGr + Z` on US-International, or `AltGr + Q` for `@` and `AltGr + E` for `€` on German).
+  3. While still in the text draft, verify normal `Left Ctrl + B`, `Left Ctrl + I`, `Left Ctrl + A`, and `Left Ctrl + Z` shortcuts still work.
+- Expected:
+  - Every `AltGr` combination inserts its expected character into the text draft.
+  - `AltGr` combinations do not trigger Ctrl shortcuts (no unintended select-all, copy, italic/underline toggle, paste, or undo).
+  - Plain `Ctrl + letter` shortcuts continue to work normally without `AltGr`.
+
+### GF-MAN-TXT-INPUT-002 - Emoji And Surrogate Pair Input In Overlay Text Tool
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Start an interactive capture, create a selection, arm the Text tool, and open a text draft.
+  2. Type `a`, press `Win + .` to open the Windows emoji picker, insert a supplementary-plane emoji (for example `😀`), and type `b`.
+  3. Move the caret across the emoji with `Left` and `Right` arrow keys.
+  4. Select the emoji with `Shift + Left` and `Shift + Right`, then copy and paste it.
+  5. Place the caret after the emoji and press `Backspace` once; undo with `Ctrl + Z`, then place the caret before the emoji and press `Delete` once.
+  6. Commit the annotation with `Enter` and verify the rendered result.
+- Expected:
+  - The emoji renders cleanly as a single character between `a` and `b` with no replacement boxes or garbled halves.
+  - `Left`, `Right`, `Shift + Left`, and `Shift + Right` step over the entire emoji atomically without splitting its UTF-16 surrogate pair.
+  - A single `Backspace` or `Delete` removes the entire emoji at once.
+  - Committing renders the emoji cleanly in the final annotation.
+
 ## Output, Clipboard, And Notifications
 
 ### GF-MAN-OUT-001 - Copy Selection To Clipboard

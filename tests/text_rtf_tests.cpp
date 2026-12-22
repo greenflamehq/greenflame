@@ -384,3 +384,68 @@ TEST(text_rtf, Decode_StrikedVariantAndUnknownSingleCharEscape) {
     EXPECT_FALSE(runs.back().flags.strikethrough);
     EXPECT_EQ(runs.back().text, L"plain");
 }
+
+TEST(text_rtf, Decode_UcOverflow_SaturatesWithoutWraparound) {
+    // 2500 * 999999 > INT32_MAX; skip_pending must saturate instead of overflowing.
+    constexpr size_t repeat_count = 2500;
+    std::string rtf = "{\\rtf1\\uc999999 ";
+    for (size_t i = 0; i < repeat_count; ++i) {
+        rtf += "\\u65 ";
+    }
+    rtf += "skipped_tail}";
+
+    std::vector<TextRun> const runs = Decode_rtf(rtf);
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(runs[0].text, std::wstring(repeat_count, L'A'));
+}
+
+TEST(text_rtf, Decode_NegativeUc_ClampedToZero) {
+    std::vector<TextRun> const runs = Decode_rtf("{\\rtf1\\uc-5 \\u233?e}");
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(runs[0].text, L"\u00E9?e");
+}
+
+TEST(text_rtf, Decode_StripsEmbeddedNulControlCharsAndTruncatedHexEscapes) {
+    auto combined = [](std::string_view rtf) {
+        std::wstring text;
+        for (TextRun const &run : Decode_rtf(rtf)) {
+            text += run.text;
+        }
+        return text;
+    };
+
+    EXPECT_EQ(combined("{\\rtf1 A\\'00B}"), L"AB");
+    EXPECT_EQ(combined("{\\rtf1 A\\u0?B}"), L"AB");
+    EXPECT_EQ(combined("{\\rtf1 A\\'"), L"A");
+    EXPECT_EQ(combined("{\\rtf1 A\\'4"), L"A");
+    EXPECT_EQ(combined("{\\rtf1 A\\'07\\'7f\\u7?B}"), L"AB");
+    EXPECT_EQ(combined("{\\rtf1 \\u65536?A}"), L"A");
+
+    constexpr char raw_nul_rtf[] = "{\\rtf1 A\0B}";
+    std::string_view const raw_view(raw_nul_rtf, sizeof(raw_nul_rtf) - 1u);
+    EXPECT_EQ(combined(raw_view), L"AB");
+}
+
+TEST(text_rtf, Decode_StripsUnpairedSurrogatesAndKeepsValidPairs) {
+    // -10240 -> 0xD800 (high surrogate), -8704 -> 0xDE00 (low surrogate).
+    std::vector<TextRun> const lone_high = Decode_rtf("{\\rtf1 A\\u-10240?B}");
+    ASSERT_EQ(lone_high.size(), 1u);
+    EXPECT_EQ(lone_high[0].text, L"AB");
+
+    EXPECT_TRUE(Decode_rtf("{\\rtf1 \\u-10179?}").empty());
+
+    std::vector<TextRun> const lone_low = Decode_rtf("{\\rtf1 A\\u-8704?B}");
+    ASSERT_EQ(lone_low.size(), 1u);
+    EXPECT_EQ(lone_low[0].text, L"AB");
+
+    // Surrogate pair split across a group boundary must not pair.
+    EXPECT_TRUE(Decode_rtf("{\\rtf1 {\\u-10179?}\\u-8704?}").empty());
+
+    // Valid surrogate pair with hex-encoded fallback bytes must pair cleanly.
+    std::wstring const emoji = {static_cast<wchar_t>(0xD83D),
+                                static_cast<wchar_t>(0xDE00)};
+    std::vector<TextRun> const paired =
+        Decode_rtf("{\\rtf1 \\u-10179\\'3f\\u-8704\\'3f}");
+    ASSERT_EQ(paired.size(), 1u);
+    EXPECT_EQ(paired[0].text, emoji);
+}

@@ -30,18 +30,21 @@ constexpr float kRadiansToDegrees = kDegreesPerTurn / (2.0f * kPi);
     return kDegreesPerTurn / static_cast<float>(segment_count);
 }
 
-[[nodiscard]] constexpr float Normalize_degrees(float angle) noexcept {
-    while (angle < 0.0f) {
-        angle += kDegreesPerTurn;
+[[nodiscard]] float Normalize_degrees(float angle) noexcept {
+    if (!std::isfinite(angle)) {
+        return 0.0f;
     }
-    while (angle >= kDegreesPerTurn) {
-        angle -= kDegreesPerTurn;
+    float normalized = std::fmod(angle, kDegreesPerTurn);
+    if (normalized < 0.0f) {
+        normalized += kDegreesPerTurn;
     }
-    return angle;
+    if (normalized >= kDegreesPerTurn) {
+        normalized = 0.0f;
+    }
+    return normalized;
 }
 
-[[nodiscard]] constexpr float Smallest_angle_delta_degrees(float from,
-                                                           float to) noexcept {
+[[nodiscard]] float Smallest_angle_delta_degrees(float from, float to) noexcept {
     float delta = Normalize_degrees(to - from);
     if (delta > kDegreesPerTurn / 2.0f) {
         delta -= kDegreesPerTurn;

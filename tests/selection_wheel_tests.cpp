@@ -434,3 +434,35 @@ TEST(selection_wheel, HighlighterHubHitTest_HoveredHalfAcceptsOutwardInflation) 
                                              HighlighterWheelHubSide::Opacity),
               std::optional<HighlighterWheelHubSide>{HighlighterWheelHubSide::Opacity});
 }
+
+TEST(selection_wheel, NonFiniteAndHugeAngles_NormalizeWithoutHanging) {
+    constexpr float full_turn_degrees = 360.0f;
+    constexpr float huge_angle = 1.0e20f;
+    constexpr float tiny_negative_angle = -1.0e-10f;
+    std::array<float, 6> const offsets = {
+        std::numeric_limits<float>::infinity(),
+        -std::numeric_limits<float>::infinity(),
+        std::numeric_limits<float>::quiet_NaN(),
+        huge_angle,
+        -huge_angle,
+        tiny_negative_angle,
+    };
+
+    for (float const offset : offsets) {
+        SelectionWheelSegmentGeometry const geometry =
+            Get_selection_wheel_segment_geometry(0, kAnnotationColorSlotCount, offset);
+        EXPECT_TRUE(std::isfinite(geometry.center_angle_degrees));
+        EXPECT_TRUE(std::isfinite(geometry.start_angle_degrees));
+        EXPECT_GE(geometry.center_angle_degrees, 0.0f);
+        EXPECT_LT(geometry.center_angle_degrees, full_turn_degrees);
+        EXPECT_GE(geometry.start_angle_degrees, 0.0f);
+        EXPECT_LT(geometry.start_angle_degrees, full_turn_degrees);
+    }
+
+    PointPx const center{500, 500};
+    PointPx const probe = Point_on_wheel(center, Mid_radius_px(), 0.0f);
+    (void)Hit_test_selection_wheel_segment(center, probe, kAnnotationColorSlotCount,
+                                           std::numeric_limits<float>::infinity());
+    (void)Hit_test_selection_wheel_segment(center, probe, kAnnotationColorSlotCount,
+                                           huge_angle);
+}

@@ -32,7 +32,12 @@ constexpr char32_t kSupplementaryBase = 0x10000u;
 constexpr char32_t kHighSurrogateBase = 0xD800u;
 constexpr char32_t kLowSurrogateBase = 0xDC00u;
 constexpr uint32_t kSurrogatePayloadMask = 0x3FFu;
+constexpr char32_t kHighSurrogateMax =
+    kHighSurrogateBase + kSurrogatePayloadMask; // = 0xDBFF
+constexpr char32_t kLowSurrogateMax =
+    kLowSurrogateBase + kSurrogatePayloadMask; // = 0xDFFF
 constexpr char32_t kUnicodeMax = 0x10FFFFu;
+constexpr char32_t kUtf8ThreeByteMinCp = 0x800u;
 
 // Number of payload bits in each UTF-8 continuation byte.
 constexpr uint32_t kUtf8ContBits = 6u;
@@ -40,6 +45,7 @@ constexpr uint32_t kUtf8ContBits = 6u;
 // CSS font-weight threshold above which text is considered bold.
 // CSS weights run 100-900; 700 is the canonical "bold" weight.
 constexpr int kBoldWeightThreshold = 600;
+constexpr int kMaxCssFontWeight = 10000;
 
 // ============================================================
 // Named HTML entity table
@@ -202,6 +208,19 @@ constexpr HtmlNamedEntity kHtmlNamedEntities[] = {
 // UTF-8 decoder
 // ============================================================
 
+[[nodiscard]] bool Is_hex_digit(char ch) noexcept {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+           (ch >= 'A' && ch <= 'F');
+}
+
+[[nodiscard]] bool Is_surrogate_codepoint(char32_t cp) noexcept {
+    return cp >= kHighSurrogateBase && cp <= kLowSurrogateMax;
+}
+
+[[nodiscard]] bool Is_valid_unicode_scalar(char32_t cp) noexcept {
+    return cp != 0 && cp <= kUnicodeMax && !Is_surrogate_codepoint(cp);
+}
+
 [[nodiscard]] uint8_t Parse_hex_digit(char ch) noexcept {
     if (ch >= '0' && ch <= '9') {
         return static_cast<uint8_t>(ch - '0');
@@ -213,6 +232,49 @@ constexpr HtmlNamedEntity kHtmlNamedEntities[] = {
         return static_cast<uint8_t>(10 + (ch - 'A'));
     }
     return 0;
+}
+
+[[nodiscard]] char32_t Parse_numeric_entity(std::string_view num) noexcept {
+    if (num.empty()) {
+        return kUtf8Replacement;
+    }
+    char32_t val = 0;
+    if (num[0] == 'x' || num[0] == 'X') {
+        std::string_view const digits = num.substr(1);
+        if (digits.empty()) {
+            return kUtf8Replacement;
+        }
+        for (char const c : digits) {
+            if (!Is_hex_digit(c)) {
+                return kUtf8Replacement;
+            }
+            if (val > (kUnicodeMax >> 4u)) {
+                return kUtf8Replacement;
+            }
+            val = (val << 4u) | static_cast<char32_t>(Parse_hex_digit(c));
+            if (val > kUnicodeMax) {
+                return kUtf8Replacement;
+            }
+        }
+    } else {
+        for (char const c : num) {
+            if (c < '0' || c > '9') {
+                return kUtf8Replacement;
+            }
+            char32_t const digit = static_cast<char32_t>(c - '0');
+            if (val > (kUnicodeMax - digit) / 10u) {
+                return kUtf8Replacement;
+            }
+            val = val * 10u + digit;
+        }
+    }
+    if (val == 0) {
+        return 0;
+    }
+    if (Is_surrogate_codepoint(val)) {
+        return kUtf8Replacement;
+    }
+    return val;
 }
 
 // Decode one UTF-8 code unit starting at html[pos], advancing pos.
@@ -251,18 +313,26 @@ constexpr HtmlNamedEntity kHtmlNamedEntities[] = {
         if (!read_cont(c1) || !read_cont(c2)) {
             return kUtf8Replacement;
         }
-        return static_cast<char32_t>(
+        char32_t const cp = static_cast<char32_t>(
             (static_cast<uint32_t>(b0 & kUtf8ThreePayload) << (2 * kUtf8ContBits)) |
             (static_cast<uint32_t>(c1) << kUtf8ContBits) | c2);
+        if (cp < kUtf8ThreeByteMinCp || Is_surrogate_codepoint(cp)) {
+            return kUtf8Replacement;
+        }
+        return cp;
     }
     if (b0 >= kUtf8FourByteMin && b0 <= kUtf8FourByteMax) {
         if (!read_cont(c1) || !read_cont(c2) || !read_cont(c3)) {
             return kUtf8Replacement;
         }
-        return static_cast<char32_t>(
+        char32_t const cp = static_cast<char32_t>(
             (static_cast<uint32_t>(b0 & kUtf8FourPayload) << (3 * kUtf8ContBits)) |
             (static_cast<uint32_t>(c1) << (2 * kUtf8ContBits)) |
             (static_cast<uint32_t>(c2) << kUtf8ContBits) | c3);
+        if (cp < kSupplementaryBase || cp > kUnicodeMax) {
+            return kUtf8Replacement;
+        }
+        return cp;
     }
     return kUtf8Replacement;
 }
@@ -271,13 +341,12 @@ constexpr HtmlNamedEntity kHtmlNamedEntities[] = {
 // Run builder
 // ============================================================
 
-void Emit_codepoint(std::vector<TextRun> &runs, TextStyleFlags flags,
-                    char32_t cp) noexcept {
-    if (cp == 0 || cp > kUnicodeMax) {
+void Emit_codepoint(std::vector<TextRun> &runs, TextStyleFlags flags, char32_t cp) {
+    if (!Is_valid_unicode_scalar(cp)) {
         return;
     }
 
-    auto push_wchar = [&](wchar_t wch) noexcept {
+    auto push_wchar = [&](wchar_t wch) {
         if (runs.empty() || runs.back().flags != flags) {
             runs.push_back(TextRun{std::wstring(1, wch), flags});
         } else {
@@ -344,12 +413,15 @@ void Trim_trailing(std::string_view &sv) noexcept {
                 flags.bold = true;
             } else if (val == "normal" || val == "lighter") {
                 flags.bold = false;
-            } else {
+            } else if (val.empty() || val.front() != '-') {
                 // Numeric weight: values >= kBoldWeightThreshold map to bold.
                 int weight = 0;
                 for (char const c : val) {
                     if (c >= '0' && c <= '9') {
-                        weight = weight * 10 + (c - '0');
+                        if (weight < kMaxCssFontWeight) {
+                            weight =
+                                std::min(kMaxCssFontWeight, weight * 10 + (c - '0'));
+                        }
                     }
                 }
                 if (weight > 0) {
@@ -443,12 +515,6 @@ constexpr unsigned char kUtf8EncTwoHdr = 0xC0u;   // 110x_xxxx
 constexpr unsigned char kUtf8EncThreeHdr = 0xE0u; // 1110_xxxx
 constexpr unsigned char kUtf8EncFourHdr = 0xF0u;  // 1111_0xxx
 
-// Surrogate pair range extremes (derived from named base and payload mask).
-constexpr char32_t kHighSurrogateMax =
-    kHighSurrogateBase + kSurrogatePayloadMask; // = 0xDBFF
-constexpr char32_t kLowSurrogateMax =
-    kLowSurrogateBase + kSurrogatePayloadMask; // = 0xDFFF
-
 // Write n as a zero-padded kHtmlOffsetWidth-digit decimal into out.
 void Append_html_offset(std::string &out, size_t n) {
     size_t const insert_pos = out.size();
@@ -461,7 +527,10 @@ void Append_html_offset(std::string &out, size_t n) {
 }
 
 // Encode a Unicode code point to UTF-8 and append to out.
-void Append_utf8(std::string &out, char32_t cp) noexcept {
+void Append_utf8(std::string &out, char32_t cp) {
+    if (Is_surrogate_codepoint(cp)) {
+        return;
+    }
     if (cp < 0x80u) { // power of 2: safe
         out += static_cast<char>(cp);
     } else if (cp < 0x800u) { // power of 2: safe
@@ -626,7 +695,7 @@ std::vector<TextRun> Decode_html_clipboard(std::string_view html) {
     };
 
     auto emit_char = [&](char32_t cp) {
-        if (suppress_depth > 0) {
+        if (suppress_depth > 0 || !Is_valid_unicode_scalar(cp)) {
             return;
         }
         // Flush pending newlines with no styling — newlines are structural
@@ -779,22 +848,7 @@ std::vector<TextRun> Decode_html_clipboard(std::string_view html) {
 
             char32_t cp = kUtf8Replacement;
             if (!entity.empty() && entity[0] == '#') {
-                std::string_view const num = entity.substr(1);
-                if (!num.empty() && (num[0] == 'x' || num[0] == 'X')) {
-                    char32_t val = 0;
-                    for (char const c : num.substr(1)) {
-                        val = val * 16u + Parse_hex_digit(c);
-                    }
-                    cp = val;
-                } else {
-                    char32_t val = 0;
-                    for (char const c : num) {
-                        if (c >= '0' && c <= '9') {
-                            val = val * 10u + static_cast<char32_t>(c - '0');
-                        }
-                    }
-                    cp = val;
-                }
+                cp = Parse_numeric_entity(entity.substr(1));
             } else {
                 for (auto const &e : kHtmlNamedEntities) {
                     if (e.name == entity) {
