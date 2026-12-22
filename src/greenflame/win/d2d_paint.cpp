@@ -265,6 +265,7 @@ Build_annotation_draw_context(D2DOverlayResources &res) noexcept {
         .obfuscate_bitmaps = &res.obfuscate_bitmaps,
         .text_bitmaps = &res.text_bitmaps,
         .bubble_bitmaps = &res.bubble_bitmaps,
+        .freehand_geometries = &res.freehand_geometries,
         .obfuscate_uploads = &res.obfuscate_uploads,
         .obfuscate_draw_failed = &res.obfuscate_draw_failed,
     };
@@ -406,6 +407,13 @@ struct TextBoxResult {
     float box_h = 0.f;
 };
 
+[[nodiscard]] bool Is_session_text_format(D2DOverlayResources const &res,
+                                          IDWriteTextFormat const *fmt) noexcept {
+    return fmt != nullptr &&
+           (fmt == res.text_dim.Get() || fmt == res.text_center.Get() ||
+            fmt == res.text_hint.Get());
+}
+
 // Measure text and return layout metrics. Returns empty metrics on failure.
 [[nodiscard]] bool Measure_text(D2DOverlayResources &res, IDWriteTextFormat *fmt,
                                 std::wstring_view text, float &out_w, float &out_h) {
@@ -414,12 +422,15 @@ struct TextBoxResult {
     }
     // Only the session's own label formats: a caller's temporary format could be
     // freed and another one made at the same address.
-    bool const memo = fmt == res.text_dim.Get() || fmt == res.text_center.Get();
-    for (D2DOverlayResources::MeasuredText const &known : res.measured_text) {
-        if (memo && known.format == fmt && known.text == text) {
-            out_w = known.width;
-            out_h = known.height;
-            return true;
+    bool const memo = Is_session_text_format(res, fmt);
+    if (memo) {
+        for (D2DOverlayResources::MeasuredText &known : res.measured_text) {
+            if (known.format == fmt && known.text == text) {
+                known.last_used = ++res.measured_text_use_counter;
+                out_w = known.width;
+                out_h = known.height;
+                return true;
+            }
         }
     }
     Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
@@ -436,12 +447,82 @@ struct TextBoxResult {
     out_w = metrics.width;
     out_h = metrics.height;
     if (memo) {
-        res.measured_text[res.measured_text_next] = {
-            .format = fmt, .text = std::wstring(text), .width = out_w, .height = out_h};
-        res.measured_text_next =
-            (res.measured_text_next + 1) % res.measured_text.size();
+        size_t victim = 0;
+        for (size_t i = 0; i < res.measured_text.size(); ++i) {
+            if (res.measured_text[i].format == nullptr) {
+                victim = i;
+                break;
+            }
+            if (res.measured_text[i].last_used < res.measured_text[victim].last_used) {
+                victim = i;
+            }
+        }
+        res.measured_text[victim] = {
+            .format = fmt,
+            .text = std::wstring(text),
+            .last_used = ++res.measured_text_use_counter,
+            .width = out_w,
+            .height = out_h,
+        };
     }
     return true;
+}
+
+[[nodiscard]] Microsoft::WRL::ComPtr<IDWriteTextLayout>
+Find_or_create_text_box_layout(D2DOverlayResources &res, IDWriteTextFormat *fmt,
+                               std::wstring_view text, float max_w, float max_h,
+                               DWRITE_TEXT_ALIGNMENT text_align) {
+    if (!res.dwrite_factory || !fmt || text.empty()) {
+        return nullptr;
+    }
+    auto const float_exact = [](float a, float b) noexcept {
+        return !(a < b) && !(a > b);
+    };
+    bool const memo = Is_session_text_format(res, fmt);
+    if (memo) {
+        for (D2DOverlayResources::CachedTextBoxLayout &known : res.text_box_layouts) {
+            if (known.format == fmt && known.layout && known.text_align == text_align &&
+                float_exact(known.max_width, max_w) &&
+                float_exact(known.max_height, max_h) && known.text == text) {
+                known.last_used = ++res.text_box_layout_use_counter;
+                return known.layout;
+            }
+        }
+    }
+
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(res.dwrite_factory->CreateTextLayout(
+            text.data(), static_cast<UINT32>(text.size()), fmt, max_w, max_h,
+            layout.GetAddressOf())) ||
+        !layout) {
+        return nullptr;
+    }
+    layout->SetTextAlignment(text_align);
+    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+    if (memo) {
+        size_t victim = 0;
+        for (size_t i = 0; i < res.text_box_layouts.size(); ++i) {
+            if (res.text_box_layouts[i].format == nullptr) {
+                victim = i;
+                break;
+            }
+            if (res.text_box_layouts[i].last_used <
+                res.text_box_layouts[victim].last_used) {
+                victim = i;
+            }
+        }
+        res.text_box_layouts[victim] = {
+            .format = fmt,
+            .layout = layout,
+            .text = std::wstring(text),
+            .last_used = ++res.text_box_layout_use_counter,
+            .max_width = max_w,
+            .max_height = max_h,
+            .text_align = text_align,
+        };
+    }
+    return layout;
 }
 
 // False when the world-space box [left, top, right, bottom] cannot touch any pixel
@@ -481,15 +562,12 @@ void Draw_text_box(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                       res.solid_brush.Get(), 1.f, res.flat_cap_style.Get());
 
     // Text
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-    if (FAILED(res.dwrite_factory->CreateTextLayout(
-            text.data(), static_cast<UINT32>(text.size()), fmt, box_w - 2.f * margin,
-            box_h - 2.f * margin, layout.GetAddressOf())) ||
-        !layout) {
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> const layout =
+        Find_or_create_text_box_layout(res, fmt, text, box_w - 2.f * margin,
+                                       box_h - 2.f * margin, text_align);
+    if (!layout) {
         return;
     }
-    layout->SetTextAlignment(text_align);
-    layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     res.solid_brush->SetColor(kCoordTooltipText);
     rt->DrawTextLayout(D2D1::Point2F(box_left + margin, box_top + margin), layout.Get(),
                        res.solid_brush.Get());
@@ -1910,15 +1988,30 @@ void Draw_toolbar(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         return;
     }
     constexpr ButtonDrawContext btn_ctx{};
+    bool has_any_glyph = false;
     for (size_t i = 0; i < input.toolbar_buttons.size(); ++i) {
-        IOverlayButton *btn = input.toolbar_buttons[i];
+        IOverlayButton *const btn = input.toolbar_buttons[i];
         if (!btn) {
             continue;
         }
-        ID2D1Bitmap *glyph = (i < input.toolbar_button_glyphs.size())
-                                 ? input.toolbar_button_glyphs[i]
-                                 : nullptr;
-        btn->Draw_d2d(rt, res.solid_brush.Get(), glyph, btn_ctx);
+        btn->Draw_d2d_background(rt, res.solid_brush.Get(), btn_ctx);
+        if (i < input.toolbar_button_glyphs.size() &&
+            input.toolbar_button_glyphs[i] != nullptr) {
+            has_any_glyph = true;
+        }
+    }
+    if (has_any_glyph) {
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        for (size_t i = 0; i < input.toolbar_buttons.size(); ++i) {
+            IOverlayButton *const btn = input.toolbar_buttons[i];
+            ID2D1Bitmap *const glyph = (i < input.toolbar_button_glyphs.size())
+                                           ? input.toolbar_button_glyphs[i]
+                                           : nullptr;
+            if (btn && glyph) {
+                btn->Draw_d2d_glyph(rt, res.solid_brush.Get(), glyph, btn_ctx);
+            }
+        }
+        rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     }
 
     // Tooltip above/below hovered button.
@@ -3758,7 +3851,7 @@ Draw_annotations_to_rt(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 void Prune_stale_annotation_bitmaps(D2DOverlayResources &res,
                                     std::span<const core::Annotation> annotations) {
     if (res.obfuscate_bitmaps.empty() && res.text_bitmaps.empty() &&
-        res.bubble_bitmaps.empty()) {
+        res.bubble_bitmaps.empty() && res.freehand_geometries.empty()) {
         return;
     }
     std::vector<uint64_t> live_ids;
@@ -3773,6 +3866,7 @@ void Prune_stale_annotation_bitmaps(D2DOverlayResources &res,
     std::erase_if(res.obfuscate_bitmaps, is_stale);
     std::erase_if(res.text_bitmaps, is_stale);
     std::erase_if(res.bubble_bitmaps, is_stale);
+    std::erase_if(res.freehand_geometries, is_stale);
 }
 
 } // namespace

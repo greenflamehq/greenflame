@@ -194,19 +194,37 @@ Build_config_issue(core::AppConfigDiagnostic const &diagnostic) {
     return !core::Parse_app_config_json_with_diagnostics(*existing_text).Has_error();
 }
 
-} // namespace
+struct LastSavedConfigState final {
+    LastSavedConfigState() = default;
+    LastSavedConfigState(LastSavedConfigState const &) = delete;
+    LastSavedConfigState &operator=(LastSavedConfigState const &) = delete;
+    LastSavedConfigState(LastSavedConfigState &&) = delete;
+    LastSavedConfigState &operator=(LastSavedConfigState &&) = delete;
 
-std::filesystem::path Get_app_config_dir() {
-    std::filesystem::path const path = Get_config_path();
-    if (path.empty()) {
-        return {};
-    }
-    return path.parent_path();
+    std::mutex mutex = {};
+    std::optional<std::string> json = std::nullopt;
+};
+
+[[nodiscard]] LastSavedConfigState &Last_saved_config_state() {
+    CLANG_WARN_IGNORE_PUSH("-Wexit-time-destructors")
+    static LastSavedConfigState state;
+    CLANG_WARN_IGNORE_POP()
+    return state;
 }
 
-std::filesystem::path Get_config_file_path() { return Get_config_path(); }
+[[nodiscard]] std::optional<std::string> Copy_last_saved_config_json() {
+    LastSavedConfigState &state = Last_saved_config_state();
+    std::scoped_lock<std::mutex> const lock(state.mutex);
+    return state.json;
+}
 
-AppConfigLoadResult Load_app_config() {
+void Record_last_saved_config_json(std::string json) {
+    LastSavedConfigState &state = Last_saved_config_state();
+    std::scoped_lock<std::mutex> const lock(state.mutex);
+    state.json = std::move(json);
+}
+
+[[nodiscard]] AppConfigLoadResult Load_app_config_impl(bool skip_parse_if_self_saved) {
     AppConfigLoadResult result = {};
     result.path = Get_config_path();
     if (result.path.empty()) {
@@ -242,6 +260,16 @@ AppConfigLoadResult Load_app_config() {
             return result;
         }
 
+        std::optional<std::string> const last_saved = Copy_last_saved_config_json();
+        std::optional<std::string_view> const last_saved_view =
+            last_saved.has_value() ? std::optional<std::string_view>{*last_saved}
+                                   : std::nullopt;
+        result.matched_last_saved_json =
+            core::Is_self_triggered_config_write(last_saved_view, *json_text);
+        if (skip_parse_if_self_saved && result.matched_last_saved_json) {
+            return result;
+        }
+
         core::AppConfigParseResult const parsed =
             core::Parse_app_config_json_with_diagnostics(*json_text);
         result.config = parsed.config;
@@ -256,6 +284,24 @@ AppConfigLoadResult Load_app_config() {
             L"is fixed."};
     }
     return result;
+}
+
+} // namespace
+
+std::filesystem::path Get_app_config_dir() {
+    std::filesystem::path const path = Get_config_path();
+    if (path.empty()) {
+        return {};
+    }
+    return path.parent_path();
+}
+
+std::filesystem::path Get_config_file_path() { return Get_config_path(); }
+
+AppConfigLoadResult Load_app_config() { return Load_app_config_impl(false); }
+
+AppConfigLoadResult Load_app_config_for_reload(bool skip_parse_if_self_saved) {
+    return Load_app_config_impl(skip_parse_if_self_saved);
 }
 
 bool Save_app_config(core::AppConfig const &config) {
@@ -297,6 +343,7 @@ bool Save_app_config(core::AppConfig const &config) {
             (void)DeleteFileW(temp_path.c_str());
             return false;
         }
+        Record_last_saved_config_json(json_str);
         return true;
     } catch (...) {
         return false;

@@ -67,7 +67,9 @@ constexpr UINT_PTR kBrushSizeOverlayTimerId = 1;
 constexpr UINT_PTR kCaretBlinkTimerId = 2;
 constexpr UINT_PTR kHighlighterStraightenTimerId = 3;
 constexpr UINT_PTR kSelectedAnnotationMarqueeTimerId = 4;
+constexpr UINT_PTR kConfigSaveDebounceTimerId = 5;
 constexpr UINT kSelectedAnnotationMarqueeTimerIntervalMs = 60;
+constexpr UINT kConfigSaveDebounceMs = 500;
 // Longest wait for the swap chains to take a frame. A frame that waits this long is
 // skipped, never painted late: Present could block too. Vsync waits are 7-17 ms.
 constexpr DWORD kFrameWaitTimeoutMs = 1000;
@@ -434,26 +436,65 @@ Capture_bounds_screen(greenflame::core::PointPx origin,
     return true;
 }
 
-[[nodiscard]] HCURSOR Cursor_for_handle(greenflame::core::SelectionHandle handle) {
+[[nodiscard]] HCURSOR Cached_standard_cursor(LPCWSTR cursor_id) noexcept {
+    if (cursor_id == IDC_ARROW) {
+        static HCURSOR const kArrow = LoadCursorW(nullptr, IDC_ARROW);
+        return kArrow;
+    }
+    if (cursor_id == IDC_IBEAM) {
+        static HCURSOR const kIbeam = LoadCursorW(nullptr, IDC_IBEAM);
+        return kIbeam;
+    }
+    if (cursor_id == IDC_CROSS) {
+        static HCURSOR const kCross = LoadCursorW(nullptr, IDC_CROSS);
+        return kCross;
+    }
+    if (cursor_id == IDC_SIZEALL) {
+        static HCURSOR const kSizeAll = LoadCursorW(nullptr, IDC_SIZEALL);
+        return kSizeAll;
+    }
+    if (cursor_id == IDC_SIZENS) {
+        static HCURSOR const kSizeNs = LoadCursorW(nullptr, IDC_SIZENS);
+        return kSizeNs;
+    }
+    if (cursor_id == IDC_SIZEWE) {
+        static HCURSOR const kSizeWe = LoadCursorW(nullptr, IDC_SIZEWE);
+        return kSizeWe;
+    }
+    if (cursor_id == IDC_SIZENWSE) {
+        static HCURSOR const kSizeNwse = LoadCursorW(nullptr, IDC_SIZENWSE);
+        return kSizeNwse;
+    }
+    if (cursor_id == IDC_SIZENESW) {
+        static HCURSOR const kSizeNesw = LoadCursorW(nullptr, IDC_SIZENESW);
+        return kSizeNesw;
+    }
+    return LoadCursorW(nullptr, cursor_id);
+}
+
+[[nodiscard]] HCURSOR
+Cursor_for_handle(greenflame::core::SelectionHandle handle) noexcept {
     using Handle = greenflame::core::SelectionHandle;
     switch (handle) {
     case Handle::Top:
     case Handle::Bottom:
-        return LoadCursorW(nullptr, IDC_SIZENS);
+        return Cached_standard_cursor(IDC_SIZENS);
     case Handle::Left:
     case Handle::Right:
-        return LoadCursorW(nullptr, IDC_SIZEWE);
+        return Cached_standard_cursor(IDC_SIZEWE);
     case Handle::TopLeft:
     case Handle::BottomRight:
-        return LoadCursorW(nullptr, IDC_SIZENWSE);
+        return Cached_standard_cursor(IDC_SIZENWSE);
     case Handle::TopRight:
     case Handle::BottomLeft:
-        return LoadCursorW(nullptr, IDC_SIZENESW);
+        return Cached_standard_cursor(IDC_SIZENESW);
     }
-    return LoadCursorW(nullptr, IDC_ARROW);
+    return Cached_standard_cursor(IDC_ARROW);
 }
 
-[[nodiscard]] HCURSOR Move_mode_cursor() { return LoadCursorW(nullptr, IDC_SIZEALL); }
+[[nodiscard]] HCURSOR Move_mode_cursor() noexcept {
+    return Cached_standard_cursor(IDC_SIZEALL);
+}
 
 [[nodiscard]] std::optional<greenflame::core::SelectionHandle>
 Selection_handle_for_annotation_edit_target(
@@ -521,15 +562,20 @@ Selection_handle_for_active_annotation_edit(
     return std::nullopt;
 }
 
-[[nodiscard]] HCURSOR Load_annotation_tool_cursor(HINSTANCE hinstance) {
+[[nodiscard]] HCURSOR Load_annotation_tool_cursor(HINSTANCE hinstance) noexcept {
     if (hinstance != nullptr) {
-        HCURSOR const cursor =
-            LoadCursorW(hinstance, MAKEINTRESOURCEW(kAnnotationToolCursorResourceId));
-        if (cursor != nullptr) {
-            return cursor;
+        static HINSTANCE cached_instance = nullptr;
+        static HCURSOR cached_cursor = nullptr;
+        if (cached_instance != hinstance || cached_cursor == nullptr) {
+            cached_cursor = LoadCursorW(
+                hinstance, MAKEINTRESOURCEW(kAnnotationToolCursorResourceId));
+            cached_instance = hinstance;
+        }
+        if (cached_cursor != nullptr) {
+            return cached_cursor;
         }
     }
-    return LoadCursorW(nullptr, IDC_CROSS);
+    return Cached_standard_cursor(IDC_CROSS);
 }
 
 [[nodiscard]] std::optional<int32_t> Brush_width_delta_for_key(WPARAM wparam) noexcept {
@@ -1219,6 +1265,7 @@ OverlayWindow::~OverlayWindow() {
         return;
     }
     // Force teardown if destroyed while a modal dialog was still active (e.g. WM_QUIT).
+    Flush_pending_tool_size_config_save();
     modal_depth_ = 0;
     closing_ = true;
     Release_mouse_capture();
@@ -1787,7 +1834,7 @@ void OverlayWindow::Toggle_captured_cursor_visibility() {
         return;
     }
 
-    (void)Save_app_config(*config_);
+    Save_config_now();
     // Committed obfuscates were pixelated from the old capture: rebuild them through
     // the commit path, so the overlay and Save show the new one.
     if (!Sync_obfuscates_to_source()) {
@@ -1828,6 +1875,7 @@ void OverlayWindow::Show_help_overlay_at_cursor() {
     hotkey_help_overlay_.Show_at_cursor(
         Get_cursor_pos_px(), controller_.State().cached_monitors, overlay_screen_rect);
     Update_selected_annotation_marquee_timer();
+    Update_caret_blink_timer();
     (void)Clear_toolbar_hover_states();
     Refresh_cursor();
     Request_repaint();
@@ -1840,6 +1888,7 @@ void OverlayWindow::Hide_help_overlay(bool suppress_next_lbutton_up) {
 
     hotkey_help_overlay_.Hide();
     Update_selected_annotation_marquee_timer();
+    Update_caret_blink_timer();
     if (suppress_next_lbutton_up) {
         suppress_next_lbutton_up_ = true;
     }
@@ -1854,6 +1903,7 @@ void OverlayWindow::Show_obfuscate_warning_at_cursor() {
     obfuscate_warning_dialog_.Show_at_cursor(
         Get_cursor_pos_px(), controller_.State().cached_monitors, overlay_screen_rect);
     Update_selected_annotation_marquee_timer();
+    Update_caret_blink_timer();
     (void)Clear_toolbar_hover_states();
     selection_wheel_.mouse_hovered_segment = std::nullopt;
     selection_wheel_.hovered_hub = std::nullopt;
@@ -1868,6 +1918,7 @@ void OverlayWindow::Hide_obfuscate_warning() {
 
     obfuscate_warning_dialog_.Hide();
     Update_selected_annotation_marquee_timer();
+    Update_caret_blink_timer();
     (void)Refresh_hover_handle();
     (void)Update_toolbar_hover_states(Cursor_client_px());
     Refresh_cursor();
@@ -1879,7 +1930,7 @@ void OverlayWindow::Accept_obfuscate_warning() {
     if (config_ != nullptr) {
         config_->obfuscate_risk_acknowledged = true;
         config_->Normalize();
-        (void)Save_app_config(*config_);
+        Save_config_now();
     }
 }
 
@@ -2272,6 +2323,10 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
     ShowWindow(primary_hwnd_, SW_SHOW);
     Reassert_topmost();
     // Lock and display-off notices: no frames are taken then (Presentation_paused).
+    session_locked_ = false;
+    display_off_ = false;
+    caret_blink_timer_running_ = false;
+    tool_size_config_dirty_ = false;
     (void)WTSRegisterSessionNotification(primary_hwnd_, NOTIFY_FOR_THIS_SESSION);
     display_state_notify_ = RegisterPowerSettingNotification(
         primary_hwnd_, &GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
@@ -2508,7 +2563,12 @@ void OverlayWindow::Set_presentation_paused(bool session_locked, bool display_of
     bool const was_paused = Presentation_paused();
     session_locked_ = session_locked;
     display_off_ = display_off;
-    if (was_paused && !Presentation_paused()) {
+    bool const is_paused = Presentation_paused();
+    if (was_paused != is_paused) {
+        Update_selected_annotation_marquee_timer();
+        Update_caret_blink_timer();
+    }
+    if (was_paused && !is_paused) {
         wait_timeout_streak_ = 0;
         Request_repaint();
     }
@@ -2683,9 +2743,13 @@ void OverlayWindow::Ensure_spell_check_service() {
     Rebuild_spell_check_service();
 }
 
-void OverlayWindow::On_config_updated() {
-    // Always rebuild so we can validate language support and warn immediately,
-    // regardless of whether the overlay is currently open.
+void OverlayWindow::On_config_updated(bool spell_check_changed) {
+    if (!spell_check_changed) {
+        return;
+    }
+
+    // Rebuild when spell-check settings changed so we validate language support and
+    // warn immediately, regardless of whether the overlay is currently open.
     Rebuild_spell_check_service();
 
     if (spell_check_service_ != nullptr && events_ != nullptr) {
@@ -2896,10 +2960,41 @@ bool OverlayWindow::Handle_tool_size_delta(int32_t delta_steps) {
             break;
         }
         config_->Normalize();
-        (void)Save_app_config(*config_);
+        Schedule_tool_size_config_save();
     }
     Show_tool_size_overlay(controller_.Tool_size_step(*active_tool));
     return true;
+}
+
+void OverlayWindow::Schedule_tool_size_config_save() noexcept {
+    tool_size_config_dirty_ = true;
+    if (primary_hwnd_ != nullptr) {
+        (void)SetTimer(primary_hwnd_, kConfigSaveDebounceTimerId, kConfigSaveDebounceMs,
+                       nullptr);
+    }
+}
+
+void OverlayWindow::Flush_pending_tool_size_config_save() {
+    if (primary_hwnd_ != nullptr) {
+        (void)KillTimer(primary_hwnd_, kConfigSaveDebounceTimerId);
+    }
+    if (!tool_size_config_dirty_) {
+        return;
+    }
+    tool_size_config_dirty_ = false;
+    if (config_ != nullptr) {
+        (void)Save_app_config(*config_);
+    }
+}
+
+void OverlayWindow::Save_config_now() {
+    if (primary_hwnd_ != nullptr) {
+        (void)KillTimer(primary_hwnd_, kConfigSaveDebounceTimerId);
+    }
+    tool_size_config_dirty_ = false;
+    if (config_ != nullptr) {
+        (void)Save_app_config(*config_);
+    }
 }
 
 void OverlayWindow::Show_tool_size_overlay(int32_t step) {
@@ -3176,15 +3271,59 @@ void OverlayWindow::Reset_caret_blink() {
     caret_blink_visible_ = true;
     caret_blink_step_qpc_ = Qpc_ticks_from_ms(interval);
     caret_blink_clock_.Restart(Now_qpc());
+    bool const paused = Presentation_paused() || hotkey_help_overlay_.Is_visible() ||
+                        obfuscate_warning_dialog_.Is_visible();
+    if (paused) {
+        if (caret_blink_timer_running_) {
+            (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+            caret_blink_timer_running_ = false;
+        }
+        return;
+    }
     (void)SetTimer(primary_hwnd_, kCaretBlinkTimerId, interval, nullptr);
+    caret_blink_timer_running_ = true;
 }
 
 void OverlayWindow::Stop_caret_blink() noexcept {
     pending_high_surrogate_ = L'\0';
     caret_blink_visible_ = true;
     caret_blink_step_qpc_ = 0;
+    caret_blink_timer_running_ = false;
     if (primary_hwnd_ != nullptr) {
         (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+    }
+}
+
+void OverlayWindow::Update_caret_blink_timer() noexcept {
+    if (primary_hwnd_ == nullptr) {
+        return;
+    }
+    if (!controller_.Has_active_text_edit()) {
+        Stop_caret_blink();
+        return;
+    }
+
+    bool const paused = Presentation_paused() || hotkey_help_overlay_.Is_visible() ||
+                        obfuscate_warning_dialog_.Is_visible();
+    if (paused) {
+        if (caret_blink_timer_running_) {
+            (void)KillTimer(primary_hwnd_, kCaretBlinkTimerId);
+            caret_blink_timer_running_ = false;
+        }
+        return;
+    }
+
+    if (!caret_blink_timer_running_) {
+        UINT const interval = GetCaretBlinkTime();
+        if (interval == 0 || interval == INFINITE) {
+            caret_blink_step_qpc_ = 0;
+            caret_blink_visible_ = true;
+            return;
+        }
+        caret_blink_step_qpc_ = Qpc_ticks_from_ms(interval);
+        caret_blink_clock_.Restart(Now_qpc());
+        (void)SetTimer(primary_hwnd_, kCaretBlinkTimerId, interval, nullptr);
+        caret_blink_timer_running_ = true;
     }
 }
 
@@ -3195,9 +3334,9 @@ void OverlayWindow::Update_selected_annotation_marquee_timer() noexcept {
 
     bool const has_marquee = controller_.Has_selected_annotations() ||
                              controller_.State().annotation_selection_dragging;
-    bool const paused_by_top_layer =
-        hotkey_help_overlay_.Is_visible() || obfuscate_warning_dialog_.Is_visible();
-    if (has_marquee && !paused_by_top_layer) {
+    bool const paused = Presentation_paused() || hotkey_help_overlay_.Is_visible() ||
+                        obfuscate_warning_dialog_.Is_visible();
+    if (has_marquee && !paused) {
         // Do not re-arm the timer on every input event; that can indefinitely delay
         // the next tick while the pointer is moving, freezing the marquee during drag.
         if (!selected_annotation_marquee_timer_running_) {
@@ -3232,7 +3371,8 @@ void OverlayWindow::Catch_up_timed_visuals() noexcept {
             now, Qpc_ticks_from_ms(kSelectedAnnotationMarqueeTimerIntervalMs))) {
         Advance_selected_annotation_marquee_phase();
     }
-    if (caret_blink_step_qpc_ != 0 && controller_.Has_active_text_edit() &&
+    if (caret_blink_timer_running_ && caret_blink_step_qpc_ != 0 &&
+        controller_.Has_active_text_edit() &&
         caret_blink_clock_.Step_on_paint(now, caret_blink_step_qpc_)) {
         caret_blink_visible_ = !caret_blink_visible_;
     }
@@ -3517,7 +3657,7 @@ void OverlayWindow::Select_wheel_segment(size_t index) {
                     config_->current_annotation_color_index =
                         static_cast<int32_t>(index);
                     config_->Normalize();
-                    (void)Save_app_config(*config_);
+                    Save_config_now();
                 }
             }
         } else {
@@ -3528,7 +3668,7 @@ void OverlayWindow::Select_wheel_segment(size_t index) {
                         config_ != nullptr) {
                         config_->text_current_font = kTextWheelFontChoices[index];
                         config_->Normalize();
-                        (void)Save_app_config(*config_);
+                        Save_config_now();
                     }
                 } else {
                     if (controller_.Set_bubble_current_font(
@@ -3536,7 +3676,7 @@ void OverlayWindow::Select_wheel_segment(size_t index) {
                         config_ != nullptr) {
                         config_->bubble_current_font = kTextWheelFontChoices[index];
                         config_->Normalize();
-                        (void)Save_app_config(*config_);
+                        Save_config_now();
                     }
                 }
             }
@@ -3552,7 +3692,7 @@ void OverlayWindow::Select_wheel_segment(size_t index) {
                     config_->current_highlighter_color_index =
                         static_cast<int32_t>(index);
                     config_->Normalize();
-                    (void)Save_app_config(*config_);
+                    Save_config_now();
                 }
             }
         } else {
@@ -3562,7 +3702,7 @@ void OverlayWindow::Select_wheel_segment(size_t index) {
                     config_ != nullptr) {
                     config_->highlighter_opacity_percent = preset;
                     config_->Normalize();
-                    (void)Save_app_config(*config_);
+                    Save_config_now();
                 }
             }
         }
@@ -3577,7 +3717,7 @@ void OverlayWindow::Select_wheel_segment(size_t index) {
     if (config_ != nullptr) {
         config_->current_annotation_color_index = static_cast<int32_t>(index);
         config_->Normalize();
-        (void)Save_app_config(*config_);
+        Save_config_now();
     }
 }
 
@@ -4817,9 +4957,18 @@ LRESULT OverlayWindow::On_timer(HWND hwnd, WPARAM wparam) {
         Clear_transient_center_label(true);
         return 0;
     }
+    if (wparam == kConfigSaveDebounceTimerId) {
+        Flush_pending_tool_size_config_save();
+        return 0;
+    }
     if (wparam == kCaretBlinkTimerId) {
         if (!controller_.Has_active_text_edit()) {
             Stop_caret_blink();
+            return 0;
+        }
+        if (Presentation_paused() || hotkey_help_overlay_.Is_visible() ||
+            obfuscate_warning_dialog_.Is_visible()) {
+            Update_caret_blink_timer();
             return 0;
         }
         // A paint that just caught up already toggled: nothing to show.
@@ -4835,6 +4984,11 @@ LRESULT OverlayWindow::On_timer(HWND hwnd, WPARAM wparam) {
             selected_annotation_marquee_phase_px_ = 0;
             (void)KillTimer(primary_hwnd_, kSelectedAnnotationMarqueeTimerId);
             selected_annotation_marquee_timer_running_ = false;
+            return 0;
+        }
+        if (Presentation_paused() || hotkey_help_overlay_.Is_visible() ||
+            obfuscate_warning_dialog_.Is_visible()) {
+            Update_selected_annotation_marquee_timer();
             return 0;
         }
         // A paint that just caught up already stepped: nothing to show.
@@ -5417,6 +5571,7 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
     hotkey_help_overlay_.Hide_if_selection_unstable(Is_selection_stable_for_help());
     if (help_was_visible != hotkey_help_overlay_.Is_visible()) {
         Update_selected_annotation_marquee_timer();
+        Update_caret_blink_timer();
     }
 
     std::vector<core::RectPx> const monitor_client_rects =
@@ -5837,6 +5992,7 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
 LRESULT OverlayWindow::On_destroy() {
     pending_high_surrogate_ = L'\0';
     Shutdown_wgc_preview_worker();
+    Flush_pending_tool_size_config_save();
     Clear_transient_center_label(false);
     Stop_caret_blink();
     selected_annotation_marquee_phase_px_ = 0;
@@ -5906,22 +6062,22 @@ LRESULT OverlayWindow::On_close() {
 
 void OverlayWindow::Refresh_cursor() {
     if (selection_wheel_.visible) {
-        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        SetCursor(Cached_standard_cursor(IDC_ARROW));
         return;
     }
     if (obfuscate_warning_dialog_.Is_visible()) {
-        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        SetCursor(Cached_standard_cursor(IDC_ARROW));
         return;
     }
     if (hotkey_help_overlay_.Is_visible()) {
-        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        SetCursor(Cached_standard_cursor(IDC_ARROW));
         return;
     }
     if (!toolbar_buttons_.empty()) {
         core::PointPx const cursor = Cursor_client_px();
         for (auto const &entry : toolbar_buttons_) {
             if (entry.button != nullptr && entry.button->Hit_test(cursor)) {
-                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                SetCursor(Cached_standard_cursor(IDC_ARROW));
                 return;
             }
         }
@@ -5945,7 +6101,7 @@ void OverlayWindow::Refresh_cursor() {
         return;
     }
     if (controller_.Has_active_text_edit()) {
-        SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+        SetCursor(Cached_standard_cursor(IDC_IBEAM));
         return;
     }
     if (controller_.Has_active_annotation_gesture()) {
@@ -5957,7 +6113,7 @@ void OverlayWindow::Refresh_cursor() {
         return;
     }
     if (s.modifier_preview) {
-        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        SetCursor(Cached_standard_cursor(IDC_ARROW));
         return;
     }
     if (!s.final_selection.Is_empty() && !s.dragging) {
@@ -5992,7 +6148,7 @@ void OverlayWindow::Refresh_cursor() {
                 // The I-beam belongs on the selected text only.
                 if (ann != nullptr && ann->id == edit_target->annotation_id &&
                     std::holds_alternative<core::TextAnnotation>(ann->data)) {
-                    SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+                    SetCursor(Cached_standard_cursor(IDC_IBEAM));
                     return;
                 }
             }
@@ -6000,7 +6156,7 @@ void OverlayWindow::Refresh_cursor() {
         std::optional<core::AnnotationToolId> const active_tool =
             controller_.Active_annotation_tool();
         if (!active_tool.has_value()) {
-            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            SetCursor(Cached_standard_cursor(IDC_ARROW));
             return;
         }
         if (*active_tool == core::AnnotationToolId::Freehand ||
@@ -6014,17 +6170,17 @@ void OverlayWindow::Refresh_cursor() {
             *active_tool == core::AnnotationToolId::Obfuscate) {
             SetCursor(Load_annotation_tool_cursor(hinstance_));
         } else if (*active_tool == core::AnnotationToolId::Text) {
-            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+            SetCursor(Cached_standard_cursor(IDC_IBEAM));
         } else {
-            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            SetCursor(Cached_standard_cursor(IDC_ARROW));
         }
         return;
     }
     if (controller_.Active_annotation_tool() == core::AnnotationToolId::Text) {
-        SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+        SetCursor(Cached_standard_cursor(IDC_IBEAM));
         return;
     }
-    SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+    SetCursor(Cached_standard_cursor(IDC_CROSS));
 }
 
 LRESULT OverlayWindow::On_set_cursor(HWND hwnd, WPARAM wparam, LPARAM lparam) {

@@ -4,6 +4,16 @@
 
 namespace greenflame::core {
 
+inline constexpr size_t kBmpFileHeaderSize = 14;
+inline constexpr size_t kBmpInfoHeaderSize = 40;
+inline constexpr size_t kBmpHeaderSize = kBmpFileHeaderSize + kBmpInfoHeaderSize;
+
+// Builds the 54-byte BMP file and DIB info header for a bottom-up 32bpp BGRA image.
+// row_bytes must equal width * 4 and the resulting BMP file size must fit in uint32_t.
+// Returns nullopt on invalid input.
+[[nodiscard]] std::optional<std::array<uint8_t, kBmpHeaderSize>>
+Build_bmp_header(int width, int height, int row_bytes) noexcept;
+
 // Builds a BMP file (with headers) from a 32bpp BGRA pixel buffer.
 // Pixels are assumed in BMP row order: row 0 = bottom of image (as returned
 // by GetDIBits with positive biHeight). rowBytes = (width * 4 + 3) & ~3.

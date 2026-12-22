@@ -45,13 +45,41 @@ struct ScopedComApartment final {
     bool owns_apartment_ = false;
 };
 
-struct DecodedInputImage final {
-    int32_t width = 0;
-    int32_t height = 0;
-    int row_bytes = 0;
+struct DecodedInputCapture final {
+    greenflame::GdiCaptureResult capture = {};
     greenflame::core::ImageSaveFormat format = greenflame::core::ImageSaveFormat::Png;
-    std::vector<uint8_t> pixels = {};
 };
+
+[[nodiscard]] std::wstring Normalize_input_cache_path(std::wstring_view path) {
+    if (path.empty()) {
+        return {};
+    }
+    std::wstring path_string(path);
+    DWORD const required = GetFullPathNameW(path_string.c_str(), 0, nullptr, nullptr);
+    if (required == 0) {
+        return path_string;
+    }
+    std::wstring resolved(static_cast<size_t>(required), L'\0');
+    DWORD const written =
+        GetFullPathNameW(path_string.c_str(), required, resolved.data(), nullptr);
+    if (written == 0 || written >= required) {
+        return path_string;
+    }
+    resolved.resize(static_cast<size_t>(written));
+    return resolved;
+}
+
+[[nodiscard]] bool Paths_equal_case_insensitive(std::wstring_view a,
+                                                std::wstring_view b) noexcept {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    if (a.empty()) {
+        return true;
+    }
+    return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(),
+                                static_cast<int>(b.size()), TRUE) == CSTR_EQUAL;
+}
 
 [[nodiscard]] bool Is_window_cloaked(HWND hwnd) noexcept {
     DWORD cloaked = 0;
@@ -531,11 +559,13 @@ Make_input_save_result(greenflame::core::InputImageSaveStatus status,
     return greenflame::core::InputImageSaveResult{status, std::wstring(error_message)};
 }
 
-[[nodiscard]] bool Try_decode_input_image(std::wstring_view path,
-                                          DecodedInputImage &decoded_image,
-                                          std::wstring &error_message) {
-    decoded_image = {};
+[[nodiscard]] bool Try_decode_input_image_to_capture(
+    std::wstring_view path, DecodedInputCapture &decoded_capture,
+    std::wstring &error_message, bool &dib_creation_failed) {
+    decoded_capture.capture.Free();
+    decoded_capture = {};
     error_message.clear();
+    dib_creation_failed = false;
 
     if (path.empty()) {
         error_message = L"--input: path is empty.";
@@ -581,7 +611,7 @@ Make_input_save_result(greenflame::core::InputImageSaveStatus status,
     GUID container_format = GUID_ContainerFormatPng;
     hr = decoder->GetContainerFormat(&container_format);
     if (FAILED(hr) ||
-        !Try_map_container_format(container_format, decoded_image.format)) {
+        !Try_map_container_format(container_format, decoded_capture.format)) {
         error_message = L"--input: unsupported input image format. Supported formats "
                         L"are png, jpg/jpeg, and bmp.";
         return false;
@@ -640,56 +670,14 @@ Make_input_save_result(greenflame::core::InputImageSaveStatus status,
         return false;
     }
 
-    decoded_image.width = static_cast<int32_t>(width_u);
-    decoded_image.height = static_cast<int32_t>(height_u);
-    decoded_image.row_bytes = static_cast<int>(stride);
-    try {
-        decoded_image.pixels.resize(static_cast<size_t>(pixel_bytes64));
-    } catch (std::bad_alloc const &) {
-        decoded_image = {};
-        error_message = L"--input: unable to read image file \"" + path_string +
-                        L"\": out of memory.";
-        return false;
-    }
-    hr = converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixel_bytes64),
-                               decoded_image.pixels.data());
-    if (FAILED(hr)) {
-        decoded_image = {};
-        error_message = L"--input: unable to read image file \"" + path_string +
-                        L"\": " + Format_hresult_message(hr);
-        return false;
-    }
-
-    for (size_t i = 3; i < decoded_image.pixels.size(); i += kBytesPerPixel32) {
-        if (decoded_image.pixels[i] != 255u) {
-            decoded_image = {};
-            error_message = kInputTransparencyUnsupportedMessage;
-            return false;
-        }
-    }
-
-    return true;
-}
-
-[[nodiscard]] bool
-Try_create_capture_from_input_image(DecodedInputImage const &decoded_image,
-                                    greenflame::GdiCaptureResult &capture,
-                                    std::wstring &error_message) {
-    capture.Free();
-    error_message.clear();
-
-    if (decoded_image.width <= 0 || decoded_image.height <= 0 ||
-        decoded_image.row_bytes <= 0 || decoded_image.pixels.empty()) {
-        error_message = L"Error: Failed to prepare the input image bitmap.";
-        return false;
-    }
-
+    int const width = static_cast<int>(width_u);
+    int const height = static_cast<int>(height_u);
     BITMAPINFO bitmap_info = {};
-    greenflame::Fill_bmi32_top_down(bitmap_info.bmiHeader, decoded_image.width,
-                                    decoded_image.height);
+    greenflame::Fill_bmi32_top_down(bitmap_info.bmiHeader, width, height);
 
     HDC const screen_dc = GetDC(nullptr);
     if (screen_dc == nullptr) {
+        dib_creation_failed = true;
         error_message = L"Error: Failed to acquire a screen DC while preparing the "
                         L"input image bitmap.";
         return false;
@@ -700,20 +688,39 @@ Try_create_capture_from_input_image(DecodedInputImage const &decoded_image,
                                             &bitmap_bits, nullptr, 0);
     ReleaseDC(nullptr, screen_dc);
     if (bitmap == nullptr || bitmap_bits == nullptr) {
+        if (bitmap != nullptr) {
+            (void)DeleteObject(bitmap);
+        }
+        dib_creation_failed = true;
         error_message = L"Error: Failed to create a 32bpp DIB for the input image.";
         return false;
     }
 
-    CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage-in-container")
-    std::span<uint8_t> destination_bytes{reinterpret_cast<uint8_t *>(bitmap_bits),
-                                         decoded_image.pixels.size()};
-    CLANG_WARN_IGNORE_POP()
-    std::copy(decoded_image.pixels.begin(), decoded_image.pixels.end(),
-              destination_bytes.begin());
+    decoded_capture.capture.bitmap = bitmap;
+    decoded_capture.capture.width = width;
+    decoded_capture.capture.height = height;
 
-    capture.bitmap = bitmap;
-    capture.width = decoded_image.width;
-    capture.height = decoded_image.height;
+    hr = converter->CopyPixels(nullptr, stride, static_cast<UINT>(pixel_bytes64),
+                               static_cast<BYTE *>(bitmap_bits));
+    if (FAILED(hr)) {
+        decoded_capture.capture.Free();
+        error_message = L"--input: unable to read image file \"" + path_string +
+                        L"\": " + Format_hresult_message(hr);
+        return false;
+    }
+
+    CLANG_WARN_IGNORE_PUSH("-Wunsafe-buffer-usage-in-container")
+    std::span<uint8_t const> const pixel_bytes{
+        static_cast<uint8_t const *>(bitmap_bits), static_cast<size_t>(pixel_bytes64)};
+    CLANG_WARN_IGNORE_POP()
+    for (size_t i = 3; i < pixel_bytes.size(); i += kBytesPerPixel32) {
+        if (pixel_bytes[i] != 255u) {
+            decoded_capture.capture.Free();
+            error_message = kInputTransparencyUnsupportedMessage;
+            return false;
+        }
+    }
+
     return true;
 }
 
@@ -1036,20 +1043,41 @@ Win32CaptureService::Save_capture_to_file(core::CaptureSaveRequest const &reques
     return save_result;
 }
 
+struct Win32InputImageService::CachedInputImage final {
+    std::wstring canonical_path = {};
+    GdiCaptureResult capture = {};
+    core::ImageSaveFormat format = core::ImageSaveFormat::Png;
+
+    ~CachedInputImage() { capture.Free(); }
+};
+
+Win32InputImageService::Win32InputImageService() = default;
+Win32InputImageService::~Win32InputImageService() = default;
+
 core::InputImageProbeResult
 Win32InputImageService::Probe_input_image(std::wstring_view path) {
-    DecodedInputImage decoded_image{};
+    cached_input_.reset();
+
+    DecodedInputCapture decoded_capture{};
     std::wstring error_message = {};
-    if (!Try_decode_input_image(path, decoded_image, error_message)) {
+    bool dib_creation_failed = false;
+    if (!Try_decode_input_image_to_capture(path, decoded_capture, error_message,
+                                           dib_creation_failed)) {
         return Make_probe_result(core::InputImageProbeStatus::SourceReadFailed,
                                  error_message);
     }
 
     core::InputImageProbeResult result{};
     result.status = core::InputImageProbeStatus::Success;
-    result.width = decoded_image.width;
-    result.height = decoded_image.height;
-    result.format = decoded_image.format;
+    result.width = decoded_capture.capture.width;
+    result.height = decoded_capture.capture.height;
+    result.format = decoded_capture.format;
+
+    auto cached = std::make_unique<CachedInputImage>();
+    cached->canonical_path = Normalize_input_cache_path(path);
+    cached->capture = decoded_capture.capture;
+    cached->format = decoded_capture.format;
+    cached_input_ = std::move(cached);
     return result;
 }
 
@@ -1062,23 +1090,31 @@ core::InputImageSaveResult Win32InputImageService::Save_input_image_to_file(
             L"Error: Input and output paths are required for --input.");
     }
 
-    DecodedInputImage decoded_image{};
-    std::wstring error_message = {};
-    if (!Try_decode_input_image(input_path, decoded_image, error_message)) {
-        return Make_input_save_result(core::InputImageSaveStatus::SourceReadFailed,
-                                      error_message);
-    }
-
     GdiCaptureResult source_capture{};
-    if (!Try_create_capture_from_input_image(decoded_image, source_capture,
-                                             error_message)) {
-        return Make_input_save_result(core::InputImageSaveStatus::SaveFailed,
-                                      error_message);
+    std::wstring const canonical_input = Normalize_input_cache_path(input_path);
+    if (cached_input_ != nullptr && cached_input_->capture.Is_valid() &&
+        Paths_equal_case_insensitive(cached_input_->canonical_path, canonical_input)) {
+        source_capture = cached_input_->capture;
+        cached_input_->capture = {};
+        cached_input_.reset();
+    } else {
+        cached_input_.reset();
+        DecodedInputCapture decoded_capture{};
+        std::wstring error_message = {};
+        bool dib_creation_failed = false;
+        if (!Try_decode_input_image_to_capture(input_path, decoded_capture,
+                                               error_message, dib_creation_failed)) {
+            return Make_input_save_result(
+                dib_creation_failed ? core::InputImageSaveStatus::SaveFailed
+                                    : core::InputImageSaveStatus::SourceReadFailed,
+                error_message);
+        }
+        source_capture = decoded_capture.capture;
     }
 
     core::CaptureSaveRequest capture_request{};
     capture_request.source_rect_screen =
-        core::RectPx::From_ltrb(0, 0, decoded_image.width, decoded_image.height);
+        core::RectPx::From_ltrb(0, 0, source_capture.width, source_capture.height);
     capture_request.padding_px = request.padding_px;
     capture_request.fill_color = request.fill_color;
     capture_request.annotations = request.annotations;

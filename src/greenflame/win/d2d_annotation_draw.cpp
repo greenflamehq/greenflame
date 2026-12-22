@@ -493,6 +493,100 @@ bool Draw_d2d_freehand_points(ID2D1RenderTarget *render_target,
     return true;
 }
 
+namespace {
+
+[[nodiscard]] bool Try_match_translated_points(std::span<const core::PointPx> cached,
+                                               std::span<const core::PointPx> current,
+                                               int32_t &dx, int32_t &dy) noexcept {
+    if (cached.size() != current.size() || cached.empty()) {
+        return false;
+    }
+    dx = current[0].x - cached[0].x;
+    dy = current[0].y - cached[0].y;
+    for (size_t i = 1; i < current.size(); ++i) {
+        if (current[i].x - cached[i].x != dx || current[i].y - cached[i].y != dy) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] bool
+Draw_freehand_annotation(ID2D1RenderTarget *render_target,
+                         D2DAnnotationDrawContext context, uint64_t annotation_id,
+                         core::FreehandStrokeAnnotation const &freehand) {
+    if (freehand.freehand_tip_shape != core::FreehandTipShape::Round ||
+        freehand.points.size() < 2 || context.freehand_geometries == nullptr ||
+        annotation_id == 0) {
+        return Draw_d2d_freehand_points(render_target, context, freehand.points,
+                                        freehand.style, freehand.freehand_tip_shape);
+    }
+
+    if (render_target == nullptr || context.solid_brush == nullptr ||
+        context.round_cap_style == nullptr || context.factory == nullptr) {
+        return false;
+    }
+
+    context.solid_brush->SetColor(
+        Colorref_to_d2d(freehand.style.color,
+                        Alpha_from_opacity_percent(freehand.style.opacity_percent)));
+    float const stroke_width = static_cast<float>(freehand.style.width_px);
+
+    auto const existing = context.freehand_geometries->find(annotation_id);
+    if (existing != context.freehand_geometries->end() && existing->second.geometry) {
+        int32_t dx = 0;
+        int32_t dy = 0;
+        if (Try_match_translated_points(existing->second.points, freehand.points, dx,
+                                        dy)) {
+            if (dx == 0 && dy == 0) {
+                render_target->DrawGeometry(existing->second.geometry.Get(),
+                                            context.solid_brush, stroke_width,
+                                            context.round_cap_style);
+                return true;
+            }
+            D2D1_MATRIX_3X2_F saved_transform{};
+            render_target->GetTransform(&saved_transform);
+            render_target->SetTransform(
+                D2D1::Matrix3x2F::Translation(static_cast<float>(dx),
+                                              static_cast<float>(dy)) *
+                saved_transform);
+            render_target->DrawGeometry(existing->second.geometry.Get(),
+                                        context.solid_brush, stroke_width,
+                                        context.round_cap_style);
+            render_target->SetTransform(saved_transform);
+            return true;
+        }
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+    if (FAILED(context.factory->CreatePathGeometry(path.GetAddressOf()))) {
+        return false;
+    }
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(path->Open(sink.GetAddressOf()))) {
+        return false;
+    }
+    sink->BeginFigure(Pt(freehand.points[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+    for (size_t index = 1; index < freehand.points.size(); ++index) {
+        sink->AddLine(Pt(freehand.points[index]));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) {
+        return false;
+    }
+
+    D2DCachedFreehandGeometry cached{};
+    cached.points = freehand.points;
+    cached.geometry = path;
+    (*context.freehand_geometries)[annotation_id] = std::move(cached);
+
+    render_target->DrawGeometry(path.Get(), context.solid_brush, stroke_width,
+                                context.round_cap_style);
+    return true;
+}
+
+} // namespace
+
 bool Draw_d2d_annotation(ID2D1RenderTarget *render_target,
                          D2DAnnotationDrawContext context,
                          core::Annotation const &annotation) {
@@ -501,9 +595,8 @@ bool Draw_d2d_annotation(ID2D1RenderTarget *render_target,
     bool drawn = true;
     std::visit(core::Overloaded{
                    [&](core::FreehandStrokeAnnotation const &freehand) {
-                       drawn = Draw_d2d_freehand_points(render_target, context,
-                                                        freehand.points, freehand.style,
-                                                        freehand.freehand_tip_shape);
+                       drawn = Draw_freehand_annotation(render_target, context,
+                                                        annotation.id, freehand);
                    },
                    [&](core::LineAnnotation const &line) {
                        drawn = Draw_line(render_target, context, line);

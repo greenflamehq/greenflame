@@ -163,7 +163,7 @@ uint8_t GreenflameApp::Run() {
         return To_exit_code(ProcessExitCode::TrayWindowCreateFailed);
     }
     Show_config_issue(load_result, tray_window_);
-    overlay_window_.On_config_updated();
+    overlay_window_.On_config_updated(/*spell_check_changed=*/true);
 
     ChangeNotificationGuard watcher;
     {
@@ -213,15 +213,23 @@ uint8_t GreenflameApp::Run() {
         } else if (result == WAIT_TIMEOUT) {
             debouncing = false;
             bool const had_issue = load_result.issue.has_value();
-            load_result = Load_app_config();
+            AppConfigLoadResult reloaded =
+                Load_app_config_for_reload(/*skip_parse_if_self_saved=*/!had_issue);
+            core::ConfigReloadDecision const decision = core::Evaluate_config_reload(
+                config_, had_issue, reloaded.config, reloaded.issue.has_value(),
+                reloaded.matched_last_saved_json);
+            if (!decision.should_apply) {
+                continue;
+            }
+            load_result = std::move(reloaded);
             config_ = load_result.config;
-            if (had_issue && !load_result.issue.has_value()) {
+            if (decision.issue_recovered) {
                 Show_config_recovery(tray_window_);
             }
-            if (!had_issue && load_result.issue.has_value()) {
+            if (decision.issue_introduced) {
                 Show_config_issue(load_result, tray_window_);
             }
-            overlay_window_.On_config_updated();
+            overlay_window_.On_config_updated(decision.spell_check_changed);
             continue;
         }
 

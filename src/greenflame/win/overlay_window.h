@@ -63,11 +63,11 @@ class OverlayWindow final {
 
     [[nodiscard]] bool Is_open() const;
 
-    // Call after the app config has been reloaded from disk. If the overlay is
-    // open, the spell check service is rebuilt immediately; otherwise it will
-    // be rebuilt on the next Open(). Fires On_spell_check_languages_unsupported
-    // if any requested language is unavailable on this machine.
-    void On_config_updated();
+    // Call after the app config has been reloaded from disk. When spell_check_changed
+    // is true, rebuilds the spell check service (immediately if open, or lazily on next
+    // Open()) and fires On_spell_check_languages_unsupported if any requested language
+    // is unavailable on this machine.
+    void On_config_updated(bool spell_check_changed = true);
 
   private:
     void Rebuild_spell_check_service();
@@ -223,7 +223,11 @@ class OverlayWindow final {
     [[nodiscard]] bool Read_clipboard_bytes(UINT fmt, std::string &out) const;
     void Reset_caret_blink();
     void Stop_caret_blink() noexcept;
+    void Update_caret_blink_timer() noexcept;
     void Update_selected_annotation_marquee_timer() noexcept;
+    void Schedule_tool_size_config_save() noexcept;
+    void Flush_pending_tool_size_config_save();
+    void Save_config_now();
     void Advance_selected_annotation_marquee_phase() noexcept;
     // Steps the animations whose WM_TIMER is starved by back-to-back paints, and
     // hides the tool-size label once its time is up.
@@ -414,7 +418,9 @@ class OverlayWindow final {
     bool testing_toolbar_ = false;
     bool spell_check_ready_ = false;
     bool caret_blink_visible_ = true;
+    bool caret_blink_timer_running_ = false;
     bool selected_annotation_marquee_timer_running_ = false;
+    bool tool_size_config_dirty_ = false;
     bool suppress_next_lbutton_up_ = false;
     // The last WM_LBUTTONDOWN went to overlay UI.
     bool last_press_on_overlay_ui_ = false;

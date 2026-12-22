@@ -66,14 +66,19 @@ class TrayWindow final {
     void Notify_copy_last_window_to_clipboard();
     void Notify_toggle_include_cursor();
     void Notify_toggle_start_with_windows();
+    void Start_deferred_copy_window();
+    void Cancel_deferred_copy_window() noexcept;
+    void On_deferred_copy_window_timer();
 
     ITrayEvents *events_ = nullptr;
     HWND hwnd_ = nullptr;
     HINSTANCE hinstance_ = nullptr;
+    std::unique_ptr<ToastPopup> toast_popup_;
     UINT taskbar_created_message_ = 0;
+    uint32_t tray_overflow_retry_count_ = 0;
     bool testing_hotkeys_enabled_ = false;
     bool start_with_windows_enabled_ = false;
-    std::unique_ptr<ToastPopup> toast_popup_;
+    bool tray_overflow_timer_active_ = false;
 };
 
 } // namespace greenflame

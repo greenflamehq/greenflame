@@ -332,14 +332,39 @@ AnnotationController::Selected_annotation_bounds() const noexcept {
 
 std::optional<AnnotationEditTarget>
 AnnotationController::Annotation_edit_target_at(PointPx cursor) const noexcept {
-    return Hit_test_annotation_edit_target(document_.selected_annotation_ids,
-                                           document_.annotations,
-                                           Selected_annotation_bounds(), cursor);
+    if (std::optional<AnnotationEditTarget> const selected_target =
+            Selected_annotation_edit_target_at(cursor);
+        selected_target.has_value()) {
+        return selected_target;
+    }
+    std::optional<size_t> const index =
+        Index_of_topmost_annotation_at(document_.annotations, cursor);
+    if (!index.has_value()) {
+        return std::nullopt;
+    }
+    return AnnotationEditTarget{document_.annotations[*index].id,
+                                AnnotationEditTargetKind::Body};
 }
 
 std::optional<AnnotationEditTarget>
 AnnotationController::Selected_annotation_edit_target_at(
     PointPx cursor) const noexcept {
+    if (document_.selected_annotation_ids.empty()) {
+        return std::nullopt;
+    }
+    if (document_.selected_annotation_ids.size() == 1) {
+        std::optional<size_t> const selected_index = Selected_annotation_index();
+        if (!selected_index.has_value()) {
+            return std::nullopt;
+        }
+        std::span<const Annotation> const single_annotation =
+            std::span<const Annotation>(document_.annotations)
+                .subspan(*selected_index, 1);
+        return Hit_test_selected_annotation_edit_target(
+            document_.selected_annotation_ids, single_annotation,
+            Annotation_selection_frame_bounds(document_.annotations[*selected_index]),
+            cursor);
+    }
     return Hit_test_selected_annotation_edit_target(
         document_.selected_annotation_ids, document_.annotations,
         Selected_annotation_bounds(), cursor);

@@ -520,6 +520,10 @@ std::optional<AnnotationEditTarget> Hit_test_selected_annotation_edit_target(
     std::span<const uint64_t> selected_annotation_ids,
     std::span<const Annotation> annotations, std::optional<RectPx> selection_bounds,
     PointPx cursor) noexcept {
+    if (selected_annotation_ids.empty()) {
+        return std::nullopt;
+    }
+
     Annotation const *selected_annotation = nullptr;
     if (selected_annotation_ids.size() == 1) {
         std::optional<size_t> const selected_index =

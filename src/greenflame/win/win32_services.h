@@ -52,11 +52,22 @@ class Win32AnnotationPreparationService final : public IAnnotationPreparationSer
 
 class Win32InputImageService final : public IInputImageService {
   public:
+    Win32InputImageService();
+    ~Win32InputImageService() override;
+
+    Win32InputImageService(Win32InputImageService const &) = delete;
+    Win32InputImageService &operator=(Win32InputImageService const &) = delete;
+
     [[nodiscard]] core::InputImageProbeResult
     Probe_input_image(std::wstring_view path) override;
     [[nodiscard]] core::InputImageSaveResult Save_input_image_to_file(
         core::InputImageSaveRequest const &request, std::wstring_view input_path,
         std::wstring_view output_path, core::ImageSaveFormat format) override;
+
+  private:
+    struct CachedInputImage;
+
+    std::unique_ptr<CachedInputImage> cached_input_;
 };
 
 class Win32FileSystemService final : public IFileSystemService {

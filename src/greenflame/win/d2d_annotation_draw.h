@@ -22,6 +22,14 @@ struct D2DObfuscateBitmap final {
 };
 using D2DObfuscateBitmapMap = std::unordered_map<uint64_t, D2DObfuscateBitmap>;
 
+// A cached D2D path geometry for a committed round-tip freehand stroke
+// (points.size() >= 2). Built from ID2D1Factory so it is device-independent.
+struct D2DCachedFreehandGeometry final {
+    std::vector<core::PointPx> points = {};
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
+};
+using D2DFreehandGeometryMap = std::unordered_map<uint64_t, D2DCachedFreehandGeometry>;
+
 // Obfuscate raster uploads (CreateBitmap) and their bytes. The render bench reads it.
 struct D2DUploadStats final {
     size_t count = 0;
@@ -36,6 +44,7 @@ struct D2DAnnotationDrawContext final {
     D2DObfuscateBitmapMap *obfuscate_bitmaps = nullptr;
     D2DAnnotationBitmapMap *text_bitmaps = nullptr;
     D2DAnnotationBitmapMap *bubble_bitmaps = nullptr;
+    D2DFreehandGeometryMap *freehand_geometries = nullptr;
     D2DUploadStats *obfuscate_uploads = nullptr; // optional
     // Set when an obfuscate could not be drawn (its upload failed, or its raster data
     // is inconsistent): the target then shows what is under it in the clear, so the
