@@ -2,6 +2,11 @@
 
 This repository builds `greenflame.exe`, a Windows-only screenshot and annotation tool.
 
+Treat greenflame as a regular noun. Use "Greenflame" only at the
+beginning of a sentence. Otherwise use lowercase in prose and
+user-facing text, preserving required identifiers, filenames,
+commands and external proper names.
+
 Agents MUST follow this file and the authoritative docs linked below.
 
 ---
@@ -59,6 +64,13 @@ The four allowed types (all lowercase):
 If asked to commit as anything other than these four types, ask for clarification unless the user has already explained why.
 
 When asked to commit, the build rules do not apply
+
+---
+
+## Pull Requests
+
+- Wait at least 5 minutes after opening a pull request before squash-merging it, so asynchronous or automated reviews have time to arrive.
+- Before squash-merging a pull request on GitHub, check for any reviews, review threads, or PR comments and address them first.
 
 ---
 
