@@ -49,11 +49,60 @@ struct FreehandStrokeAnnotation final {
     operator==(FreehandStrokeAnnotation const &) const noexcept = default;
 };
 
+enum class LineArrowMode : uint8_t {
+    None,
+    End,
+    Start,
+    Both,
+};
+
+[[nodiscard]] constexpr bool Line_arrow_mode_has_start(LineArrowMode mode) noexcept {
+    return mode == LineArrowMode::Start || mode == LineArrowMode::Both;
+}
+
+[[nodiscard]] constexpr bool Line_arrow_mode_has_end(LineArrowMode mode) noexcept {
+    return mode == LineArrowMode::End || mode == LineArrowMode::Both;
+}
+
+[[nodiscard]] constexpr LineArrowMode
+Line_arrow_mode_from_ends(bool arrow_start, bool arrow_end) noexcept {
+    if (arrow_start && arrow_end) {
+        return LineArrowMode::Both;
+    }
+    if (arrow_start) {
+        return LineArrowMode::Start;
+    }
+    if (arrow_end) {
+        return LineArrowMode::End;
+    }
+    return LineArrowMode::None;
+}
+
+[[nodiscard]] constexpr LineArrowMode
+Next_line_arrow_mode(LineArrowMode mode) noexcept {
+    switch (mode) {
+    case LineArrowMode::None:
+        return LineArrowMode::End;
+    case LineArrowMode::End:
+        return LineArrowMode::Start;
+    case LineArrowMode::Start:
+        return LineArrowMode::Both;
+    case LineArrowMode::Both:
+        return LineArrowMode::None;
+    }
+    return LineArrowMode::End;
+}
+
 struct LineAnnotation final {
     PointPx start = {};
     PointPx end = {};
     StrokeStyle style = {};
-    bool arrow_head = false;
+    bool arrow_start = false;
+    bool arrow_end = false;
+
+    [[nodiscard]] constexpr bool Has_arrow_head() const noexcept {
+        return arrow_start || arrow_end;
+    }
 
     constexpr bool operator==(LineAnnotation const &) const noexcept = default;
 };

@@ -7,7 +7,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMinimum) {
     AppConfig config{};
     config.brush_size = 0;
     config.line_size = 0;
-    config.arrow_size = 0;
     config.rect_size = 0;
     config.highlighter_size = 0;
     config.bubble_size = 0;
@@ -22,7 +21,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMinimum) {
 
     EXPECT_EQ(config.brush_size, 1);
     EXPECT_EQ(config.line_size, 1);
-    EXPECT_EQ(config.arrow_size, 1);
     EXPECT_EQ(config.rect_size, 1);
     EXPECT_EQ(config.highlighter_size, 1);
     EXPECT_EQ(config.bubble_size, 1);
@@ -38,7 +36,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMaximum) {
     AppConfig config{};
     config.brush_size = 500;
     config.line_size = 500;
-    config.arrow_size = 500;
     config.rect_size = 500;
     config.highlighter_size = 500;
     config.bubble_size = 500;
@@ -53,7 +50,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMaximum) {
 
     EXPECT_EQ(config.brush_size, 50);
     EXPECT_EQ(config.line_size, 50);
-    EXPECT_EQ(config.arrow_size, 50);
     EXPECT_EQ(config.rect_size, 50);
     EXPECT_EQ(config.highlighter_size, 50);
     EXPECT_EQ(config.bubble_size, 50);
@@ -63,6 +59,13 @@ TEST(app_config, Normalize_ClampsToolSizesToMaximum) {
     EXPECT_EQ(config.current_highlighter_color_index, 5);
     EXPECT_EQ(config.highlighter_opacity_percent, 100);
     EXPECT_EQ(config.tool_size_overlay_duration_ms, 2500);
+}
+
+TEST(app_config, Defaults_LineArrowModeDefaultsToEnd) {
+    AppConfig const config{};
+
+    EXPECT_FALSE(config.line_arrow_start);
+    EXPECT_TRUE(config.line_arrow_end);
 }
 
 TEST(app_config, Defaults_UseBlackFirstPaletteEntryAndCurrentSlotZero) {
@@ -675,7 +678,8 @@ TEST(app_config_json, Parse_RejectsInvalidTextCurrentFontToken) {
 TEST(app_config_json, Serialize_WritesSizeOnlyToolsAndFontTokensWhenNonDefault) {
     AppConfig config{};
     config.line_size = 7;
-    config.arrow_size = 8;
+    config.line_arrow_start = true;
+    config.line_arrow_end = false;
     config.rect_size = 9;
     config.ellipse_size = 10;
     config.text_current_font = TextFontChoice::Mono;
@@ -685,7 +689,9 @@ TEST(app_config_json, Serialize_WritesSizeOnlyToolsAndFontTokensWhenNonDefault) 
     std::optional<AppConfig> const parsed = Parse_app_config_json(json);
 
     EXPECT_NE(json.find(R"json("line")json"), std::string::npos);
-    EXPECT_NE(json.find(R"json("arrow")json"), std::string::npos);
+    EXPECT_NE(json.find(R"json("arrow_start")json"), std::string::npos);
+    EXPECT_NE(json.find(R"json("arrow_end")json"), std::string::npos);
+    EXPECT_EQ(json.find(R"json("arrow":)json"), std::string::npos);
     EXPECT_NE(json.find(R"json("rect")json"), std::string::npos);
     EXPECT_NE(json.find(R"json("ellipse")json"), std::string::npos);
     EXPECT_NE(json.find(R"json("current_font")json"), std::string::npos);
@@ -697,11 +703,41 @@ TEST(app_config_json, Serialize_WritesSizeOnlyToolsAndFontTokensWhenNonDefault) 
     }
     AppConfig const &parsed_value = parsed.value();
     EXPECT_EQ(parsed_value.line_size, 7);
-    EXPECT_EQ(parsed_value.arrow_size, 8);
+    EXPECT_TRUE(parsed_value.line_arrow_start);
+    EXPECT_FALSE(parsed_value.line_arrow_end);
     EXPECT_EQ(parsed_value.rect_size, 9);
     EXPECT_EQ(parsed_value.ellipse_size, 10);
     EXPECT_EQ(parsed_value.text_current_font, TextFontChoice::Mono);
     EXPECT_EQ(parsed_value.bubble_current_font, TextFontChoice::Art);
+}
+
+TEST(app_config_json,
+     Parse_AcceptsLegacyToolsArrowSizeAsFallbackAndPrefersExplicitLineSize) {
+    {
+        AppConfigParseResult const fallback_result =
+            Parse_app_config_json_with_diagnostics(
+                R"json({"tools":{"arrow":{"size":9}}})json");
+        EXPECT_FALSE(fallback_result.Has_error());
+        EXPECT_EQ(fallback_result.config.line_size, 9);
+    }
+
+    {
+        AppConfigParseResult const explicit_result =
+            Parse_app_config_json_with_diagnostics(
+                R"json({"tools":{"line":{"size":6},"arrow":{"size":9}}})json");
+        EXPECT_FALSE(explicit_result.Has_error());
+        EXPECT_EQ(explicit_result.config.line_size, 6);
+    }
+
+    {
+        AppConfigParseResult const invalid_bool =
+            Parse_app_config_json_with_diagnostics(
+                R"json({"tools":{"line":{"arrow_start":"true"}}})json");
+        EXPECT_TRUE(invalid_bool.Has_error());
+        ASSERT_TRUE(invalid_bool.diagnostic.has_value());
+        EXPECT_THAT(invalid_bool.diagnostic->message,
+                    testing::HasSubstr(L"tools.line.arrow_start"));
+    }
 }
 
 TEST(app_config_json, Serialize_WritesFontFamiliesAndSaveFieldsWhenNonDefault) {

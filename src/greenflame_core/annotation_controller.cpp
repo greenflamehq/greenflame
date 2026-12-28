@@ -51,7 +51,7 @@ void AnnotationController::Reset_for_session() {
     freehand_style_ = {};
     freehand_smoothing_mode_ = FreehandSmoothingMode::Smooth;
     line_style_ = {};
-    arrow_style_ = {};
+    line_arrow_mode_ = LineArrowMode::End;
     rect_style_ = {};
     ellipse_style_ = {};
     highlighter_style_ = Default_highlighter_style();
@@ -84,7 +84,53 @@ bool AnnotationController::Toggle_tool(AnnotationToolId id) {
     return true;
 }
 
+bool AnnotationController::Select_line_arrow_preset(LineArrowMode mode) {
+    if (registry_.Find_by_id(AnnotationToolId::Line) == nullptr ||
+        Has_active_gesture()) {
+        return false;
+    }
+    if (active_tool_ == AnnotationToolId::Line && line_arrow_mode_ == mode) {
+        active_tool_.reset();
+    } else {
+        active_tool_ = AnnotationToolId::Line;
+        line_arrow_mode_ = mode;
+        document_.selected_annotation_ids.clear();
+        registry_.On_stroke_style_changed();
+    }
+    return true;
+}
+
+bool AnnotationController::Cycle_line_arrow_mode() {
+    if (registry_.Find_by_id(AnnotationToolId::Line) == nullptr ||
+        Has_active_gesture()) {
+        return false;
+    }
+    line_arrow_mode_ = Next_line_arrow_mode(line_arrow_mode_);
+    active_tool_ = AnnotationToolId::Line;
+    document_.selected_annotation_ids.clear();
+    registry_.On_stroke_style_changed();
+    return true;
+}
+
+bool AnnotationController::Set_line_arrow_mode(LineArrowMode mode) noexcept {
+    if (line_arrow_mode_ == mode) {
+        return false;
+    }
+    line_arrow_mode_ = mode;
+    registry_.On_stroke_style_changed();
+    return true;
+}
+
 bool AnnotationController::Toggle_tool_by_hotkey(wchar_t hotkey, bool shift) {
+    wchar_t const normalized = static_cast<wchar_t>(std::towupper(hotkey));
+    if (normalized == L'L') {
+        return shift ? Cycle_line_arrow_mode()
+                     : Select_line_arrow_preset(LineArrowMode::None);
+    }
+    if (normalized == L'A') {
+        return Select_line_arrow_preset(shift ? LineArrowMode::Both
+                                              : LineArrowMode::End);
+    }
     IAnnotationTool *const tool = registry_.Find_by_hotkey(hotkey, shift);
     if (tool == nullptr) {
         return false;
@@ -94,11 +140,15 @@ bool AnnotationController::Toggle_tool_by_hotkey(wchar_t hotkey, bool shift) {
 
 std::vector<AnnotationToolbarButtonView>
 AnnotationController::Build_toolbar_button_views() const {
-    return registry_.Build_toolbar_button_views(active_tool_);
+    return registry_.Build_toolbar_button_views(active_tool_, line_arrow_mode_);
 }
 
 std::optional<AnnotationToolId>
 AnnotationController::Tool_id_from_hotkey(wchar_t hotkey, bool shift) const {
+    wchar_t const normalized = static_cast<wchar_t>(std::towupper(hotkey));
+    if (normalized == L'L' || normalized == L'A') {
+        return AnnotationToolId::Line;
+    }
     IAnnotationTool const *const tool = registry_.Find_by_hotkey(hotkey, shift);
     if (tool == nullptr) {
         return std::nullopt;
@@ -112,8 +162,6 @@ int32_t AnnotationController::Tool_size_step(AnnotationToolId tool) const noexce
         return freehand_style_.width_px;
     case AnnotationToolId::Line:
         return line_style_.width_px;
-    case AnnotationToolId::Arrow:
-        return arrow_style_.width_px;
     case AnnotationToolId::Rectangle:
         return rect_style_.width_px;
     case AnnotationToolId::Ellipse:
@@ -139,8 +187,6 @@ int32_t AnnotationController::Tool_physical_size(AnnotationToolId tool) const no
         return freehand_style_.width_px;
     case AnnotationToolId::Line:
         return line_style_.width_px;
-    case AnnotationToolId::Arrow:
-        return arrow_style_.width_px;
     case AnnotationToolId::Rectangle:
         return rect_style_.width_px;
     case AnnotationToolId::Ellipse:
@@ -175,12 +221,6 @@ bool AnnotationController::Set_tool_size_step(AnnotationToolId tool,
             return false;
         }
         line_style_.width_px = clamped;
-        break;
-    case AnnotationToolId::Arrow:
-        if (arrow_style_.width_px == clamped) {
-            return false;
-        }
-        arrow_style_.width_px = clamped;
         break;
     case AnnotationToolId::Rectangle:
         if (rect_style_.width_px == clamped) {
@@ -241,7 +281,6 @@ bool AnnotationController::Set_brush_annotation_color(COLORREF color) noexcept {
     }
     freehand_style_.color = color;
     line_style_.color = color;
-    arrow_style_.color = color;
     rect_style_.color = color;
     ellipse_style_.color = color;
     registry_.On_stroke_style_changed();
@@ -1064,8 +1103,6 @@ StrokeStyle AnnotationController::Current_stroke_style() const noexcept {
         return highlighter_style_;
     case AnnotationToolId::Line:
         return line_style_;
-    case AnnotationToolId::Arrow:
-        return arrow_style_;
     case AnnotationToolId::Rectangle:
     case AnnotationToolId::FilledRectangle:
         return rect_style_;
@@ -1081,6 +1118,10 @@ StrokeStyle AnnotationController::Current_stroke_style() const noexcept {
     return freehand_style_;
 }
 
+LineArrowMode AnnotationController::Current_line_arrow_mode() const noexcept {
+    return line_arrow_mode_;
+}
+
 FreehandSmoothingMode
 AnnotationController::Current_freehand_smoothing_mode() const noexcept {
     switch (active_tool_.value_or(AnnotationToolId::Freehand)) {
@@ -1089,7 +1130,6 @@ AnnotationController::Current_freehand_smoothing_mode() const noexcept {
     case AnnotationToolId::Freehand:
         return freehand_smoothing_mode_;
     case AnnotationToolId::Line:
-    case AnnotationToolId::Arrow:
     case AnnotationToolId::Rectangle:
     case AnnotationToolId::FilledRectangle:
     case AnnotationToolId::Ellipse:

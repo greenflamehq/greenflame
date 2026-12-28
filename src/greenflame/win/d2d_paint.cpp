@@ -6,6 +6,7 @@
 #include "greenflame/win/overlay_button.h"
 #include "greenflame/win/overlay_top_layer.h"
 #include "greenflame_core/annotation_hit_test.h"
+#include "greenflame_core/annotation_tool.h"
 #include "greenflame_core/color_picker.h"
 #include "greenflame_core/profiling.h"
 #include "greenflame_core/selection_handles.h"
@@ -56,6 +57,15 @@ constexpr float kEyedropperTooltipSwatchSizePx = 12.f;
 constexpr float kEyedropperTooltipSwatchGapPx = 6.f;
 constexpr float kEyedropperTooltipPadPx = 4.f;
 constexpr float kEyedropperTooltipMarginPx = 4.f;
+constexpr float kInlineGroupRailPadPx = 4.f;
+constexpr float kInlineGroupRailAlpha = 0.92f;
+constexpr float kInlineGroupRailBorderWidthPx = 1.f;
+constexpr float kInlineGroupActiveRingWidthPx = 2.f;
+constexpr float kInlineGroupActiveRingOutsetPx = 1.f;
+constexpr int32_t kToolbarButtonDirtyMarginPx = 10;
+constexpr float kArrowCursorStubRatio = 0.25f;
+constexpr float kArrowCursorWhiteWidthPx = 3.f;
+constexpr float kArrowCursorBlackWidthPx = 1.f;
 constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
 
 [[nodiscard]] constexpr bool Float_equal(float a, float b) noexcept {
@@ -2086,20 +2096,22 @@ void Draw_text_cursor_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 }
 
 void Draw_arrow_cursor_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
-                               core::PointPx cursor, int32_t width_px) {
+                               core::PointPx cursor,
+                               ArrowCursorPreview const &preview) {
+    if (preview.mode == core::LineArrowMode::None) {
+        return;
+    }
     int32_t const clamped_width =
-        std::max<int32_t>(core::StrokeStyle::kMinWidthPx, width_px);
+        std::max<int32_t>(core::StrokeStyle::kMinWidthPx, preview.width_px);
     if (!res.arrow_cursor_preview_cache.geometry ||
-        res.arrow_cursor_preview_cache.width_px != clamped_width) {
+        res.arrow_cursor_preview_cache.width_px != clamped_width ||
+        res.arrow_cursor_preview_cache.mode != preview.mode) {
         float const w = static_cast<float>(clamped_width);
-        // Stabilized arrowhead geometry built at origin (0, 0) with tip at (0, 0).
         float const head_length =
             kArrowBaseLength + w * (kArrowLengthPerStroke - kArrowOverlapPerStroke);
         float const head_half = (kArrowBaseWidth + w * kArrowWidthPerStroke) / 2.f;
-        constexpr float stub_ratio = 0.25f;
-        float const stub_length = head_length * stub_ratio;
-        float const base_x = -head_length;
-        float const stub_start_x = base_x - stub_length;
+        float const stub_length = head_length * kArrowCursorStubRatio;
+        float const shaft_half = w * kHalfPixel;
 
         Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow_outline;
         if (FAILED(res.factory->CreatePathGeometry(arrow_outline.GetAddressOf()))) {
@@ -2109,21 +2121,52 @@ void Draw_arrow_cursor_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         if (FAILED(arrow_outline->Open(sink.GetAddressOf()))) {
             return;
         }
-        float const shaft_half = w * kHalfPixel;
-        sink->BeginFigure(D2D1::Point2F(stub_start_x, -shaft_half),
-                          D2D1_FIGURE_BEGIN_HOLLOW);
-        sink->AddLine(D2D1::Point2F(base_x, -shaft_half));
-        sink->AddLine(D2D1::Point2F(base_x, -head_half));
-        sink->AddLine(D2D1::Point2F(0.f, 0.f));
-        sink->AddLine(D2D1::Point2F(base_x, head_half));
-        sink->AddLine(D2D1::Point2F(base_x, shaft_half));
-        sink->AddLine(D2D1::Point2F(stub_start_x, shaft_half));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (preview.mode == core::LineArrowMode::End) {
+            float const base_x = -head_length;
+            float const stub_start_x = base_x - stub_length;
+            sink->BeginFigure(D2D1::Point2F(stub_start_x, -shaft_half),
+                              D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddLine(D2D1::Point2F(base_x, -shaft_half));
+            sink->AddLine(D2D1::Point2F(base_x, -head_half));
+            sink->AddLine(D2D1::Point2F(0.f, 0.f));
+            sink->AddLine(D2D1::Point2F(base_x, head_half));
+            sink->AddLine(D2D1::Point2F(base_x, shaft_half));
+            sink->AddLine(D2D1::Point2F(stub_start_x, shaft_half));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        } else if (preview.mode == core::LineArrowMode::Start) {
+            float const base_x = head_length;
+            float const stub_end_x = base_x + stub_length;
+            sink->BeginFigure(D2D1::Point2F(stub_end_x, -shaft_half),
+                              D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddLine(D2D1::Point2F(base_x, -shaft_half));
+            sink->AddLine(D2D1::Point2F(base_x, -head_half));
+            sink->AddLine(D2D1::Point2F(0.f, 0.f));
+            sink->AddLine(D2D1::Point2F(base_x, head_half));
+            sink->AddLine(D2D1::Point2F(base_x, shaft_half));
+            sink->AddLine(D2D1::Point2F(stub_end_x, shaft_half));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        } else {
+            // Both: symmetric double-headed outline centered on cursor (0, 0).
+            float const half_shaft = stub_length;
+            float const tip_x = half_shaft + head_length;
+            sink->BeginFigure(D2D1::Point2F(-tip_x, 0.f), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddLine(D2D1::Point2F(-half_shaft, -head_half));
+            sink->AddLine(D2D1::Point2F(-half_shaft, -shaft_half));
+            sink->AddLine(D2D1::Point2F(half_shaft, -shaft_half));
+            sink->AddLine(D2D1::Point2F(half_shaft, -head_half));
+            sink->AddLine(D2D1::Point2F(tip_x, 0.f));
+            sink->AddLine(D2D1::Point2F(half_shaft, head_half));
+            sink->AddLine(D2D1::Point2F(half_shaft, shaft_half));
+            sink->AddLine(D2D1::Point2F(-half_shaft, shaft_half));
+            sink->AddLine(D2D1::Point2F(-half_shaft, head_half));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        }
         if (FAILED(sink->Close())) {
             return;
         }
         res.arrow_cursor_preview_cache.geometry = std::move(arrow_outline);
         res.arrow_cursor_preview_cache.width_px = clamped_width;
+        res.arrow_cursor_preview_cache.mode = preview.mode;
     }
 
     D2D1_MATRIX_3X2_F old_transform{};
@@ -2131,15 +2174,13 @@ void Draw_arrow_cursor_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     rt->SetTransform(Compose_translation_before(
         old_transform, static_cast<float>(cursor.x), static_cast<float>(cursor.y)));
 
-    constexpr float white_w = 3.f;
-    constexpr float black_w = 1.f;
     res.solid_brush->SetColor(D2D1::ColorF(1.f, 1.f, 1.f));
     rt->DrawGeometry(res.arrow_cursor_preview_cache.geometry.Get(),
-                     res.solid_brush.Get(), white_w, nullptr);
+                     res.solid_brush.Get(), kArrowCursorWhiteWidthPx, nullptr);
 
     res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
     rt->DrawGeometry(res.arrow_cursor_preview_cache.geometry.Get(),
-                     res.solid_brush.Get(), black_w, nullptr);
+                     res.solid_brush.Get(), kArrowCursorBlackWidthPx, nullptr);
 
     rt->SetTransform(old_transform);
 }
@@ -2172,6 +2213,80 @@ void Draw_toolbar(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     if (input.toolbar_buttons.empty()) {
         return;
     }
+
+    auto const group_at = [&](size_t index) noexcept -> uint8_t {
+        return index < input.toolbar_button_inline_groups.size()
+                   ? input.toolbar_button_inline_groups[index]
+                   : core::kNoInlineToolbarGroup;
+    };
+
+    // Style 1C: Crisp paper rail behind each contiguous collinear run of inline-group
+    // preset buttons. Splitting on direction changes or gaps keeps corner wraps and
+    // monitor-seam jumps clean.
+    if (!input.toolbar_button_inline_groups.empty()) {
+        enum class RunAxis : uint8_t { Unknown, Horizontal, Vertical };
+        size_t i = 0;
+        while (i < input.toolbar_buttons.size()) {
+            uint8_t const group_id = group_at(i);
+            IOverlayButton const *const first_btn = input.toolbar_buttons[i];
+            if (group_id == core::kNoInlineToolbarGroup || first_btn == nullptr) {
+                ++i;
+                continue;
+            }
+            core::RectPx run_bounds = first_btn->Bounds();
+            RunAxis axis = RunAxis::Unknown;
+            size_t run_end = i;
+            while (run_end + 1 < input.toolbar_buttons.size() &&
+                   group_at(run_end + 1) == group_id &&
+                   input.toolbar_buttons[run_end + 1] != nullptr) {
+                core::RectPx const prev = input.toolbar_buttons[run_end]->Bounds();
+                core::RectPx const next = input.toolbar_buttons[run_end + 1]->Bounds();
+                int32_t const max_h_step = prev.Width() + (prev.Width() / 2);
+                int32_t const max_v_step = prev.Height() + (prev.Height() / 2);
+                bool const h_adj = prev.top == next.top && prev.bottom == next.bottom &&
+                                   std::abs(next.left - prev.left) <= max_h_step;
+                bool const v_adj = prev.left == next.left && prev.right == next.right &&
+                                   std::abs(next.top - prev.top) <= max_v_step;
+                if (h_adj && axis != RunAxis::Vertical) {
+                    axis = RunAxis::Horizontal;
+                } else if (v_adj && axis != RunAxis::Horizontal) {
+                    axis = RunAxis::Vertical;
+                } else {
+                    break;
+                }
+                run_bounds = core::RectPx::Union(run_bounds, next);
+                ++run_end;
+            }
+
+            D2D1_RECT_F const rail_rf = D2D1::RectF(
+                static_cast<float>(run_bounds.left) - kInlineGroupRailPadPx,
+                static_cast<float>(run_bounds.top) - kInlineGroupRailPadPx,
+                static_cast<float>(run_bounds.right) + kInlineGroupRailPadPx,
+                static_cast<float>(run_bounds.bottom) + kInlineGroupRailPadPx);
+            if (Box_reaches_target(rt, rail_rf.left, rail_rf.top, rail_rf.right,
+                                   rail_rf.bottom)) {
+                float const radius = std::min(rail_rf.right - rail_rf.left,
+                                              rail_rf.bottom - rail_rf.top) *
+                                     0.5f;
+                D2D1_ROUNDED_RECT const fill_rr =
+                    D2D1::RoundedRect(rail_rf, radius, radius);
+                res.solid_brush->SetColor(
+                    With_alpha(kBrandPaper, kInlineGroupRailAlpha));
+                rt->FillRoundedRectangle(fill_rr, res.solid_brush.Get());
+
+                D2D1_RECT_F const stroke_rf = D2D1::RectF(
+                    rail_rf.left + kHalfPixel, rail_rf.top + kHalfPixel,
+                    rail_rf.right - kHalfPixel, rail_rf.bottom - kHalfPixel);
+                float const stroke_radius = std::max(0.f, radius - kHalfPixel);
+                res.solid_brush->SetColor(kBrandInk);
+                rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(stroke_rf, stroke_radius, stroke_radius),
+                    res.solid_brush.Get(), kInlineGroupRailBorderWidthPx);
+            }
+            i = run_end + 1;
+        }
+    }
+
     constexpr ButtonDrawContext btn_ctx{};
     bool has_any_glyph = false;
     for (size_t i = 0; i < input.toolbar_buttons.size(); ++i) {
@@ -2180,6 +2295,18 @@ void Draw_toolbar(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             continue;
         }
         btn->Draw_d2d_background(rt, res.solid_brush.Get(), btn_ctx);
+        if (group_at(i) != core::kNoInlineToolbarGroup && btn->Is_active()) {
+            core::RectPx const bounds = btn->Bounds();
+            float const cx =
+                static_cast<float>(bounds.left + bounds.right) * kHalfPixel;
+            float const cy =
+                static_cast<float>(bounds.top + bounds.bottom) * kHalfPixel;
+            float const r = static_cast<float>(bounds.Width()) * kHalfPixel +
+                            kInlineGroupActiveRingOutsetPx;
+            res.solid_brush->SetColor(kBrandGreen);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r),
+                            res.solid_brush.Get(), kInlineGroupActiveRingWidthPx);
+        }
         if (i < input.toolbar_button_glyphs.size() &&
             input.toolbar_button_glyphs[i] != nullptr) {
             has_any_glyph = true;
@@ -3574,7 +3701,7 @@ Draft_over_frozen(D2DOverlayResources const &res, D2DPaintInput const &input) no
 [[nodiscard]] int32_t Line_draft_reach_px(core::LineAnnotation const &line) noexcept {
     float const width = static_cast<float>(line.style.width_px);
     float half_extent = width * 0.5f;
-    if (line.arrow_head) {
+    if (line.Has_arrow_head()) {
         half_extent = std::max(half_extent,
                                (kArrowBaseWidth + width * kArrowWidthPerStroke) * 0.5f);
     }
@@ -3696,7 +3823,7 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     // Cursor previews (clipped to final selection via axis-aligned clip).
     if (input.brush_cursor_preview_width_px.has_value() ||
         input.square_cursor_preview_width_px.has_value() ||
-        input.arrow_cursor_preview_width_px.has_value() ||
+        input.arrow_cursor_preview.has_value() ||
         input.text_cursor_preview_style.has_value()) {
         bool const has_clip = !input.final_selection.Is_empty();
         D2D1_RECT_F const sel_rf =
@@ -3717,9 +3844,9 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                 Draw_square_cursor_preview(rt, res, input.cursor_client_px,
                                            *input.square_cursor_preview_width_px);
             }
-            if (input.arrow_cursor_preview_width_px.has_value()) {
+            if (input.arrow_cursor_preview.has_value()) {
                 Draw_arrow_cursor_preview(rt, res, input.cursor_client_px,
-                                          *input.arrow_cursor_preview_width_px);
+                                          *input.arrow_cursor_preview);
             }
             if (input.text_cursor_preview_style.has_value()) {
                 Draw_text_cursor_preview(rt, res, input.cursor_client_px,
@@ -4906,21 +5033,31 @@ Compute_cursor_preview_bounds(D2DPaintInput const &input) noexcept {
         bounds = Union_non_empty(
             bounds, core::RectPx::From_ltrb(cx - r, cy - r, cx + r, cy + r));
     }
-    if (input.arrow_cursor_preview_width_px.has_value()) {
+    if (input.arrow_cursor_preview.has_value() &&
+        input.arrow_cursor_preview->mode != core::LineArrowMode::None) {
         float const w = static_cast<float>(std::max<int32_t>(
-            core::StrokeStyle::kMinWidthPx, *input.arrow_cursor_preview_width_px));
+            core::StrokeStyle::kMinWidthPx, input.arrow_cursor_preview->width_px));
         float const head_len =
             kArrowBaseLength + w * (kArrowLengthPerStroke - kArrowOverlapPerStroke);
         float const head_half = (kArrowBaseWidth + w * kArrowWidthPerStroke) / 2.f;
-        int32_t const left_reach =
-            static_cast<int32_t>(std::ceil(head_len * (1.f + 0.25f))) +
-            kEditDirtyBoundsMarginPx * 2;
-        int32_t const vert_reach =
-            static_cast<int32_t>(std::ceil(head_half)) + kEditDirtyBoundsMarginPx * 2;
+        int32_t const pad = kEditDirtyBoundsMarginPx * 2;
+        int32_t const arm_reach =
+            static_cast<int32_t>(std::ceil(head_len * (1.f + kArrowCursorStubRatio))) +
+            pad;
+        int32_t const vert_reach = static_cast<int32_t>(std::ceil(head_half)) + pad;
+        int32_t left_reach = pad;
+        int32_t right_reach = pad;
+        if (input.arrow_cursor_preview->mode == core::LineArrowMode::End) {
+            left_reach = arm_reach;
+        } else if (input.arrow_cursor_preview->mode == core::LineArrowMode::Start) {
+            right_reach = arm_reach;
+        } else {
+            left_reach = arm_reach;
+            right_reach = arm_reach;
+        }
         bounds = Union_non_empty(
             bounds, core::RectPx::From_ltrb(cx - left_reach, cy - vert_reach,
-                                            cx + kEditDirtyBoundsMarginPx * 2,
-                                            cy + vert_reach));
+                                            cx + right_reach, cy + vert_reach));
     }
     if (input.text_cursor_preview_style.has_value()) {
         int32_t const reach =
@@ -5020,7 +5157,10 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
     snap.marquee_phase_px = input.selected_annotation_marquee_phase_px;
     snap.brush_cursor_preview_width_px = input.brush_cursor_preview_width_px;
     snap.square_cursor_preview_width_px = input.square_cursor_preview_width_px;
-    snap.arrow_cursor_preview_width_px = input.arrow_cursor_preview_width_px;
+    if (input.arrow_cursor_preview.has_value()) {
+        snap.arrow_cursor_preview_width_px = input.arrow_cursor_preview->width_px;
+        snap.arrow_cursor_preview_mode = input.arrow_cursor_preview->mode;
+    }
     snap.has_text_cursor_preview = input.text_cursor_preview_style.has_value();
     snap.cursor_preview_bounds = Compute_cursor_preview_bounds(input);
     snap.toolbar_buttons.reserve(input.toolbar_buttons.size());
@@ -5029,10 +5169,14 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
         ID2D1Bitmap *const glyph = (i < input.toolbar_button_glyphs.size())
                                        ? input.toolbar_button_glyphs[i]
                                        : nullptr;
+        uint8_t const inline_group = (i < input.toolbar_button_inline_groups.size())
+                                         ? input.toolbar_button_inline_groups[i]
+                                         : core::kNoInlineToolbarGroup;
         if (btn != nullptr) {
             snap.toolbar_buttons.push_back({
                 .glyph = glyph,
                 .bounds = btn->Bounds(),
+                .inline_group = inline_group,
                 .hovered = btn->Is_hovered(),
                 .active = btn->Is_active(),
                 .pressed = btn->Is_pressed(),
@@ -5340,6 +5484,7 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
         prev.brush_cursor_preview_width_px != cur.brush_cursor_preview_width_px ||
         prev.square_cursor_preview_width_px != cur.square_cursor_preview_width_px ||
         prev.arrow_cursor_preview_width_px != cur.arrow_cursor_preview_width_px ||
+        prev.arrow_cursor_preview_mode != cur.arrow_cursor_preview_mode ||
         prev.has_text_cursor_preview != cur.has_text_cursor_preview ||
         prev.cursor_preview_bounds != cur.cursor_preview_bounds;
     if (preview_changed) {
@@ -5352,10 +5497,10 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
         prev.toolbar_tooltip_text != cur.toolbar_tooltip_text ||
         prev.hovered_toolbar_bounds != cur.hovered_toolbar_bounds) {
         for (auto const &btn : prev.toolbar_buttons) {
-            mark_rect(Grow_rect_px(btn.bounds, kEditDirtyBoundsMarginPx));
+            mark_rect(Grow_rect_px(btn.bounds, kToolbarButtonDirtyMarginPx));
         }
         for (auto const &btn : cur.toolbar_buttons) {
-            mark_rect(Grow_rect_px(btn.bounds, kEditDirtyBoundsMarginPx));
+            mark_rect(Grow_rect_px(btn.bounds, kToolbarButtonDirtyMarginPx));
         }
         auto const mark_tooltip = [&](std::optional<core::RectPx> const &anchor) {
             if (!anchor.has_value()) {

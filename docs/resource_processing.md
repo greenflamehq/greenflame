@@ -76,7 +76,7 @@ ImageMagick's own `MSVG` renderer gives different coverage, and a build without
 librsvg fails rather than switching renderers. `--check` verifies size, format and
 that every mask matches its SVG. It is not part of normal builds.
 
-`ctest` runs `greenflame_toolbar_glyph_assets`, which needs no tools: 14 masks,
+`ctest` runs `greenflame_toolbar_glyph_assets`, which needs no tools: 17 masks,
 each 20 × 20 gray+alpha with its SVG source.
 
 The resource compiler explicitly depends on every mask (`OBJECT_DEPENDS` on

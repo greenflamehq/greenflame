@@ -1383,11 +1383,12 @@ TEST(overlay_controller, AnnotationToolHotkey_TogglesLine) {
     EXPECT_EQ(c.On_annotation_tool_hotkey(L'L'), OverlayAction::Repaint);
     EXPECT_EQ(c.Active_annotation_tool(),
               std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(c.Line_arrow_mode(), LineArrowMode::None);
     EXPECT_EQ(c.On_annotation_tool_hotkey(L'L'), OverlayAction::Repaint);
     EXPECT_EQ(c.Active_annotation_tool(), std::nullopt);
 }
 
-TEST(overlay_controller, AnnotationToolHotkey_TogglesArrow) {
+TEST(overlay_controller, AnnotationToolHotkey_TogglesArrowPresetsAndCyclesWithShiftL) {
     auto c = Make_controller();
     Press(c, {100, 100});
     Release(c, {300, 300});
@@ -1395,7 +1396,20 @@ TEST(overlay_controller, AnnotationToolHotkey_TogglesArrow) {
     EXPECT_EQ(c.Active_annotation_tool(), std::nullopt);
     EXPECT_EQ(c.On_annotation_tool_hotkey(L'A'), OverlayAction::Repaint);
     EXPECT_EQ(c.Active_annotation_tool(),
-              std::optional<AnnotationToolId>{AnnotationToolId::Arrow});
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(c.Line_arrow_mode(), LineArrowMode::End);
+
+    EXPECT_EQ(c.On_annotation_tool_hotkey(L'A', true), OverlayAction::Repaint);
+    EXPECT_EQ(c.Active_annotation_tool(),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(c.Line_arrow_mode(), LineArrowMode::Both);
+
+    EXPECT_EQ(c.On_annotation_tool_hotkey(L'L', true), OverlayAction::Repaint);
+    EXPECT_EQ(c.Line_arrow_mode(), LineArrowMode::None);
+
+    EXPECT_EQ(c.On_annotation_tool_hotkey(L'L', true), OverlayAction::Repaint);
+    EXPECT_EQ(c.Line_arrow_mode(), LineArrowMode::End);
+
     EXPECT_EQ(c.On_annotation_tool_hotkey(L'A'), OverlayAction::Repaint);
     EXPECT_EQ(c.Active_annotation_tool(), std::nullopt);
 }
@@ -2073,13 +2087,13 @@ TEST(overlay_controller, ToolSizeAdjust_AppliesToLineTool) {
     EXPECT_EQ(c.Adjust_tool_size(-2), std::optional<int32_t>{1});
 }
 
-TEST(overlay_controller, ToolSizeAdjust_AppliesToArrowTool) {
+TEST(overlay_controller, ToolSizeAdjust_AppliesToArrowPresetOnLineTool) {
     auto c = Make_controller();
     Press(c, {100, 100});
     Release(c, {300, 300});
     ASSERT_EQ(c.On_annotation_tool_hotkey(L'A'), OverlayAction::Repaint);
 
-    EXPECT_EQ(c.Tool_size_step(AnnotationToolId::Arrow), StrokeStyle::kDefaultWidthPx);
+    EXPECT_EQ(c.Tool_size_step(AnnotationToolId::Line), StrokeStyle::kDefaultWidthPx);
     EXPECT_EQ(c.Adjust_tool_size(2), std::optional<int32_t>{4});
     EXPECT_EQ(c.Adjust_tool_size(-3), std::optional<int32_t>{1});
 }
@@ -2511,8 +2525,21 @@ TEST(overlay_controller, DirectToolSelectionAndToolbarViews_RequireCaptureSelect
 
     std::vector<AnnotationToolbarButtonView> const inactive_views =
         c.Build_annotation_toolbar_button_views();
-    ASSERT_EQ(inactive_views.size(), 11u);
+    ASSERT_EQ(inactive_views.size(), 10u);
     EXPECT_FALSE(inactive_views.empty());
+
+    // Selecting Line expands the inline group (10 -> 13 buttons).
+    EXPECT_EQ(c.On_select_annotation_tool(AnnotationToolId::Line),
+              OverlayAction::Repaint);
+    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 13u);
+    EXPECT_EQ(c.On_select_line_arrow_preset(LineArrowMode::Start),
+              OverlayAction::Repaint);
+    EXPECT_EQ(c.Line_arrow_mode(), LineArrowMode::Start);
+    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 13u);
+    EXPECT_EQ(c.On_select_line_arrow_preset(LineArrowMode::Start),
+              OverlayAction::Repaint);
+    EXPECT_EQ(c.Active_annotation_tool(), std::nullopt);
+    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 10u);
 
     EXPECT_EQ(c.On_select_annotation_tool(AnnotationToolId::Text),
               OverlayAction::Repaint);

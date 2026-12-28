@@ -53,13 +53,8 @@ AnnotationToolRegistry::AnnotationToolRegistry() {
                                  L'H', L"H", AnnotationToolbarGlyph::Highlighter},
         FreehandTipShape::Square));
     tools_.push_back(std::make_unique<LineAnnotationTool>(
-        AnnotationToolDescriptor{AnnotationToolId::Line, L"Line tool", L'L', L"L",
-                                 AnnotationToolbarGlyph::Line},
-        false));
-    tools_.push_back(std::make_unique<LineAnnotationTool>(
-        AnnotationToolDescriptor{AnnotationToolId::Arrow, L"Arrow tool", L'A', L"A",
-                                 AnnotationToolbarGlyph::Arrow},
-        true));
+        AnnotationToolDescriptor{AnnotationToolId::Line, L"Line / Arrow tool", L'L',
+                                 L"L", AnnotationToolbarGlyph::LineArrow}));
     tools_.push_back(std::make_unique<RectangleAnnotationTool>(
         AnnotationToolDescriptor{AnnotationToolId::Rectangle, L"Rectangle tool", L'R',
                                  L"R", AnnotationToolbarGlyph::Rectangle},
@@ -120,15 +115,71 @@ IAnnotationTool *AnnotationToolRegistry::Find_by_hotkey(wchar_t hotkey,
 
 std::vector<AnnotationToolbarButtonView>
 AnnotationToolRegistry::Build_toolbar_button_views(
-    std::optional<AnnotationToolId> active_tool) const {
+    std::optional<AnnotationToolId> active_tool, LineArrowMode line_arrow_mode) const {
     std::vector<AnnotationToolbarButtonView> views;
-    views.reserve(tools_.size());
+    views.reserve(tools_.size() + 3u);
     for (auto const &tool : tools_) {
         AnnotationToolDescriptor const &descriptor = tool->Descriptor();
+        if (descriptor.id == AnnotationToolId::Line) {
+            if (active_tool == AnnotationToolId::Line) {
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::Line,
+                    .label = L"L",
+                    .tooltip = L"Line (L)",
+                    .glyph = AnnotationToolbarGlyph::Line,
+                    .line_arrow_mode = LineArrowMode::None,
+                    .inline_group_id = kLineInlineToolbarGroup,
+                    .active = line_arrow_mode == LineArrowMode::None,
+                });
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::Line,
+                    .label = L"A",
+                    .tooltip = L"End arrow (A)",
+                    .glyph = AnnotationToolbarGlyph::Arrow,
+                    .line_arrow_mode = LineArrowMode::End,
+                    .inline_group_id = kLineInlineToolbarGroup,
+                    .active = line_arrow_mode == LineArrowMode::End,
+                });
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::Line,
+                    .label = L"\u2190",
+                    .tooltip = L"Start arrow (Shift+L)",
+                    .glyph = AnnotationToolbarGlyph::LineStart,
+                    .line_arrow_mode = LineArrowMode::Start,
+                    .inline_group_id = kLineInlineToolbarGroup,
+                    .active = line_arrow_mode == LineArrowMode::Start,
+                });
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::Line,
+                    .label = L"\u21e7A",
+                    .tooltip = L"Both arrows (Shift+A)",
+                    .glyph = AnnotationToolbarGlyph::LineBoth,
+                    .line_arrow_mode = LineArrowMode::Both,
+                    .inline_group_id = kLineInlineToolbarGroup,
+                    .active = line_arrow_mode == LineArrowMode::Both,
+                });
+            } else {
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::Line,
+                    .label = descriptor.toolbar_label,
+                    .tooltip = L"Line / Arrow (L / A)",
+                    .glyph = AnnotationToolbarGlyph::LineArrow,
+                    .line_arrow_mode = std::nullopt,
+                    .inline_group_id = kNoInlineToolbarGroup,
+                    .active = false,
+                });
+            }
+            continue;
+        }
         views.push_back(AnnotationToolbarButtonView{
-            descriptor.id, descriptor.toolbar_label, Build_toolbar_tooltip(descriptor),
-            descriptor.toolbar_glyph,
-            active_tool.has_value() && descriptor.id == *active_tool});
+            .id = descriptor.id,
+            .label = descriptor.toolbar_label,
+            .tooltip = Build_toolbar_tooltip(descriptor),
+            .glyph = descriptor.toolbar_glyph,
+            .line_arrow_mode = std::nullopt,
+            .inline_group_id = kNoInlineToolbarGroup,
+            .active = active_tool.has_value() && descriptor.id == *active_tool,
+        });
     }
     return views;
 }

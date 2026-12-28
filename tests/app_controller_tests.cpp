@@ -1702,7 +1702,8 @@ TEST(app_controller,
         .style = StrokeStyle{.width_px = 3,
                              .color = Make_colorref(0x00, 0x00, 0x00),
                              .opacity_percent = StrokeStyle::kDefaultOpacityPercent},
-        .arrow_head = false,
+        .arrow_start = false,
+        .arrow_end = false,
     };
 
     {
@@ -1966,7 +1967,8 @@ TEST(app_controller, cli_annotate_file_read_success_parses_and_saves_annotations
         .style = StrokeStyle{.width_px = 2,
                              .color = Make_colorref(0x00, 0x00, 0x00),
                              .opacity_percent = StrokeStyle::kDefaultOpacityPercent},
-        .arrow_head = false,
+        .arrow_start = false,
+        .arrow_end = false,
     };
 
     {

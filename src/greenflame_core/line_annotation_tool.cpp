@@ -2,9 +2,8 @@
 
 namespace greenflame::core {
 
-LineAnnotationTool::LineAnnotationTool(AnnotationToolDescriptor descriptor,
-                                       bool arrow_head)
-    : descriptor_(std::move(descriptor)), arrow_head_(arrow_head) {}
+LineAnnotationTool::LineAnnotationTool(AnnotationToolDescriptor descriptor)
+    : descriptor_(std::move(descriptor)) {}
 
 AnnotationToolDescriptor const &LineAnnotationTool::Descriptor() const noexcept {
     return descriptor_;
@@ -86,13 +85,15 @@ void LineAnnotationTool::On_stroke_style_changed() noexcept { Invalidate_draft()
 
 Annotation LineAnnotationTool::Build_annotation(IAnnotationToolHost const &host,
                                                 PointPx start, PointPx end) const {
+    LineArrowMode const arrow_mode = host.Current_line_arrow_mode();
     Annotation annotation{};
     annotation.id = host.Next_annotation_id();
     annotation.data = LineAnnotation{
         .start = start,
         .end = end,
         .style = host.Current_stroke_style(),
-        .arrow_head = arrow_head_,
+        .arrow_start = Line_arrow_mode_has_start(arrow_mode),
+        .arrow_end = Line_arrow_mode_has_end(arrow_mode),
     };
     return annotation;
 }

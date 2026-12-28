@@ -71,7 +71,6 @@ void AppConfig::Normalize() {
     padding_color = static_cast<COLORREF>(padding_color & kColorrefMask);
     brush_size = std::clamp(brush_size, kMinToolSize, kMaxToolSize);
     line_size = std::clamp(line_size, kMinToolSize, kMaxToolSize);
-    arrow_size = std::clamp(arrow_size, kMinToolSize, kMaxToolSize);
     rect_size = std::clamp(rect_size, kMinToolSize, kMaxToolSize);
     ellipse_size = std::clamp(ellipse_size, kMinToolSize, kMaxToolSize);
     highlighter_size = std::clamp(highlighter_size, kMinToolSize, kMaxToolSize);

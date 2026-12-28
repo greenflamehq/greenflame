@@ -10,7 +10,6 @@ enum class AnnotationToolId : uint8_t {
     Freehand,
     Highlighter,
     Line,
-    Arrow,
     Rectangle,
     FilledRectangle,
     Ellipse,
@@ -24,8 +23,11 @@ enum class AnnotationToolbarGlyph : uint8_t {
     None = 0,
     Brush,
     Highlighter,
+    LineArrow,
     Line,
     Arrow,
+    LineStart,
+    LineBoth,
     Rectangle,
     FilledRectangle,
     Ellipse,
@@ -34,6 +36,9 @@ enum class AnnotationToolbarGlyph : uint8_t {
     Text,
     Bubble,
 };
+
+inline constexpr uint8_t kNoInlineToolbarGroup = 0;
+inline constexpr uint8_t kLineInlineToolbarGroup = 1;
 
 struct AnnotationToolDescriptor final {
     AnnotationToolId id = AnnotationToolId::Freehand;
@@ -49,6 +54,8 @@ struct AnnotationToolbarButtonView final {
     std::wstring label = {};
     std::wstring tooltip = {};
     AnnotationToolbarGlyph glyph = AnnotationToolbarGlyph::None;
+    std::optional<LineArrowMode> line_arrow_mode = std::nullopt;
+    uint8_t inline_group_id = kNoInlineToolbarGroup;
     bool active = false;
 };
 
@@ -62,6 +69,9 @@ class IAnnotationToolHost {
     virtual ~IAnnotationToolHost() = default;
 
     [[nodiscard]] virtual StrokeStyle Current_stroke_style() const noexcept = 0;
+    [[nodiscard]] virtual LineArrowMode Current_line_arrow_mode() const noexcept {
+        return LineArrowMode::End;
+    }
     [[nodiscard]] virtual uint64_t Next_annotation_id() const noexcept = 0;
     [[nodiscard]] virtual std::vector<PointPx>
     Smooth_points(std::span<const PointPx> points) const = 0;

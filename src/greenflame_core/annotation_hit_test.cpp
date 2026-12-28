@@ -279,25 +279,29 @@ Pixel_covered_by_square_capped_polyline(float center_x, float center_y,
 
 struct ArrowGeometry final {
     LineRasterFrame shaft_frame = {};
-    TriangleShape head = {};
-    PointF head_base_center = {};
+    TriangleShape start_head = {};
+    TriangleShape end_head = {};
+    PointF shaft_start = {};
+    PointF shaft_end = {};
     float head_length = 0.0F;
     bool has_shaft = false;
-    bool has_head = false;
+    bool has_start_head = false;
+    bool has_end_head = false;
 };
 
 [[nodiscard]] ArrowGeometry Build_arrow_geometry(PointF start, PointF end,
-                                                 StrokeStyle style) noexcept {
+                                                 StrokeStyle style, bool arrow_start,
+                                                 bool arrow_end) noexcept {
     ArrowGeometry geom{};
     float const dx = end.x - start.x;
     float const dy = end.y - start.y;
     float const line_length = std::sqrt(dx * dx + dy * dy);
 
-    if (line_length <= 0.0F) {
+    if (line_length <= 0.0F || (!arrow_start && !arrow_end)) {
         geom.shaft_frame = Build_line_raster_frame(start, end, style);
-        geom.head_base_center = end;
+        geom.shaft_start = start;
+        geom.shaft_end = end;
         geom.has_shaft = true;
-        geom.has_head = false;
         return geom;
     }
 
@@ -306,28 +310,55 @@ struct ArrowGeometry final {
         kArrowHeadBaseWidthPx + (stroke_width * kArrowHeadWidthPerStrokePx);
     float const raw_head_length =
         kArrowHeadBaseLengthPx + (stroke_width * kArrowHeadLengthPerStrokePx);
-    geom.head_length = std::min(
-        line_length,
+    float const nominal_head_length =
         std::max(stroke_width,
-                 raw_head_length - (stroke_width * kArrowHeadShaftOverlapPerStrokePx)));
+                 raw_head_length - (stroke_width * kArrowHeadShaftOverlapPerStrokePx));
+    float const max_head_length =
+        (arrow_start && arrow_end) ? (line_length * 0.5f) : line_length;
+    geom.head_length = std::min(max_head_length, nominal_head_length);
 
     PointF const axis_u{dx / line_length, dy / line_length};
     PointF const axis_v{-axis_u.y, axis_u.x};
-    PointF const head_tip{end.x + axis_u.x * 0.5f, end.y + axis_u.y * 0.5f};
-    geom.head_base_center = {end.x - axis_u.x * geom.head_length,
-                             end.y - axis_u.y * geom.head_length};
     float const half_head_base_width = head_base_width * 0.5f;
-    geom.head = TriangleShape{std::array<PointF, 3>{
-        head_tip,
-        PointF{geom.head_base_center.x + axis_v.x * half_head_base_width,
-               geom.head_base_center.y + axis_v.y * half_head_base_width},
-        PointF{geom.head_base_center.x - axis_v.x * half_head_base_width,
-               geom.head_base_center.y - axis_v.y * half_head_base_width},
-    }};
-    geom.has_head = true;
 
-    if (geom.head_length < line_length) {
-        geom.shaft_frame = Build_line_raster_frame(start, geom.head_base_center, style);
+    geom.shaft_start = start;
+    geom.shaft_end = end;
+
+    if (arrow_start) {
+        PointF const head_tip{start.x - axis_u.x * 0.5f, start.y - axis_u.y * 0.5f};
+        PointF const base_center{start.x + axis_u.x * geom.head_length,
+                                 start.y + axis_u.y * geom.head_length};
+        geom.start_head = TriangleShape{std::array<PointF, 3>{
+            head_tip,
+            PointF{base_center.x + axis_v.x * half_head_base_width,
+                   base_center.y + axis_v.y * half_head_base_width},
+            PointF{base_center.x - axis_v.x * half_head_base_width,
+                   base_center.y - axis_v.y * half_head_base_width},
+        }};
+        geom.shaft_start = base_center;
+        geom.has_start_head = true;
+    }
+
+    if (arrow_end) {
+        PointF const head_tip{end.x + axis_u.x * 0.5f, end.y + axis_u.y * 0.5f};
+        PointF const base_center{end.x - axis_u.x * geom.head_length,
+                                 end.y - axis_u.y * geom.head_length};
+        geom.end_head = TriangleShape{std::array<PointF, 3>{
+            head_tip,
+            PointF{base_center.x + axis_v.x * half_head_base_width,
+                   base_center.y + axis_v.y * half_head_base_width},
+            PointF{base_center.x - axis_v.x * half_head_base_width,
+                   base_center.y - axis_v.y * half_head_base_width},
+        }};
+        geom.shaft_end = base_center;
+        geom.has_end_head = true;
+    }
+
+    float const total_heads_length =
+        (arrow_start ? geom.head_length : 0.0F) + (arrow_end ? geom.head_length : 0.0F);
+    if (total_heads_length < line_length) {
+        geom.shaft_frame =
+            Build_line_raster_frame(geom.shaft_start, geom.shaft_end, style);
         geom.has_shaft = true;
     }
     return geom;
@@ -419,7 +450,7 @@ struct ArrowGeometry final {
     int32_t const stroke_width =
         std::max<int32_t>(StrokeStyle::kMinWidthPx, line.style.width_px);
     int32_t const pad =
-        line.arrow_head
+        line.Has_arrow_head()
             ? (static_cast<int32_t>(kArrowHeadBaseWidthPx) / 2) + stroke_width + 2
             : stroke_width + 1;
     return RectPx::From_ltrb(min_x - pad, min_y - pad, max_x + pad + 1,
@@ -579,15 +610,21 @@ RectPx Annotation_bounds(Annotation const &annotation) noexcept {
             [](LineAnnotation const &line) -> RectPx {
                 PointF const start_f = To_point_f(line.start);
                 PointF const end_f = To_point_f(line.end);
-                if (line.arrow_head) {
-                    ArrowGeometry const geom =
-                        Build_arrow_geometry(start_f, end_f, line.style);
-                    RectPx const head_bounds =
-                        geom.has_head ? Triangle_bounds_px(geom.head) : RectPx{};
-                    RectPx const shaft_bounds =
-                        geom.has_shaft ? Line_frame_bounds_px(geom.shaft_frame)
-                                       : RectPx{};
-                    return Combine_bounds(shaft_bounds, head_bounds);
+                if (line.Has_arrow_head()) {
+                    ArrowGeometry const geom = Build_arrow_geometry(
+                        start_f, end_f, line.style, line.arrow_start, line.arrow_end);
+                    RectPx bounds = geom.has_shaft
+                                        ? Line_frame_bounds_px(geom.shaft_frame)
+                                        : RectPx{};
+                    if (geom.has_start_head) {
+                        bounds =
+                            Combine_bounds(bounds, Triangle_bounds_px(geom.start_head));
+                    }
+                    if (geom.has_end_head) {
+                        bounds =
+                            Combine_bounds(bounds, Triangle_bounds_px(geom.end_head));
+                    }
+                    return bounds;
                 }
                 return Line_frame_bounds_px(
                     Build_line_raster_frame(start_f, end_f, line.style));
@@ -620,16 +657,23 @@ RectPx Annotation_visual_bounds(Annotation const &annotation) noexcept {
             [](LineAnnotation const &line) -> RectPx {
                 PointF const start_f = To_point_f(line.start);
                 PointF const end_f = To_point_f(line.end);
-                if (line.arrow_head) {
-                    ArrowGeometry const geom =
-                        Build_arrow_geometry(start_f, end_f, line.style);
-                    RectPx const head_bounds =
-                        geom.has_head ? Triangle_tight_bounds_px(geom.head) : RectPx{};
-                    RectPx const shaft_bounds =
-                        geom.has_shaft ? Line_tight_visual_bounds_px(
-                                             start_f, geom.head_base_center, line.style)
-                                       : RectPx{};
-                    return Combine_bounds(shaft_bounds, head_bounds);
+                if (line.Has_arrow_head()) {
+                    ArrowGeometry const geom = Build_arrow_geometry(
+                        start_f, end_f, line.style, line.arrow_start, line.arrow_end);
+                    RectPx bounds =
+                        geom.has_shaft
+                            ? Line_tight_visual_bounds_px(geom.shaft_start,
+                                                          geom.shaft_end, line.style)
+                            : RectPx{};
+                    if (geom.has_start_head) {
+                        bounds = Combine_bounds(
+                            bounds, Triangle_tight_bounds_px(geom.start_head));
+                    }
+                    if (geom.has_end_head) {
+                        bounds = Combine_bounds(
+                            bounds, Triangle_tight_bounds_px(geom.end_head));
+                    }
+                    return bounds;
                 }
                 return Line_tight_visual_bounds_px(start_f, end_f, line.style);
             },
@@ -763,15 +807,19 @@ bool Annotation_hits_point(Annotation const &annotation, PointPx point) noexcept
                 constexpr float step = 1.0F / static_cast<float>(samples);
                 PointF const start_f = To_point_f(line.start);
                 PointF const end_f = To_point_f(line.end);
-                if (line.arrow_head) {
-                    ArrowGeometry const geom =
-                        Build_arrow_geometry(start_f, end_f, line.style);
-                    bool const test_head =
-                        geom.has_head && Triangle_bounds_px(geom.head).Contains(point);
+                if (line.Has_arrow_head()) {
+                    ArrowGeometry const geom = Build_arrow_geometry(
+                        start_f, end_f, line.style, line.arrow_start, line.arrow_end);
+                    bool const test_start_head =
+                        geom.has_start_head &&
+                        Triangle_bounds_px(geom.start_head).Contains(point);
+                    bool const test_end_head =
+                        geom.has_end_head &&
+                        Triangle_bounds_px(geom.end_head).Contains(point);
                     bool const test_shaft =
                         geom.has_shaft &&
                         Line_frame_bounds_px(geom.shaft_frame).Contains(point);
-                    if (!test_head && !test_shaft) {
+                    if (!test_start_head && !test_end_head && !test_shaft) {
                         return false;
                     }
                     for (int sy = 0; sy < samples; ++sy) {
@@ -781,8 +829,12 @@ bool Annotation_hits_point(Annotation const &annotation, PointPx point) noexcept
                             float const sample_x =
                                 static_cast<float>(point.x) +
                                 (static_cast<float>(sx) + 0.5f) * step;
-                            if ((test_head && Point_inside_triangle(sample_x, sample_y,
-                                                                    geom.head)) ||
+                            if ((test_start_head &&
+                                 Point_inside_triangle(sample_x, sample_y,
+                                                       geom.start_head)) ||
+                                (test_end_head &&
+                                 Point_inside_triangle(sample_x, sample_y,
+                                                       geom.end_head)) ||
                                 (test_shaft &&
                                  Point_inside_line_shape(sample_x, sample_y,
                                                          geom.shaft_frame))) {
