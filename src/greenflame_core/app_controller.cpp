@@ -517,8 +517,10 @@ core::OverlayHelpContent AppController::Build_overlay_help_content() const {
     tools.entries = {
         {L"B", L"Toggle Brush tool"},
         {L"H", L"Toggle Highlighter tool"},
-        {L"L", L"Toggle Line tool"},
-        {L"A", L"Toggle Arrow tool"},
+        {L"L", L"Toggle Line (no arrowheads)"},
+        {L"A", L"Toggle Arrow (end arrowhead)"},
+        {L"Shift+A", L"Toggle Double arrow (both arrowheads)"},
+        {L"Shift+L", L"Cycle line arrowhead mode"},
         {L"R", L"Toggle Rectangle tool"},
         {L"Shift+R", L"Toggle Filled rectangle tool"},
         {L"E", L"Toggle Ellipse tool"},

@@ -42,6 +42,8 @@ constexpr std::array<std::string_view, 4> kFontKeys = {
     {"sans", "serif", "mono", "art"}};
 constexpr std::array<std::string_view, 2> kFreehandToolKeys = {
     {"size", "smoothing_mode"}};
+constexpr std::array<std::string_view, 3> kLineToolKeys = {
+    {"size", "arrow_start", "arrow_end"}};
 constexpr std::array<std::string_view, 1> kSizeOnlyKeys = {{"size"}};
 constexpr std::array<std::string_view, 7> kHighlighterKeys = {
     {"size", "colors", "current_color", "opacity_percent", "pause_straighten_ms",
@@ -899,6 +901,25 @@ void Apply_freehand_tool_object(yyjson_val *object, std::wstring_view path,
     Apply_smoothing_mode_property(object, "smoothing_mode", path, mode_target, ctx);
 }
 
+void Apply_line_tool_object(yyjson_val *object, ParseContext &ctx,
+                            bool &has_explicit_line_size) {
+    constexpr std::wstring_view path = L"tools.line";
+
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
+        return;
+    }
+
+    Report_unknown_keys(object, kLineToolKeys, path, ctx);
+    has_explicit_line_size = Get_json_member(object, "size") != nullptr;
+    Apply_integer_property(object, "size", path, kMinToolSize, kMaxToolSize,
+                           ctx.result.config.line_size, ctx);
+    Apply_bool_property(object, "arrow_start", path, ctx.result.config.line_arrow_start,
+                        ctx);
+    Apply_bool_property(object, "arrow_end", path, ctx.result.config.line_arrow_end,
+                        ctx);
+}
+
 void Apply_size_only_object(yyjson_val *object, std::wstring_view path, int32_t &target,
                             ParseContext &ctx) {
     if (!yyjson_is_obj(object)) {
@@ -1143,12 +1164,16 @@ void Apply_tools_object(yyjson_val *object, ParseContext &ctx) {
         Apply_freehand_tool_object(brush, L"tools.brush", ctx.result.config.brush_size,
                                    ctx.result.config.brush_smoothing_mode, ctx);
     }
+    bool has_explicit_line_size = false;
     if (yyjson_val *const line = Get_json_member(object, "line")) {
-        Apply_size_only_object(line, L"tools.line", ctx.result.config.line_size, ctx);
+        Apply_line_tool_object(line, ctx, has_explicit_line_size);
     }
     if (yyjson_val *const arrow = Get_json_member(object, "arrow")) {
-        Apply_size_only_object(arrow, L"tools.arrow", ctx.result.config.arrow_size,
-                               ctx);
+        int32_t legacy_arrow_size = ctx.result.config.line_size;
+        Apply_size_only_object(arrow, L"tools.arrow", legacy_arrow_size, ctx);
+        if (!has_explicit_line_size) {
+            ctx.result.config.line_size = legacy_arrow_size;
+        }
     }
     if (yyjson_val *const rect = Get_json_member(object, "rect")) {
         Apply_size_only_object(rect, L"tools.rect", ctx.result.config.rect_size, ctx);
@@ -1402,7 +1427,8 @@ std::string Serialize_app_config_json(AppConfig const &config) {
         config.brush_size != defaults.brush_size ||
         config.brush_smoothing_mode != defaults.brush_smoothing_mode ||
         config.line_size != defaults.line_size ||
-        config.arrow_size != defaults.arrow_size ||
+        config.line_arrow_start != defaults.line_arrow_start ||
+        config.line_arrow_end != defaults.line_arrow_end ||
         config.rect_size != defaults.rect_size ||
         config.ellipse_size != defaults.ellipse_size ||
         config.highlighter_size != defaults.highlighter_size ||
@@ -1450,18 +1476,23 @@ std::string Serialize_app_config_json(AppConfig const &config) {
                     }
                 }
             }
-            if (config.line_size != defaults.line_size) {
+            if (config.line_size != defaults.line_size ||
+                config.line_arrow_start != defaults.line_arrow_start ||
+                config.line_arrow_end != defaults.line_arrow_end) {
                 if (yyjson_mut_val *const line =
                         Add_mut_object(doc.get(), tools, "line")) {
-                    (void)yyjson_mut_obj_add_int(doc.get(), line, "size",
-                                                 config.line_size);
-                }
-            }
-            if (config.arrow_size != defaults.arrow_size) {
-                if (yyjson_mut_val *const arrow =
-                        Add_mut_object(doc.get(), tools, "arrow")) {
-                    (void)yyjson_mut_obj_add_int(doc.get(), arrow, "size",
-                                                 config.arrow_size);
+                    if (config.line_size != defaults.line_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), line, "size",
+                                                     config.line_size);
+                    }
+                    if (config.line_arrow_start != defaults.line_arrow_start) {
+                        (void)yyjson_mut_obj_add_bool(doc.get(), line, "arrow_start",
+                                                      config.line_arrow_start);
+                    }
+                    if (config.line_arrow_end != defaults.line_arrow_end) {
+                        (void)yyjson_mut_obj_add_bool(doc.get(), line, "arrow_end",
+                                                      config.line_arrow_end);
+                    }
                 }
             }
             if (config.rect_size != defaults.rect_size) {

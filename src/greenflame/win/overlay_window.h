@@ -93,9 +93,11 @@ class OverlayWindow final {
     struct ToolbarButtonModel final {
         ToolbarButtonAction action = ToolbarButtonAction::SelectAnnotationTool;
         std::optional<core::AnnotationToolId> tool_id = std::nullopt;
+        std::optional<core::LineArrowMode> line_arrow_mode = std::nullopt;
         OverlayToolbarGlyphId glyph = OverlayToolbarGlyphId::None;
         std::wstring tooltip = {};
         std::wstring label = {};
+        uint8_t inline_group_id = core::kNoInlineToolbarGroup;
         bool active = false;
     };
 
@@ -229,6 +231,7 @@ class OverlayWindow final {
     void Schedule_tool_size_config_save() noexcept;
     void Flush_pending_tool_size_config_save();
     void Save_config_now();
+    void Sync_line_arrow_config_from_controller();
     void Advance_selected_annotation_marquee_phase() noexcept;
     // Steps the animations whose WM_TIMER is starved by back-to-back paints, and
     // hides the tool-size label once its time is up.
@@ -327,9 +330,11 @@ class OverlayWindow final {
     struct ToolbarButtonEntry final {
         ToolbarButtonAction action = ToolbarButtonAction::SelectAnnotationTool;
         std::optional<core::AnnotationToolId> tool_id = std::nullopt;
+        std::optional<core::LineArrowMode> line_arrow_mode = std::nullopt;
         OverlayToolbarGlyphId glyph = OverlayToolbarGlyphId::None;
         std::wstring tooltip = {};
         std::unique_ptr<IOverlayButton> button = {};
+        uint8_t inline_group_id = core::kNoInlineToolbarGroup;
 
         ToolbarButtonEntry() = default;
         ToolbarButtonEntry(ToolbarButtonEntry const &) = delete;

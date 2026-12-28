@@ -75,8 +75,10 @@ Press a hotkey or use the toolbar to toggle a tool on or off.
 |--------|------|
 | **B** | Brush |
 | **H** | Highlighter |
-| **L** | Line |
-| **A** | Arrow |
+| **L** | Line (plain, no arrowheads) |
+| **A** | End arrow |
+| **Shift+A** | Both arrows (double-headed) |
+| **Shift+L** | Cycle line/arrow modes (`None` → `End` → `Start` → `Both`) |
 | **R** | Rectangle |
 | **Shift+R** | Filled Rectangle |
 | **E** | Ellipse |
@@ -84,6 +86,8 @@ Press a hotkey or use the toolbar to toggle a tool on or off.
 | **O** | Obfuscate |
 | **T** | Text |
 | **N** | Bubble |
+
+**Line / Arrow:** Clicking the unified Line / Arrow button on the toolbar expands it inline into four grouped preset buttons — plain line, end arrow, start arrow, and double-headed arrow — and arms the last-used preset (default: end arrow). Click another preset to switch immediately, or click the active preset again to disarm and collapse the group.
 
 **Bubble:** Left-click inside the selection to place a numbered circle. The number auto-increments with each placement and decrements on undo. Right-click opens a style wheel; a central hub switches it between 8 color slots and 4 font choices. The number color is chosen automatically for contrast (black on light fills, white on dark fills).
 
@@ -93,15 +97,15 @@ Press a hotkey or use the toolbar to toggle a tool on or off.
 
 ### Tool options
 
-**Color:** With an annotation tool other than **Obfuscate** active, **right-click** anywhere (or press **Tab**) to open that tool's **selection wheel** at the cursor. Left-click a segment or press **Enter** to select it. Use **mouse-wheel up/down** or **↑ / ↓** to navigate between segments without the mouse. Press **Escape** to dismiss without selecting. For Brush, Line, Arrow, Rectangle, Filled Rectangle, Ellipse, Filled Ellipse, Text, and Bubble, the color ring shows the 8 configured preset slots plus a **9th persisted custom-color slot** anchored at 6 o'clock, with two curved action tabs beneath it: the **left rainbow tab** opens the in-overlay Direct2D color picker (SV/Hue picker, editable `#RRGGBB` hex, switchable editable **RGB** / **HSL** fields with `Tab` / `↑` `↓`, `Enter` applies, `Esc` cancels, `Ctrl+V` pastes `#rrggbb` / `rgb(...)` / `hsl(...)`), and the **right eyedropper tab** samples any color directly from the undimmed screen using the selection magnifier loupe (`Esc` or right-click cancels). For Text and Bubble, the wheel also has a central hub that switches between the color ring and 4 font choices; pressing **Tab** while the wheel is open cycles between the color and font views. Highlighter keeps its 6-slot palette and opacity wheel.
+**Color:** With an annotation tool other than **Obfuscate** active, **right-click** anywhere (or press **Tab**) to open that tool's **selection wheel** at the cursor. Left-click a segment or press **Enter** to select it. Use **mouse-wheel up/down** or **↑ / ↓** to navigate between segments without the mouse. Press **Escape** to dismiss without selecting. For Brush, Line / Arrow, Rectangle, Filled Rectangle, Ellipse, Filled Ellipse, Text, and Bubble, the color ring shows the 8 configured preset slots plus a **9th persisted custom-color slot** anchored at 6 o'clock, with two curved action tabs beneath it: the **left rainbow tab** opens the in-overlay Direct2D color picker (SV/Hue picker, editable `#RRGGBB` hex, switchable editable **RGB** / **HSL** fields with `Tab` / `↑` `↓`, `Enter` applies, `Esc` cancels, `Ctrl+V` pastes `#rrggbb` / `rgb(...)` / `hsl(...)`), and the **right eyedropper tab** samples any color directly from the undimmed screen using the selection magnifier loupe (`Esc` or right-click cancels). For Text and Bubble, the wheel also has a central hub that switches between the color ring and 4 font choices; pressing **Tab** while the wheel is open cycles between the color and font views. Highlighter keeps its 6-slot palette and opacity wheel.
 
-**Size:** With **Brush**, **Highlighter**, **Line**, **Arrow**, **Rectangle**, **Ellipse**, **Bubble**, **Obfuscate**, or **Text** active, use **mouse-wheel up/down** or **Ctrl+= / Ctrl+-** to change that tool's size step (1–50). Each tool has its own independent persisted setting. For Obfuscate, the setting is `block_size`: `1` means blur and `2..50` means block pixelation.
+**Size:** With **Brush**, **Highlighter**, **Line / Arrow**, **Rectangle**, **Ellipse**, **Bubble**, **Obfuscate**, or **Text** active, use **mouse-wheel up/down** or **Ctrl+= / Ctrl+-** to change that tool's size step (1–50). Each tool has its own independent persisted setting. For Obfuscate, the setting is `block_size`: `1` means blur and `2..50` means block pixelation.
 
 **Cursor previews:**
 
 - **Brush** and **Bubble** — anti-aliased circular preview around the cursor hotspot.
-- **Highlighter**, **Line**, **Rectangle**, **Ellipse**, and **Obfuscate** — anti-aliased axis-aligned square preview around the cursor hotspot.
-- **Arrow** — anti-aliased square preview aligned to the current arrow direction.
+- **Highlighter**, **Line (plain)**, **Rectangle**, **Ellipse**, and **Obfuscate** — anti-aliased axis-aligned square preview around the cursor hotspot.
+- **Line (arrow modes)** — anti-aliased miniature arrow preview showing the active arrowhead configuration (end, start, or both).
 - **Text** — the letter "A" in the current font and size, shown beside the cursor hotspot.
 - **Filled Rectangle** and **Filled Ellipse** — no cursor preview.
 
@@ -376,8 +380,9 @@ Greenflame reads `~/.config/greenflame/greenflame.json` (i.e. `%USERPROFILE%\.co
 |---|---|---|
 | `tools.brush.size` | `2` | Brush tool size step (1–50). |
 | `tools.brush.smoothing_mode` | `smooth` | Freehand Brush smoothing mode. Accepted values: `off`, `smooth`. `smooth` affects both committed strokes and the live split-tail preview. |
-| `tools.line.size` | `2` | Line tool size step (1–50). |
-| `tools.arrow.size` | `2` | Arrow tool size step (1–50). |
+| `tools.line.size` | `2` | Unified Line / Arrow tool size step (1–50). Legacy `tools.arrow.size` is still read as a fallback when `tools.line.size` is omitted. |
+| `tools.line.arrow_start` | `false` | Last-used start-endpoint arrowhead setting for the unified Line / Arrow tool. |
+| `tools.line.arrow_end` | `true` | Last-used end-endpoint arrowhead setting for the unified Line / Arrow tool. |
 | `tools.rect.size` | `2` | Rectangle tool size step (1–50). |
 | `tools.ellipse.size` | `2` | Ellipse tool size step (1–50). |
 | `tools.colors` | Object with slot index keys (e.g. `{"4": "#ff00ff"}`) | Annotation selection wheel preset slots (indices 0–7). Only non-default slots are written. Values use `#rrggbb`. |

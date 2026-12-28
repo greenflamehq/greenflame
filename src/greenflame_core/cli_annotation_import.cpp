@@ -11,8 +11,8 @@ constexpr std::array<std::string_view, 6> kRootKeys = {
      "highlighter_opacity_percent", "font"}};
 constexpr std::array<std::string_view, 2> kPointKeys = {{"x", "y"}};
 constexpr std::array<std::string_view, 2> kFontKeys = {{"preset", "family"}};
-constexpr std::array<std::string_view, 5> kLineKeys = {
-    {"type", "start", "end", "size", "color"}};
+constexpr std::array<std::string_view, 7> kLineKeys = {
+    {"type", "start", "end", "size", "color", "arrow_start", "arrow_end"}};
 constexpr std::array<std::string_view, 5> kArrowKeys = {
     {"type", "start", "end", "size", "color"}};
 constexpr std::array<std::string_view, 4> kBrushKeys = {
@@ -605,11 +605,8 @@ void Report_unknown_keys(yyjson_val *object,
     if (type == L"highlighter") {
         return config.highlighter_size;
     }
-    if (type == L"line") {
+    if (type == L"line" || type == L"arrow") {
         return config.line_size;
-    }
-    if (type == L"arrow") {
-        return config.arrow_size;
     }
     if (type == L"rectangle" || type == L"filled_rectangle") {
         return config.rect_size;
@@ -975,16 +972,24 @@ void Apply_font_override(BubbleAnnotation &bubble,
 }
 
 [[nodiscard]] bool Try_parse_line_like(yyjson_val *object, std::wstring_view path,
-                                       std::wstring_view type, bool arrow_head,
+                                       std::wstring_view type, bool legacy_arrow_alias,
                                        ParseState &state, Annotation &out) {
     std::optional<COLORREF> annotation_color = std::nullopt;
     std::optional<int32_t> size_step = std::nullopt;
+    bool arrow_start = false;
+    bool arrow_end = legacy_arrow_alias;
     PointPx start{};
     PointPx end{};
 
     if (!Try_parse_color_property(object, "color", path, annotation_color, state) ||
         !Try_parse_size_property(object, "size", path, size_step, state)) {
         return false;
+    }
+    if (!legacy_arrow_alias) {
+        if (!Try_parse_bool_property(object, "arrow_start", path, arrow_start, state) ||
+            !Try_parse_bool_property(object, "arrow_end", path, arrow_end, state)) {
+            return false;
+        }
     }
     yyjson_val *const start_val = Get_json_member(object, "start");
     yyjson_val *const end_val = Get_json_member(object, "end");
@@ -1013,7 +1018,8 @@ void Apply_font_override(BubbleAnnotation &bubble,
     line.style.color =
         Resolve_color(type, annotation_color, state.defaults, *state.config);
     line.style.opacity_percent = StrokeStyle::kDefaultOpacityPercent;
-    line.arrow_head = arrow_head;
+    line.arrow_start = arrow_start;
+    line.arrow_end = arrow_end;
     out.data = line;
     return true;
 }

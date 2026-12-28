@@ -39,7 +39,7 @@ template <typename T>
         line.style.color, Alpha_from_opacity_percent(line.style.opacity_percent)));
     float const stroke_width = static_cast<float>(line.style.width_px);
 
-    if (!line.arrow_head) {
+    if (!line.Has_arrow_head()) {
         render_target->DrawLine(Pt(line.start), Pt(line.end), context.solid_brush,
                                 stroke_width, context.flat_cap_style);
         return true;
@@ -58,44 +58,79 @@ template <typename T>
     float const uy = dy / length;
     float const raw_head_length =
         kArrowBaseLength + stroke_width * kArrowLengthPerStroke;
-    float const head_length = std::min(
-        length, std::max(stroke_width,
-                         raw_head_length - stroke_width * kArrowOverlapPerStroke));
+    float const nominal_head_length =
+        std::max(stroke_width, raw_head_length - stroke_width * kArrowOverlapPerStroke);
+    float const max_head_length =
+        (line.arrow_start && line.arrow_end) ? (length * kHalfPixel) : length;
+    float const head_length = std::min(max_head_length, nominal_head_length);
     float const head_half =
-        (kArrowBaseWidth + stroke_width * kArrowWidthPerStroke) * 0.5f;
+        (kArrowBaseWidth + stroke_width * kArrowWidthPerStroke) * kHalfPixel;
+    float const shaft_tuck = std::min(stroke_width * kHalfPixel, head_length * 0.5f);
 
+    float const sx = static_cast<float>(line.start.x);
+    float const sy = static_cast<float>(line.start.y);
     float const ex = static_cast<float>(line.end.x);
     float const ey = static_cast<float>(line.end.y);
-    D2D1_POINT_2F const tip = D2D1::Point2F(ex + ux * kHalfPixel, ey + uy * kHalfPixel);
-    D2D1_POINT_2F const base_center =
+
+    D2D1_POINT_2F const start_base_center =
+        D2D1::Point2F(sx + ux * head_length, sy + uy * head_length);
+    D2D1_POINT_2F const end_base_center =
         D2D1::Point2F(ex - ux * head_length, ey - uy * head_length);
-    D2D1_POINT_2F const bottom_left =
-        D2D1::Point2F(base_center.x + uy * head_half, base_center.y - ux * head_half);
-    D2D1_POINT_2F const bottom_right =
-        D2D1::Point2F(base_center.x - uy * head_half, base_center.y + ux * head_half);
 
-    D2D1_POINT_2F const shaft_end =
-        D2D1::Point2F(base_center.x + ux * stroke_width * kHalfPixel,
-                      base_center.y + uy * stroke_width * kHalfPixel);
-    render_target->DrawLine(Pt(line.start), shaft_end, context.solid_brush,
-                            stroke_width, context.flat_cap_style);
+    float const total_heads_length =
+        (line.arrow_start ? head_length : 0.f) + (line.arrow_end ? head_length : 0.f);
+    if (total_heads_length < length) {
+        D2D1_POINT_2F const shaft_start =
+            line.arrow_start ? D2D1::Point2F(start_base_center.x - ux * shaft_tuck,
+                                             start_base_center.y - uy * shaft_tuck)
+                             : Pt(line.start);
+        D2D1_POINT_2F const shaft_end =
+            line.arrow_end ? D2D1::Point2F(end_base_center.x + ux * shaft_tuck,
+                                           end_base_center.y + uy * shaft_tuck)
+                           : Pt(line.end);
+        render_target->DrawLine(shaft_start, shaft_end, context.solid_brush,
+                                stroke_width, context.flat_cap_style);
+    }
 
-    Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow;
-    if (FAILED(context.factory->CreatePathGeometry(arrow.GetAddressOf()))) {
-        return false;
+    auto const fill_arrow_head = [&](D2D1_POINT_2F tip,
+                                     D2D1_POINT_2F base_center) -> bool {
+        D2D1_POINT_2F const base_left = D2D1::Point2F(base_center.x + uy * head_half,
+                                                      base_center.y - ux * head_half);
+        D2D1_POINT_2F const base_right = D2D1::Point2F(base_center.x - uy * head_half,
+                                                       base_center.y + ux * head_half);
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow;
+        if (FAILED(context.factory->CreatePathGeometry(arrow.GetAddressOf()))) {
+            return false;
+        }
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(arrow->Open(sink.GetAddressOf()))) {
+            return false;
+        }
+        sink->BeginFigure(tip, D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddLine(base_left);
+        sink->AddLine(base_right);
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        if (FAILED(sink->Close())) {
+            return false;
+        }
+        render_target->FillGeometry(arrow.Get(), context.solid_brush);
+        return true;
+    };
+
+    if (line.arrow_start) {
+        D2D1_POINT_2F const start_tip =
+            D2D1::Point2F(sx - ux * kHalfPixel, sy - uy * kHalfPixel);
+        if (!fill_arrow_head(start_tip, start_base_center)) {
+            return false;
+        }
     }
-    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(arrow->Open(sink.GetAddressOf()))) {
-        return false;
+    if (line.arrow_end) {
+        D2D1_POINT_2F const end_tip =
+            D2D1::Point2F(ex + ux * kHalfPixel, ey + uy * kHalfPixel);
+        if (!fill_arrow_head(end_tip, end_base_center)) {
+            return false;
+        }
     }
-    sink->BeginFigure(tip, D2D1_FIGURE_BEGIN_FILLED);
-    sink->AddLine(bottom_left);
-    sink->AddLine(bottom_right);
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    if (FAILED(sink->Close())) {
-        return false;
-    }
-    render_target->FillGeometry(arrow.Get(), context.solid_brush);
     return true;
 }
 

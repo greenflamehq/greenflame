@@ -63,6 +63,9 @@ constexpr int kTextToolGlyphResourceId = 113;
 constexpr int kBubbleToolGlyphResourceId = 114;
 constexpr int kCursorToolGlyphResourceId = 115;
 constexpr int kPinToolGlyphResourceId = 116;
+constexpr int kLineArrowToolGlyphResourceId = 117;
+constexpr int kLineStartToolGlyphResourceId = 118;
+constexpr int kLineBothToolGlyphResourceId = 119;
 constexpr UINT_PTR kBrushSizeOverlayTimerId = 1;
 constexpr UINT_PTR kCaretBlinkTimerId = 2;
 constexpr UINT_PTR kHighlighterStraightenTimerId = 3;
@@ -146,11 +149,14 @@ struct ToolbarGlyphResourceSpec final {
     int resource_id = 0;
 };
 
-constexpr std::array<ToolbarGlyphResourceSpec, 14> kToolbarGlyphResourceSpecs = {{
+constexpr std::array<ToolbarGlyphResourceSpec, 17> kToolbarGlyphResourceSpecs = {{
     {greenflame::OverlayToolbarGlyphId::Brush, kBrushToolGlyphResourceId},
     {greenflame::OverlayToolbarGlyphId::Highlighter, kHighlighterToolGlyphResourceId},
+    {greenflame::OverlayToolbarGlyphId::LineArrow, kLineArrowToolGlyphResourceId},
     {greenflame::OverlayToolbarGlyphId::Line, kLineToolGlyphResourceId},
     {greenflame::OverlayToolbarGlyphId::Arrow, kArrowToolGlyphResourceId},
+    {greenflame::OverlayToolbarGlyphId::LineStart, kLineStartToolGlyphResourceId},
+    {greenflame::OverlayToolbarGlyphId::LineBoth, kLineBothToolGlyphResourceId},
     {greenflame::OverlayToolbarGlyphId::Rectangle, kRectangleToolGlyphResourceId},
     {greenflame::OverlayToolbarGlyphId::FilledRectangle,
      kFilledRectangleToolGlyphResourceId},
@@ -352,8 +358,6 @@ Tool_name_for_log(greenflame::core::AnnotationToolId tool) noexcept {
         return L"highlighter";
     case Tool::Line:
         return L"line";
-    case Tool::Arrow:
-        return L"arrow";
     case Tool::Rectangle:
         return L"rectangle";
     case Tool::FilledRectangle:
@@ -2141,10 +2145,16 @@ void OverlayWindow::Rebuild_toolbar_buttons() {
             return OverlayToolbarGlyphId::Brush;
         case core::AnnotationToolbarGlyph::Highlighter:
             return OverlayToolbarGlyphId::Highlighter;
+        case core::AnnotationToolbarGlyph::LineArrow:
+            return OverlayToolbarGlyphId::LineArrow;
         case core::AnnotationToolbarGlyph::Line:
             return OverlayToolbarGlyphId::Line;
         case core::AnnotationToolbarGlyph::Arrow:
             return OverlayToolbarGlyphId::Arrow;
+        case core::AnnotationToolbarGlyph::LineStart:
+            return OverlayToolbarGlyphId::LineStart;
+        case core::AnnotationToolbarGlyph::LineBoth:
+            return OverlayToolbarGlyphId::LineBoth;
         case core::AnnotationToolbarGlyph::Rectangle:
             return OverlayToolbarGlyphId::Rectangle;
         case core::AnnotationToolbarGlyph::FilledRectangle:
@@ -2173,9 +2183,11 @@ void OverlayWindow::Rebuild_toolbar_buttons() {
         ToolbarButtonModel model{};
         model.action = ToolbarButtonAction::SelectAnnotationTool;
         model.tool_id = view.id;
+        model.line_arrow_mode = view.line_arrow_mode;
         model.glyph = map_annotation_glyph(view.glyph);
         model.tooltip = view.tooltip;
         model.label = view.label;
+        model.inline_group_id = view.inline_group_id;
         model.active = view.active;
         layout_items.push_back(
             ToolbarLayoutItem{ToolbarLayoutItemKind::Button, std::move(model)});
@@ -2229,8 +2241,10 @@ void OverlayWindow::Rebuild_toolbar_buttons() {
         ToolbarButtonEntry entry{};
         entry.action = model.action;
         entry.tool_id = model.tool_id;
+        entry.line_arrow_mode = model.line_arrow_mode;
         entry.glyph = model.glyph;
         entry.tooltip = model.tooltip;
+        entry.inline_group_id = model.inline_group_id;
         OverlayButtonGlyph const *const glyph =
             Resolve_toolbar_button_glyph(entry.glyph);
         if (glyph != nullptr) {
@@ -2397,7 +2411,8 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
     if (config_ != nullptr) {
         tool_step(core::AnnotationToolId::Freehand, config_->brush_size);
         tool_step(core::AnnotationToolId::Line, config_->line_size);
-        tool_step(core::AnnotationToolId::Arrow, config_->arrow_size);
+        (void)controller_.Set_line_arrow_mode(core::Line_arrow_mode_from_ends(
+            config_->line_arrow_start, config_->line_arrow_end));
         tool_step(core::AnnotationToolId::Rectangle, config_->rect_size);
         tool_step(core::AnnotationToolId::Ellipse, config_->ellipse_size);
         tool_step(core::AnnotationToolId::Highlighter, config_->highlighter_size);
@@ -2407,7 +2422,9 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
     } else {
         tool_step(core::AnnotationToolId::Freehand, core::AppConfig::kDefaultBrushSize);
         tool_step(core::AnnotationToolId::Line, core::AppConfig::kDefaultLineSize);
-        tool_step(core::AnnotationToolId::Arrow, core::AppConfig::kDefaultArrowSize);
+        (void)controller_.Set_line_arrow_mode(
+            core::Line_arrow_mode_from_ends(core::AppConfig::kDefaultLineArrowStart,
+                                            core::AppConfig::kDefaultLineArrowEnd));
         tool_step(core::AnnotationToolId::Rectangle, core::AppConfig::kDefaultRectSize);
         tool_step(core::AnnotationToolId::Ellipse,
                   core::AppConfig::kDefaultEllipseSize);
@@ -3064,9 +3081,6 @@ bool OverlayWindow::Handle_tool_size_delta(int32_t delta_steps) {
         case core::AnnotationToolId::Line:
             config_->line_size = new_step;
             break;
-        case core::AnnotationToolId::Arrow:
-            config_->arrow_size = new_step;
-            break;
         case core::AnnotationToolId::Rectangle:
             config_->rect_size = new_step;
             break;
@@ -3094,6 +3108,23 @@ bool OverlayWindow::Handle_tool_size_delta(int32_t delta_steps) {
     }
     Show_tool_size_overlay(controller_.Tool_size_step(*active_tool));
     return true;
+}
+
+void OverlayWindow::Sync_line_arrow_config_from_controller() {
+    if (config_ == nullptr) {
+        return;
+    }
+    core::LineArrowMode const mode = controller_.Line_arrow_mode();
+    bool const arrow_start = core::Line_arrow_mode_has_start(mode);
+    bool const arrow_end = core::Line_arrow_mode_has_end(mode);
+    if (config_->line_arrow_start == arrow_start &&
+        config_->line_arrow_end == arrow_end) {
+        return;
+    }
+    config_->line_arrow_start = arrow_start;
+    config_->line_arrow_end = arrow_end;
+    config_->Normalize();
+    Save_config_now();
 }
 
 void OverlayWindow::Schedule_tool_size_config_save() noexcept {
@@ -3971,7 +4002,6 @@ bool OverlayWindow::Should_show_square_cursor_preview() const {
     return active_tool.has_value() &&
            (*active_tool == core::AnnotationToolId::Highlighter ||
             *active_tool == core::AnnotationToolId::Line ||
-            *active_tool == core::AnnotationToolId::Arrow ||
             *active_tool == core::AnnotationToolId::Rectangle ||
             *active_tool == core::AnnotationToolId::Ellipse ||
             *active_tool == core::AnnotationToolId::Obfuscate) &&
@@ -4577,6 +4607,7 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         core::OverlayAction const action = controller_.On_annotation_tool_hotkey(
             static_cast<wchar_t>(wparam), eff_shift);
         if (action != core::OverlayAction::None) {
+            Sync_line_arrow_config_from_controller();
             if (controller_.Active_annotation_tool() == core::AnnotationToolId::Text) {
                 Ensure_spell_check_service();
             }
@@ -5199,7 +5230,14 @@ LRESULT OverlayWindow::On_l_button_up() {
                     if (*btn.tool_id == core::AnnotationToolId::Text) {
                         Ensure_spell_check_service();
                     }
-                    action = controller_.On_select_annotation_tool(*btn.tool_id);
+                    if (*btn.tool_id == core::AnnotationToolId::Line &&
+                        btn.line_arrow_mode.has_value()) {
+                        action = controller_.On_select_line_arrow_preset(
+                            *btn.line_arrow_mode);
+                        Sync_line_arrow_config_from_controller();
+                    } else {
+                        action = controller_.On_select_annotation_tool(*btn.tool_id);
+                    }
                     Clear_transient_center_label(false);
                     Apply_action(action);
                     (void)Maybe_show_obfuscate_warning();
@@ -5968,12 +6006,15 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         btn_ptrs.push_back(u.button.get());
     }
 
-    // Build per-button D2D glyph pointers (parallel to btn_ptrs).
+    // Build per-button D2D glyph pointers and inline group ids (parallel to btn_ptrs).
     std::vector<ID2D1Bitmap *> btn_glyphs;
+    std::vector<uint8_t> btn_inline_groups;
     if (d2d_resources_) {
         btn_glyphs.reserve(toolbar_buttons_.size());
+        btn_inline_groups.reserve(toolbar_buttons_.size());
         for (auto const &u : toolbar_buttons_) {
             btn_glyphs.push_back(d2d_resources_->Toolbar_glyph_bitmap(u.glyph));
+            btn_inline_groups.push_back(u.inline_group_id);
         }
     }
 
@@ -6279,9 +6320,13 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
                 controller_.Tool_physical_size(*controller_.Active_annotation_tool());
         }
         if (Should_show_square_cursor_preview()) {
-            if (controller_.Active_annotation_tool() == core::AnnotationToolId::Arrow) {
-                input.arrow_cursor_preview_width_px = controller_.Tool_physical_size(
-                    *controller_.Active_annotation_tool());
+            if (controller_.Active_annotation_tool() == core::AnnotationToolId::Line &&
+                controller_.Line_arrow_mode() != core::LineArrowMode::None) {
+                input.arrow_cursor_preview = ArrowCursorPreview{
+                    .width_px = controller_.Tool_physical_size(
+                        *controller_.Active_annotation_tool()),
+                    .mode = controller_.Line_arrow_mode(),
+                };
             } else {
                 input.square_cursor_preview_width_px = controller_.Tool_physical_size(
                     *controller_.Active_annotation_tool());
@@ -6297,6 +6342,8 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         }
         input.toolbar_buttons = std::span<IOverlayButton *const>(btn_ptrs);
         input.toolbar_button_glyphs = std::span<ID2D1Bitmap *const>(btn_glyphs);
+        input.toolbar_button_inline_groups =
+            std::span<const uint8_t>(btn_inline_groups);
 
         D2DFrameStatus status = D2DFrameStatus::Ok;
         {
@@ -6549,7 +6596,6 @@ void OverlayWindow::Refresh_cursor() {
         if (*active_tool == core::AnnotationToolId::Freehand ||
             *active_tool == core::AnnotationToolId::Highlighter ||
             *active_tool == core::AnnotationToolId::Line ||
-            *active_tool == core::AnnotationToolId::Arrow ||
             *active_tool == core::AnnotationToolId::Rectangle ||
             *active_tool == core::AnnotationToolId::FilledRectangle ||
             *active_tool == core::AnnotationToolId::Ellipse ||

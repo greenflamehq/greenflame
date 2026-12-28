@@ -64,8 +64,9 @@ The annotation system applies only to the interactive overlay flow.
 - Registered tools:
   - `Brush tool` hotkey `B`
   - `Highlighter tool` hotkey `H`
-  - `Line tool` hotkey `L`
-  - `Arrow tool` hotkey `A`
+  - `Line / Arrow tool` (unified tool with four arrowhead presets: `None`, `End`,
+    `Start`, `Both`; hotkeys `L` plain line, `A` end arrow, `Shift+A` both arrows,
+    `Shift+L` cycle all four modes)
   - `Rectangle tool` hotkey `R`
   - `Filled rectangle tool` hotkey `Shift+R`
   - `Ellipse tool` hotkey `E`
@@ -76,6 +77,18 @@ The annotation system applies only to the interactive overlay flow.
 - The toolbar is anchored to the current selection border.
 - The stable-selection toolbar layout is
   `[annotation tools][spacer][cursor][pin][spacer][help]`.
+- When the unified `Line / Arrow` tool is inactive, the toolbar displays a single
+  collapsed diagonal-pair button (`Line / Arrow (L / A)`), for 10 annotation tool
+  buttons (13 buttons total with cursor, pin, and help).
+- When `Line / Arrow` is active, that button expands inline into four preset
+  buttons (`Line (L)`, `End arrow (A)`, `Start arrow (Shift+L)`,
+  `Both arrows (Shift+A)`), raising the toolbar to 13 annotation buttons (16 total)
+  using the existing toolbar placement solver unchanged.
+- The four inline preset buttons share a `kLineInlineToolbarGroup` id and are framed
+  by a translucent paper rail (`#EEECDF` at 92% alpha with a 1 px `#1A1B17` border)
+  with a `#77CA00` active ring around the active preset button. Contiguous
+  collinear runs split cleanly whenever the toolbar wraps around a selection corner
+  or skips a monitor-seam gap.
 - Toolbar buttons display a tool glyph when one is available.
 - Hovering a toolbar button shows an opaque tooltip with the tool or help name and
   its associated hotkey in parentheses.
@@ -90,10 +103,13 @@ The annotation system applies only to the interactive overlay flow.
   off.
 - Pressing `H` or clicking the `Highlighter tool` toolbar button toggles that tool on
   or off.
-- Pressing `L` or clicking the `Line tool` toolbar button toggles that tool on or
-  off.
-- Pressing `A` or clicking the `Arrow tool` toolbar button toggles that tool on or
-  off.
+- Clicking the collapsed `Line / Arrow` toolbar button expands the inline preset
+  group and arms the last-used persisted preset (default `End`). Clicking another
+  preset switches immediately and persists the mode; clicking the active preset
+  again disarms and collapses back to the single button.
+- Pressing `L` toggles plain line (`None`), `A` toggles end arrow (`End`),
+  `Shift+A` toggles double-headed arrow (`Both`), and `Shift+L` cycles
+  `None → End → Start → Both → None` (arming the tool if inactive).
 - Pressing `R` or clicking the `Rectangle tool` toolbar button toggles that tool on
   or off.
 - Pressing `Shift+R` or clicking the `Filled rectangle tool` toolbar button toggles
@@ -115,7 +131,7 @@ The annotation system applies only to the interactive overlay flow.
   - left-clicking a slot selects that color for future annotations and closes the
     wheel
   - `Esc` closes the wheel without changing color
-- The Brush, Line, Arrow, Rectangle, Filled rectangle, Ellipse, and Filled ellipse
+- The Brush, Line / Arrow, Rectangle, Filled rectangle, Ellipse, and Filled ellipse
   tools use the configurable 8-slot annotation palette plus the persisted 9th
   custom-color slot at 6 o'clock (with outer curved Color Picker and Eyedropper
   action tabs).
@@ -125,7 +141,7 @@ The annotation system applies only to the interactive overlay flow.
   persisted custom slot with outer Color Picker and Eyedropper tabs in Color mode)
   plus the shared 4-slot font chooser.
 - The Obfuscate tool has no color-wheel UI.
-- While the Brush, Highlighter, Line, Arrow, Rectangle, Ellipse, Bubble,
+- While the Brush, Highlighter, Line / Arrow, Rectangle, Ellipse, Bubble,
   Obfuscate, or Text tool is active, mouse-wheel up/down or `Ctrl+=` / `Ctrl+-`
   increases or decreases that tool's size setting within the `1..50` range.
 - For Obfuscate, `block_size == 1` is blur mode and `2..50` is block-pixelation.
@@ -133,8 +149,10 @@ The annotation system applies only to the interactive overlay flow.
   preview around the cursor hotspot.
 - While the Highlighter tool is active, the overlay draws an anti-aliased
   axis-aligned square size preview around the cursor hotspot.
-- While the Line or Arrow tool is active, the overlay draws an anti-aliased square
-  size preview around the cursor hotspot aligned to the current line direction.
+- While the Line / Arrow tool is active in plain mode (`None`), the overlay draws
+  an anti-aliased axis-aligned square size preview around the cursor hotspot; in
+  arrow modes (`End`, `Start`, `Both`), it draws a miniature arrow cursor preview
+  matching the active arrowhead configuration.
 - While the Rectangle, Ellipse, or Obfuscate tool is active, the overlay draws an
   axis-aligned square size preview around the cursor hotspot.
 - While the Bubble tool is active, the overlay draws an anti-aliased circular size
@@ -146,7 +164,10 @@ The annotation system applies only to the interactive overlay flow.
 - Tool-size changes show a temporary centered size overlay inside the current
   selection using the same visual treatment as the center selection-size label.
 - Per-tool size settings persist in JSON at `tools.<tool>.size`, except Obfuscate,
-  which persists at `tools.obfuscate.block_size`.
+  which persists at `tools.obfuscate.block_size`. The unified Line / Arrow tool
+  persists `tools.line.size`, `tools.line.arrow_start` (default `false`), and
+  `tools.line.arrow_end` (default `true`); legacy `tools.arrow.size` is still read
+  as a fallback when `tools.line.size` is omitted.
 - The annotation color-wheel preset palette persists in `tools.colors` using
   slot-index keys (`0..7`) and `#rrggbb` values.
 - The persisted custom annotation color (9th wheel slot at 6 o'clock) persists in
@@ -238,8 +259,7 @@ The registry lives in core.
   - current concrete tools:
     - `FreehandAnnotationTool` configured for brush strokes
     - `FreehandAnnotationTool` configured for highlighter strokes
-    - `LineAnnotationTool` configured for plain lines
-    - `LineAnnotationTool` configured for arrows
+    - `LineAnnotationTool` for lines and arrows (reads `LineArrowMode` from host)
     - `RectangleAnnotationTool` configured for outlined rectangles
     - `RectangleAnnotationTool` configured for filled rectangles
     - `EllipseAnnotationTool` configured for outlined ellipses
@@ -284,7 +304,9 @@ without pushing per-tool logic into the Win32 layer.
 - `LineAnnotation`
   - start/end points in physical pixels
   - stroke style
-  - optional filled arrowhead anchored at the dragged end point
+  - optional filled arrowheads at either or both endpoints (`arrow_start`,
+    `arrow_end`), with short double-headed lines clamping each head length to half
+    the segment length so the two bases never overlap
   - cached raster coverage with square end caps
   - committed on mouse-up, then becomes undoable
 

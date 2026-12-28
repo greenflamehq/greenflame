@@ -9,7 +9,7 @@ endif()
 # overlay_button.cpp).
 set(glyph_px 20)
 set(dimension_hex "00000014") # glyph_px as the IHDR's 4-byte big-endian field
-set(expected_count 14)
+set(expected_count 17)
 
 file(GLOB masks "${GREENFLAME_RESOURCES_DIR}/*-mask.png")
 list(LENGTH masks count)

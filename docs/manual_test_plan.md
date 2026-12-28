@@ -559,6 +559,25 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Hovering any visible toolbar button shows the standard pointer cursor.
   - Button state tracks the active tool correctly.
 
+### GF-MAN-UI-002A - Unified Line/Arrow Inline Toolbar Expansion And Paper Rail
+
+- Priority: `P1`
+- Run on: `ENV-A`, `ENV-B`
+- Steps:
+  1. Start from a clean config (no `tools.line` entries) and create a stable selection.
+  2. Inspect the collapsed Line / Arrow button (diagonal pair `/ + ↗`) and hover it.
+  3. Click the collapsed Line / Arrow button to expand the inline group.
+  4. Hover each of the four grouped preset buttons (`Line (L)`, `End arrow (A)`, `Start arrow (Shift+L)`, `Both arrows (Shift+A)`).
+  5. Switch to `Start arrow`, then click `Start arrow` again to disarm and collapse.
+  6. Click the collapsed button again, then close and reopen the overlay and click it once more.
+  7. Resize and move the selection so the expanded 16-button toolbar wraps around a selection corner, crosses a monitor seam on `ENV-B`, and falls back inside a full-screen selection.
+- Expected:
+  - On first use, clicking the collapsed button expands inline to 4 grouped preset buttons framed by a translucent paper rail (`#EEECDF` with a 1 px dark border), with `End arrow` active and highlighted by a `#77CA00` green ring.
+  - Switching presets updates the active green ring immediately while keeping the group expanded; clicking the active preset again disarms and collapses back to the single diagonal-pair button.
+  - The chosen preset persists across reopen (`tools.line.arrow_start` / `tools.line.arrow_end`).
+  - When the 4-button group wraps around a selection corner or spans a monitor-seam gap, the paper rail splits cleanly into separate rounded pills per contiguous collinear run with no misaligned backdrop.
+  - In a full-screen selection (inside-selection fallback), all 16 buttons remain visible and clickable.
+
 ### GF-MAN-UI-003 - Obfuscate Risk Warning
 
 - Priority: `P1`
@@ -822,12 +841,12 @@ unless a real end-to-end bug escapes into the Win32 shell:
 - Run on: `ENV-A`
 - Steps:
   1. Create a selection.
-  2. Toggle `B`, `H`, `L`, `A`, `R`, `Shift+R`, `E`, `Shift+E`, `O`, `T`, and `N` from the keyboard.
-  3. Toggle the same tools from the toolbar.
-  4. Activate the same tool twice in a row.
+  2. Toggle `B`, `H`, `L`, `A`, `Shift+A`, `R`, `Shift+R`, `E`, `Shift+E`, `O`, `T`, and `N` from the keyboard, and press `Shift+L` four times in a row.
+  3. Toggle the same tools from the toolbar, including expanding the unified Line / Arrow button and clicking each of its four presets.
+  4. Activate the same tool (or same line/arrow preset) twice in a row.
 - Expected:
-  - Each trigger selects the expected tool.
-  - Activating the same tool a second time returns to default mode.
+  - Each trigger selects the expected tool or line/arrow preset (`L` plain, `A` end arrow, `Shift+A` both arrows, `Shift+L` cycles `None → End → Start → Both → None`).
+  - Activating the same tool or active line/arrow preset a second time returns to default mode and collapses the inline group.
   - Keyboard and toolbar stay in sync.
 
 ### GF-MAN-ANN-002 - Brush And Highlighter Annotation
@@ -1062,19 +1081,19 @@ unless a real end-to-end bug escapes into the Win32 shell:
 - Priority: `P1`
 - Run on: `ENV-A`
 - Steps:
-  1. Draw one line and one arrow.
-  2. While drawing the arrow, note the live shape before release.
-  3. Return to default mode and select each one.
-  4. Drag the body of each shape.
-  5. Drag each endpoint handle.
+  1. Arm the Line / Arrow tool in each of its four modes (`None`, `End`, `Start`, `Both`) and inspect the cursor preview before dragging.
+  2. Draw one plain line, one end arrow, one start arrow, one normal double-headed arrow, and one very short double-headed arrow (shorter than twice the arrowhead length).
+  3. While drawing each arrow, note the live shape before release.
+  4. Return to default mode and select each annotation.
+  5. Drag the body of each annotation.
+  6. Drag both endpoint handles of each annotation.
 - Expected:
-  - Line and arrow drawing show a direction-aligned square size preview.
-  - The live arrow being drawn renders as a clean single silhouette without a contrasting outline around it.
-  - The committed arrow renders with a visible outline that improves contrast against the screenshot.
+  - Plain line mode shows an axis-aligned square cursor preview; `End`, `Start`, and `Both` arrow modes show miniature arrow cursor previews matching their respective arrowhead placements.
+  - All four arrowhead modes render cleanly live and committed, and the short double-headed arrow clamps both arrowheads cleanly without overlapping bases.
   - Selected line and arrow annotations show endpoint handles plus a clockwise animated marquee around the tight bounding box of the drawn geometry (not including the endpoint handles themselves).
   - Once selected, dragging from blank pixels inside that marquee moves the whole annotation.
-  - Dragging the body moves the whole annotation.
-  - Dragging an endpoint reshapes the annotation.
+  - Dragging the body moves the whole annotation while preserving its arrowheads.
+  - Dragging either endpoint reshapes the annotation while preserving its arrowheads.
 
 ### GF-MAN-ANN-004 - Rectangle, Filled Rectangle, Ellipse, And Filled Ellipse Editing
 

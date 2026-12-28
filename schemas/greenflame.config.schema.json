@@ -63,12 +63,13 @@
           "description": "Brush tool settings."
         },
         "line": {
-          "$ref": "#/$defs/sizedTool",
-          "description": "Line tool settings."
+          "$ref": "#/$defs/lineTool",
+          "description": "Unified Line / Arrow tool settings."
         },
         "arrow": {
           "$ref": "#/$defs/sizedTool",
-          "description": "Arrow tool settings."
+          "deprecated": true,
+          "description": "Legacy Arrow tool settings. Read as a fallback when tools.line.size is omitted; never written."
         },
         "rect": {
           "$ref": "#/$defs/sizedTool",
@@ -255,6 +256,25 @@
       "properties": {
         "size": {
           "$ref": "#/$defs/toolSize"
+        }
+      }
+    },
+    "lineTool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {
+          "$ref": "#/$defs/toolSize"
+        },
+        "arrow_start": {
+          "type": "boolean",
+          "default": false,
+          "description": "Draw an arrowhead at the start endpoint."
+        },
+        "arrow_end": {
+          "type": "boolean",
+          "default": true,
+          "description": "Draw an arrowhead at the end endpoint."
         }
       }
     },

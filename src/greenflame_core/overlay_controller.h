@@ -174,6 +174,9 @@ class OverlayController final {
     [[nodiscard]] OverlayAction On_annotation_tool_hotkey(wchar_t hotkey,
                                                           bool shift = false);
     [[nodiscard]] OverlayAction On_select_annotation_tool(AnnotationToolId id);
+    [[nodiscard]] OverlayAction On_select_line_arrow_preset(LineArrowMode mode);
+    [[nodiscard]] LineArrowMode Line_arrow_mode() const noexcept;
+    [[nodiscard]] bool Set_line_arrow_mode(LineArrowMode mode) noexcept;
     [[nodiscard]] OverlayAction On_delete_selected_annotation();
     [[nodiscard]] std::vector<AnnotationToolbarButtonView>
     Build_annotation_toolbar_button_views() const;

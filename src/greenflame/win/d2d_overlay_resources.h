@@ -231,6 +231,7 @@ struct D2DOverlayResources final {
     struct ArrowCursorPreviewCache final {
         Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
         int32_t width_px = 0;
+        core::LineArrowMode mode = core::LineArrowMode::End;
     };
     ArrowCursorPreviewCache arrow_cursor_preview_cache = {};
 
@@ -379,6 +380,7 @@ struct D2DOverlayResources final {
         struct ToolbarButtonState final {
             ID2D1Bitmap *glyph = nullptr;
             core::RectPx bounds = {};
+            uint8_t inline_group = 0;
             bool hovered = false;
             bool active = false;
             bool pressed = false;
@@ -424,6 +426,7 @@ struct D2DOverlayResources final {
         std::optional<int32_t> brush_cursor_preview_width_px = std::nullopt;
         std::optional<int32_t> square_cursor_preview_width_px = std::nullopt;
         std::optional<int32_t> arrow_cursor_preview_width_px = std::nullopt;
+        core::LineArrowMode arrow_cursor_preview_mode = core::LineArrowMode::End;
         int32_t marquee_phase_px = 0;
         int32_t highlighter_wheel_opacity_percent = 0;
         int32_t draft_text_point_size = 0;

@@ -20,14 +20,15 @@ Annotation Make_stroke(uint64_t id, std::initializer_list<PointPx> points) {
 
 Annotation Make_line(uint64_t id, PointPx start, PointPx end,
                      int32_t width_px = StrokeStyle::kDefaultWidthPx,
-                     bool arrow_head = false) {
+                     bool arrow_end = false, bool arrow_start = false) {
     Annotation annotation{};
     annotation.id = id;
     annotation.data = LineAnnotation{
         .start = start,
         .end = end,
         .style = {.width_px = width_px},
-        .arrow_head = arrow_head,
+        .arrow_start = arrow_start,
+        .arrow_end = arrow_end,
     };
     return annotation;
 }
@@ -243,11 +244,12 @@ TEST(annotation_controller, ToolbarViews_ExposeAnnotationTools) {
     std::vector<AnnotationToolbarButtonView> const views =
         controller.Build_toolbar_button_views();
 
-    ASSERT_EQ(views.size(), 11u);
+    ASSERT_EQ(views.size(), 10u);
     EXPECT_EQ(views[0].id, AnnotationToolId::Freehand);
     EXPECT_EQ(views[0].label, L"B");
     EXPECT_EQ(views[0].tooltip, L"Brush (B)");
     EXPECT_EQ(views[0].glyph, AnnotationToolbarGlyph::Brush);
+    EXPECT_EQ(views[0].inline_group_id, kNoInlineToolbarGroup);
     EXPECT_FALSE(views[0].active);
     EXPECT_EQ(views[1].id, AnnotationToolId::Highlighter);
     EXPECT_EQ(views[1].label, L"H");
@@ -256,49 +258,111 @@ TEST(annotation_controller, ToolbarViews_ExposeAnnotationTools) {
     EXPECT_FALSE(views[1].active);
     EXPECT_EQ(views[2].id, AnnotationToolId::Line);
     EXPECT_EQ(views[2].label, L"L");
-    EXPECT_EQ(views[2].tooltip, L"Line (L)");
-    EXPECT_EQ(views[2].glyph, AnnotationToolbarGlyph::Line);
+    EXPECT_EQ(views[2].tooltip, L"Line / Arrow (L / A)");
+    EXPECT_EQ(views[2].glyph, AnnotationToolbarGlyph::LineArrow);
+    EXPECT_EQ(views[2].line_arrow_mode, std::nullopt);
+    EXPECT_EQ(views[2].inline_group_id, kNoInlineToolbarGroup);
     EXPECT_FALSE(views[2].active);
-    EXPECT_EQ(views[3].id, AnnotationToolId::Arrow);
-    EXPECT_EQ(views[3].label, L"A");
-    EXPECT_EQ(views[3].tooltip, L"Arrow (A)");
-    EXPECT_EQ(views[3].glyph, AnnotationToolbarGlyph::Arrow);
+    EXPECT_EQ(views[3].id, AnnotationToolId::Rectangle);
+    EXPECT_EQ(views[3].label, L"R");
+    EXPECT_EQ(views[3].tooltip, L"Rectangle (R)");
+    EXPECT_EQ(views[3].glyph, AnnotationToolbarGlyph::Rectangle);
     EXPECT_FALSE(views[3].active);
-    EXPECT_EQ(views[4].id, AnnotationToolId::Rectangle);
-    EXPECT_EQ(views[4].label, L"R");
-    EXPECT_EQ(views[4].tooltip, L"Rectangle (R)");
-    EXPECT_EQ(views[4].glyph, AnnotationToolbarGlyph::Rectangle);
+    EXPECT_EQ(views[4].id, AnnotationToolId::FilledRectangle);
+    EXPECT_EQ(views[4].label, L"\u21e7R");
+    EXPECT_EQ(views[4].tooltip, L"Filled rectangle (Shift+R)");
+    EXPECT_EQ(views[4].glyph, AnnotationToolbarGlyph::FilledRectangle);
     EXPECT_FALSE(views[4].active);
-    EXPECT_EQ(views[5].id, AnnotationToolId::FilledRectangle);
-    EXPECT_EQ(views[5].label, L"\u21e7R");
-    EXPECT_EQ(views[5].tooltip, L"Filled rectangle (Shift+R)");
-    EXPECT_EQ(views[5].glyph, AnnotationToolbarGlyph::FilledRectangle);
+    EXPECT_EQ(views[5].id, AnnotationToolId::Ellipse);
+    EXPECT_EQ(views[5].label, L"E");
+    EXPECT_EQ(views[5].tooltip, L"Ellipse (E)");
+    EXPECT_EQ(views[5].glyph, AnnotationToolbarGlyph::Ellipse);
     EXPECT_FALSE(views[5].active);
-    EXPECT_EQ(views[6].id, AnnotationToolId::Ellipse);
-    EXPECT_EQ(views[6].label, L"E");
-    EXPECT_EQ(views[6].tooltip, L"Ellipse (E)");
-    EXPECT_EQ(views[6].glyph, AnnotationToolbarGlyph::Ellipse);
+    EXPECT_EQ(views[6].id, AnnotationToolId::FilledEllipse);
+    EXPECT_EQ(views[6].label, L"\u21e7E");
+    EXPECT_EQ(views[6].tooltip, L"Filled ellipse (Shift+E)");
+    EXPECT_EQ(views[6].glyph, AnnotationToolbarGlyph::FilledEllipse);
     EXPECT_FALSE(views[6].active);
-    EXPECT_EQ(views[7].id, AnnotationToolId::FilledEllipse);
-    EXPECT_EQ(views[7].label, L"\u21e7E");
-    EXPECT_EQ(views[7].tooltip, L"Filled ellipse (Shift+E)");
-    EXPECT_EQ(views[7].glyph, AnnotationToolbarGlyph::FilledEllipse);
+    EXPECT_EQ(views[7].id, AnnotationToolId::Obfuscate);
+    EXPECT_EQ(views[7].label, L"O");
+    EXPECT_EQ(views[7].tooltip, L"Obfuscate (O)");
+    EXPECT_EQ(views[7].glyph, AnnotationToolbarGlyph::Obfuscate);
     EXPECT_FALSE(views[7].active);
-    EXPECT_EQ(views[8].id, AnnotationToolId::Obfuscate);
-    EXPECT_EQ(views[8].label, L"O");
-    EXPECT_EQ(views[8].tooltip, L"Obfuscate (O)");
-    EXPECT_EQ(views[8].glyph, AnnotationToolbarGlyph::Obfuscate);
+    EXPECT_EQ(views[8].id, AnnotationToolId::Text);
+    EXPECT_EQ(views[8].label, L"T");
+    EXPECT_EQ(views[8].tooltip, L"Text (T)");
+    EXPECT_EQ(views[8].glyph, AnnotationToolbarGlyph::Text);
     EXPECT_FALSE(views[8].active);
-    EXPECT_EQ(views[9].id, AnnotationToolId::Text);
-    EXPECT_EQ(views[9].label, L"T");
-    EXPECT_EQ(views[9].tooltip, L"Text (T)");
-    EXPECT_EQ(views[9].glyph, AnnotationToolbarGlyph::Text);
+    EXPECT_EQ(views[9].id, AnnotationToolId::Bubble);
+    EXPECT_EQ(views[9].label, L"N");
+    EXPECT_EQ(views[9].tooltip, L"Bubble (N)");
+    EXPECT_EQ(views[9].glyph, AnnotationToolbarGlyph::Bubble);
     EXPECT_FALSE(views[9].active);
-    EXPECT_EQ(views[10].id, AnnotationToolId::Bubble);
-    EXPECT_EQ(views[10].label, L"N");
-    EXPECT_EQ(views[10].tooltip, L"Bubble (N)");
-    EXPECT_EQ(views[10].glyph, AnnotationToolbarGlyph::Bubble);
-    EXPECT_FALSE(views[10].active);
+}
+
+TEST(annotation_controller, ToolbarViews_ExpandLineInlineGroupWhenLineToolActive) {
+    AnnotationController controller;
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::End);
+
+    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Line));
+    std::vector<AnnotationToolbarButtonView> const expanded =
+        controller.Build_toolbar_button_views();
+
+    ASSERT_EQ(expanded.size(), 13u);
+    EXPECT_EQ(expanded[1].id, AnnotationToolId::Highlighter);
+    EXPECT_EQ(expanded[1].inline_group_id, kNoInlineToolbarGroup);
+
+    EXPECT_EQ(expanded[2].id, AnnotationToolId::Line);
+    EXPECT_EQ(expanded[2].glyph, AnnotationToolbarGlyph::Line);
+    EXPECT_EQ(expanded[2].tooltip, L"Line (L)");
+    EXPECT_EQ(expanded[2].line_arrow_mode,
+              std::optional<LineArrowMode>{LineArrowMode::None});
+    EXPECT_EQ(expanded[2].inline_group_id, kLineInlineToolbarGroup);
+    EXPECT_FALSE(expanded[2].active);
+
+    EXPECT_EQ(expanded[3].id, AnnotationToolId::Line);
+    EXPECT_EQ(expanded[3].glyph, AnnotationToolbarGlyph::Arrow);
+    EXPECT_EQ(expanded[3].tooltip, L"End arrow (A)");
+    EXPECT_EQ(expanded[3].line_arrow_mode,
+              std::optional<LineArrowMode>{LineArrowMode::End});
+    EXPECT_EQ(expanded[3].inline_group_id, kLineInlineToolbarGroup);
+    EXPECT_TRUE(expanded[3].active);
+
+    EXPECT_EQ(expanded[4].id, AnnotationToolId::Line);
+    EXPECT_EQ(expanded[4].glyph, AnnotationToolbarGlyph::LineStart);
+    EXPECT_EQ(expanded[4].tooltip, L"Start arrow (Shift+L)");
+    EXPECT_EQ(expanded[4].line_arrow_mode,
+              std::optional<LineArrowMode>{LineArrowMode::Start});
+    EXPECT_EQ(expanded[4].inline_group_id, kLineInlineToolbarGroup);
+    EXPECT_FALSE(expanded[4].active);
+
+    EXPECT_EQ(expanded[5].id, AnnotationToolId::Line);
+    EXPECT_EQ(expanded[5].glyph, AnnotationToolbarGlyph::LineBoth);
+    EXPECT_EQ(expanded[5].tooltip, L"Both arrows (Shift+A)");
+    EXPECT_EQ(expanded[5].line_arrow_mode,
+              std::optional<LineArrowMode>{LineArrowMode::Both});
+    EXPECT_EQ(expanded[5].inline_group_id, kLineInlineToolbarGroup);
+    EXPECT_FALSE(expanded[5].active);
+
+    EXPECT_EQ(expanded[6].id, AnnotationToolId::Rectangle);
+    EXPECT_EQ(expanded[6].inline_group_id, kNoInlineToolbarGroup);
+
+    // Selecting another preset switches mode while keeping the group expanded.
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::Start));
+    EXPECT_EQ(controller.Active_tool(),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::Start);
+    std::vector<AnnotationToolbarButtonView> const switched =
+        controller.Build_toolbar_button_views();
+    ASSERT_EQ(switched.size(), 13u);
+    EXPECT_FALSE(switched[3].active);
+    EXPECT_TRUE(switched[4].active);
+
+    // Clicking the active preset toggles the tool off and collapses back to 10 buttons.
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::Start));
+    EXPECT_EQ(controller.Active_tool(), std::nullopt);
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::Start);
+    EXPECT_EQ(controller.Build_toolbar_button_views().size(), 10u);
 }
 
 TEST(annotation_controller, ToolIdFromHotkey_MapsShiftVariantsAndRejectsUnknown) {
@@ -308,6 +372,14 @@ TEST(annotation_controller, ToolIdFromHotkey_MapsShiftVariantsAndRejectsUnknown)
               std::optional<AnnotationToolId>{AnnotationToolId::Freehand});
     EXPECT_EQ(controller.Tool_id_from_hotkey(L'H'),
               std::optional<AnnotationToolId>{AnnotationToolId::Highlighter});
+    EXPECT_EQ(controller.Tool_id_from_hotkey(L'L'),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Tool_id_from_hotkey(L'L', true),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Tool_id_from_hotkey(L'A'),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Tool_id_from_hotkey(L'A', true),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
     EXPECT_EQ(controller.Tool_id_from_hotkey(L'R', true),
               std::optional<AnnotationToolId>{AnnotationToolId::FilledRectangle});
     EXPECT_EQ(controller.Tool_id_from_hotkey(L'E', true),
@@ -430,18 +502,49 @@ TEST(annotation_controller, ToggleToolByHotkey_ActivatesAndDeactivatesLine) {
     EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'L'));
     EXPECT_EQ(controller.Active_tool(),
               std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::None);
     EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'l'));
     EXPECT_EQ(controller.Active_tool(), std::nullopt);
 }
 
-TEST(annotation_controller, ToggleToolByHotkey_ActivatesAndDeactivatesArrow) {
+TEST(annotation_controller, ToggleToolByHotkey_ActivatesAndDeactivatesArrowPresets) {
     AnnotationController controller;
 
     EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'A'));
     EXPECT_EQ(controller.Active_tool(),
-              std::optional<AnnotationToolId>{AnnotationToolId::Arrow});
-    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'a'));
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::End);
+
+    // Switching presets directly via hotkeys keeps Line active.
+    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'L'));
+    EXPECT_EQ(controller.Active_tool(),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::None);
+
+    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'A', true));
+    EXPECT_EQ(controller.Active_tool(),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::Both);
+
+    // Pressing Shift+A again disarms.
+    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'a', true));
     EXPECT_EQ(controller.Active_tool(), std::nullopt);
+
+    // Shift+L cycles None -> End -> Start -> Both -> None, arming if inactive.
+    EXPECT_TRUE(controller.Set_line_arrow_mode(LineArrowMode::None));
+    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'L', true));
+    EXPECT_EQ(controller.Active_tool(),
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::End);
+
+    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'L', true));
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::Start);
+
+    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'L', true));
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::Both);
+
+    EXPECT_TRUE(controller.Toggle_tool_by_hotkey(L'L', true));
+    EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::None);
 }
 
 TEST(annotation_controller, ToggleToolByHotkey_ActivatesAndDeactivatesRectangle) {
@@ -783,7 +886,7 @@ TEST(annotation_controller, FreehandToolSelectionClearsSelectedAnnotation) {
 TEST(annotation_controller, LineRelease_AddsAnnotationAndKeepsSelectionEmpty) {
     AnnotationController controller;
     UndoStack undo_stack;
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Line));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::None));
 
     EXPECT_TRUE(controller.On_primary_press({15, 25}));
     EXPECT_TRUE(controller.On_pointer_move({45, 55}));
@@ -796,7 +899,8 @@ TEST(annotation_controller, LineRelease_AddsAnnotationAndKeepsSelectionEmpty) {
     {
         auto const &line = std::get<LineAnnotation>(controller.Annotations()[0].data);
         EXPECT_EQ(controller.Annotations()[0].Kind(), AnnotationKind::Line);
-        EXPECT_FALSE(line.arrow_head);
+        EXPECT_FALSE(line.arrow_start);
+        EXPECT_FALSE(line.arrow_end);
         EXPECT_EQ(line.start, (PointPx{15, 25}));
         EXPECT_EQ(line.end, (PointPx{45, 55}));
     }
@@ -820,7 +924,7 @@ TEST(annotation_controller, LineClickWithoutDrag_DoesNotCommitOrPushUndo) {
 TEST(annotation_controller, ArrowRelease_AddsAnnotationAndKeepsSelectionEmpty) {
     AnnotationController controller;
     UndoStack undo_stack;
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Arrow));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::End));
 
     EXPECT_TRUE(controller.On_primary_press({15, 25}));
     EXPECT_TRUE(controller.On_pointer_move({45, 55}));
@@ -829,11 +933,12 @@ TEST(annotation_controller, ArrowRelease_AddsAnnotationAndKeepsSelectionEmpty) {
     ASSERT_EQ(controller.Annotations().size(), 1u);
     EXPECT_EQ(controller.Selected_annotation_id(), std::nullopt);
     EXPECT_EQ(controller.Active_tool(),
-              std::optional<AnnotationToolId>{AnnotationToolId::Arrow});
+              std::optional<AnnotationToolId>{AnnotationToolId::Line});
     {
         auto const &arrow = std::get<LineAnnotation>(controller.Annotations()[0].data);
         EXPECT_EQ(controller.Annotations()[0].Kind(), AnnotationKind::Line);
-        EXPECT_TRUE(arrow.arrow_head);
+        EXPECT_FALSE(arrow.arrow_start);
+        EXPECT_TRUE(arrow.arrow_end);
         EXPECT_EQ(arrow.start, (PointPx{15, 25}));
         EXPECT_EQ(arrow.end, (PointPx{45, 55}));
     }
@@ -842,7 +947,7 @@ TEST(annotation_controller, ArrowRelease_AddsAnnotationAndKeepsSelectionEmpty) {
 TEST(annotation_controller, ArrowClickWithoutDrag_DoesNotCommitOrPushUndo) {
     AnnotationController controller;
     UndoStack undo_stack;
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Arrow));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::Both));
 
     EXPECT_TRUE(controller.On_primary_press({15, 25}));
     ASSERT_NE(controller.Draft_annotation(), nullptr);
@@ -1011,7 +1116,7 @@ TEST(annotation_controller, FreehandDraftPointsTrackActiveGesture) {
 TEST(annotation_controller, LineDraftTracksActiveGesture) {
     AnnotationController controller;
     UndoStack undo_stack;
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Line));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::None));
 
     EXPECT_TRUE(controller.On_primary_press({10, 10}));
     EXPECT_TRUE(controller.On_pointer_move({20, 20}));
@@ -1021,7 +1126,8 @@ TEST(annotation_controller, LineDraftTracksActiveGesture) {
     {
         auto const &draft_line =
             std::get<LineAnnotation>(controller.Draft_annotation()->data);
-        EXPECT_FALSE(draft_line.arrow_head);
+        EXPECT_FALSE(draft_line.arrow_start);
+        EXPECT_FALSE(draft_line.arrow_end);
         EXPECT_EQ(draft_line.start, (PointPx{10, 10}));
         EXPECT_EQ(draft_line.end, (PointPx{20, 20}));
     }
@@ -1032,7 +1138,7 @@ TEST(annotation_controller, LineDraftTracksActiveGesture) {
 TEST(annotation_controller, ArrowDraftTracksActiveGesture) {
     AnnotationController controller;
     UndoStack undo_stack;
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Arrow));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::End));
 
     EXPECT_TRUE(controller.On_primary_press({10, 10}));
     EXPECT_TRUE(controller.On_pointer_move({20, 20}));
@@ -1042,7 +1148,8 @@ TEST(annotation_controller, ArrowDraftTracksActiveGesture) {
     {
         auto const &draft_arrow =
             std::get<LineAnnotation>(controller.Draft_annotation()->data);
-        EXPECT_TRUE(draft_arrow.arrow_head);
+        EXPECT_FALSE(draft_arrow.arrow_start);
+        EXPECT_TRUE(draft_arrow.arrow_end);
         EXPECT_EQ(draft_arrow.start, (PointPx{10, 10}));
         EXPECT_EQ(draft_arrow.end, (PointPx{20, 20}));
     }
@@ -1167,15 +1274,16 @@ TEST(annotation_controller, ToolSize_AffectsDraftAndCommittedArrowStyle) {
     AnnotationController controller;
     UndoStack undo_stack;
 
-    EXPECT_TRUE(controller.Set_tool_size_step(AnnotationToolId::Arrow, 12));
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Arrow));
+    EXPECT_TRUE(controller.Set_tool_size_step(AnnotationToolId::Line, 12));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::End));
     EXPECT_TRUE(controller.On_primary_press({10, 10}));
     ASSERT_NE(controller.Draft_annotation(), nullptr);
     {
         auto const &draft_arrow =
             std::get<LineAnnotation>(controller.Draft_annotation()->data);
         EXPECT_EQ(draft_arrow.style.width_px, 12);
-        EXPECT_TRUE(draft_arrow.arrow_head);
+        EXPECT_FALSE(draft_arrow.arrow_start);
+        EXPECT_TRUE(draft_arrow.arrow_end);
     }
 
     EXPECT_TRUE(controller.On_pointer_move({20, 10}));
@@ -1185,7 +1293,8 @@ TEST(annotation_controller, ToolSize_AffectsDraftAndCommittedArrowStyle) {
     {
         auto const &arrow = std::get<LineAnnotation>(controller.Annotations()[0].data);
         EXPECT_EQ(arrow.style.width_px, 12);
-        EXPECT_TRUE(arrow.arrow_head);
+        EXPECT_FALSE(arrow.arrow_start);
+        EXPECT_TRUE(arrow.arrow_end);
     }
 }
 
@@ -1474,14 +1583,15 @@ TEST(annotation_controller, AnnotationColor_AffectsDraftAndCommittedArrowStyle) 
     COLORREF const green = RGB(0x12, 0xA4, 0x56);
 
     EXPECT_TRUE(controller.Set_annotation_color(green));
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Arrow));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::End));
     EXPECT_TRUE(controller.On_primary_press({10, 10}));
     ASSERT_NE(controller.Draft_annotation(), nullptr);
     {
         auto const &draft_arrow =
             std::get<LineAnnotation>(controller.Draft_annotation()->data);
         EXPECT_EQ(draft_arrow.style.color, green);
-        EXPECT_TRUE(draft_arrow.arrow_head);
+        EXPECT_FALSE(draft_arrow.arrow_start);
+        EXPECT_TRUE(draft_arrow.arrow_end);
     }
 
     EXPECT_TRUE(controller.On_pointer_move({20, 10}));
@@ -1491,7 +1601,8 @@ TEST(annotation_controller, AnnotationColor_AffectsDraftAndCommittedArrowStyle) 
     {
         auto const &arrow = std::get<LineAnnotation>(controller.Annotations()[0].data);
         EXPECT_EQ(arrow.style.color, green);
-        EXPECT_TRUE(arrow.arrow_head);
+        EXPECT_FALSE(arrow.arrow_start);
+        EXPECT_TRUE(arrow.arrow_end);
     }
 }
 
@@ -1572,7 +1683,7 @@ TEST(annotation_controller, CancelDuringLine_ClearsDraftWithoutCommit) {
 
 TEST(annotation_controller, CancelDuringArrow_ClearsDraftWithoutCommit) {
     AnnotationController controller;
-    EXPECT_TRUE(controller.Toggle_tool(AnnotationToolId::Arrow));
+    EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::End));
 
     EXPECT_TRUE(controller.On_primary_press({10, 10}));
     EXPECT_TRUE(controller.On_pointer_move({25, 18}));
@@ -1707,7 +1818,7 @@ TEST(annotation_controller, CancelDuringAnnotationDrag_RestoresOriginalAnnotatio
 TEST(annotation_controller, ArrowBodyDragRelease_PreservesArrowHeadCoverage) {
     AnnotationController controller;
     UndoStack undo_stack;
-    Annotation const original = Make_line(1, {10, 10}, {50, 10}, 4, true);
+    Annotation const original = Make_line(1, {10, 10}, {50, 10}, 4, true, true);
     controller.Insert_annotation_at(0, original, std::optional<uint64_t>{1});
 
     ASSERT_TRUE(controller.Begin_annotation_edit(
@@ -1716,12 +1827,15 @@ TEST(annotation_controller, ArrowBodyDragRelease_PreservesArrowHeadCoverage) {
     {
         auto const &moved_arrow =
             std::get<LineAnnotation>(controller.Annotations()[0].data);
-        EXPECT_TRUE(moved_arrow.arrow_head);
+        EXPECT_TRUE(moved_arrow.arrow_start);
+        EXPECT_TRUE(moved_arrow.arrow_end);
         EXPECT_EQ(moved_arrow.start, (PointPx{30, 25}));
         EXPECT_EQ(moved_arrow.end, (PointPx{70, 25}));
     }
     EXPECT_TRUE(Annotation_hits_point(controller.Annotations()[0], {70, 25}));
     EXPECT_TRUE(Annotation_hits_point(controller.Annotations()[0], {60, 22}));
+    EXPECT_TRUE(Annotation_hits_point(controller.Annotations()[0], {30, 25}));
+    EXPECT_TRUE(Annotation_hits_point(controller.Annotations()[0], {40, 22}));
 
     EXPECT_TRUE(controller.On_primary_release(undo_stack));
 
@@ -1731,7 +1845,8 @@ TEST(annotation_controller, ArrowBodyDragRelease_PreservesArrowHeadCoverage) {
 
     undo_stack.Redo();
     ASSERT_EQ(controller.Annotations().size(), 1u);
-    EXPECT_TRUE(std::get<LineAnnotation>(controller.Annotations()[0].data).arrow_head);
+    EXPECT_TRUE(std::get<LineAnnotation>(controller.Annotations()[0].data).arrow_start);
+    EXPECT_TRUE(std::get<LineAnnotation>(controller.Annotations()[0].data).arrow_end);
     EXPECT_TRUE(Annotation_hits_point(controller.Annotations()[0], {70, 25}));
     EXPECT_TRUE(Annotation_hits_point(controller.Annotations()[0], {60, 22}));
 }
@@ -1792,7 +1907,7 @@ TEST(annotation_controller, CancelDuringLineEndpointDrag_RestoresOriginalLine) {
 TEST(annotation_controller, ArrowEndpointDragRelease_UpdatesArrowAndPreservesHead) {
     AnnotationController controller;
     UndoStack undo_stack;
-    Annotation const original = Make_line(1, {40, 40}, {90, 40}, 6, true);
+    Annotation const original = Make_line(1, {40, 40}, {90, 40}, 6, true, true);
     controller.Insert_annotation_at(0, original, std::optional<uint64_t>{1});
 
     ASSERT_TRUE(controller.Begin_annotation_edit(
@@ -1804,7 +1919,8 @@ TEST(annotation_controller, ArrowEndpointDragRelease_UpdatesArrowAndPreservesHea
     {
         auto const &edited_arrow =
             std::get<LineAnnotation>(controller.Annotations()[0].data);
-        EXPECT_TRUE(edited_arrow.arrow_head);
+        EXPECT_TRUE(edited_arrow.arrow_start);
+        EXPECT_TRUE(edited_arrow.arrow_end);
         EXPECT_EQ(edited_arrow.start, (PointPx{40, 40}));
         EXPECT_EQ(edited_arrow.end, (PointPx{120, 70}));
     }
@@ -1821,7 +1937,8 @@ TEST(annotation_controller, ArrowEndpointDragRelease_UpdatesArrowAndPreservesHea
     {
         auto const &redone_arrow =
             std::get<LineAnnotation>(controller.Annotations()[0].data);
-        EXPECT_TRUE(redone_arrow.arrow_head);
+        EXPECT_TRUE(redone_arrow.arrow_start);
+        EXPECT_TRUE(redone_arrow.arrow_end);
         EXPECT_EQ(redone_arrow.end, (PointPx{120, 70}));
     }
 }

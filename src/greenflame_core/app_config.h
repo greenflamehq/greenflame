@@ -9,7 +9,8 @@ namespace greenflame::core {
 struct AppConfig final {
     static constexpr int32_t kDefaultBrushSize = 2;
     static constexpr int32_t kDefaultLineSize = 2;
-    static constexpr int32_t kDefaultArrowSize = 2;
+    static constexpr bool kDefaultLineArrowStart = false;
+    static constexpr bool kDefaultLineArrowEnd = true;
     static constexpr int32_t kDefaultRectSize = 2;
     static constexpr int32_t kDefaultEllipseSize = 2;
     static constexpr int32_t kDefaultHighlighterSize = 10;
@@ -35,7 +36,8 @@ struct AppConfig final {
     int32_t brush_size = kDefaultBrushSize;
     FreehandSmoothingMode brush_smoothing_mode = kDefaultBrushSmoothingMode;
     int32_t line_size = kDefaultLineSize;
-    int32_t arrow_size = kDefaultArrowSize;
+    bool line_arrow_start = kDefaultLineArrowStart;
+    bool line_arrow_end = kDefaultLineArrowEnd;
     int32_t rect_size = kDefaultRectSize;
     int32_t ellipse_size = kDefaultEllipseSize;
     int32_t highlighter_size = kDefaultHighlighterSize;

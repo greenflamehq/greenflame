@@ -273,6 +273,26 @@ OverlayAction OverlayController::On_select_annotation_tool(AnnotationToolId id) 
                                                   : OverlayAction::None;
 }
 
+OverlayAction OverlayController::On_select_line_arrow_preset(LineArrowMode mode) {
+    if (state_.final_selection.Is_empty() || Is_manipulating()) {
+        return OverlayAction::None;
+    }
+    return annotation_controller_.Select_line_arrow_preset(mode)
+               ? OverlayAction::Repaint
+               : OverlayAction::None;
+}
+
+LineArrowMode OverlayController::Line_arrow_mode() const noexcept {
+    return annotation_controller_.Line_arrow_mode();
+}
+
+bool OverlayController::Set_line_arrow_mode(LineArrowMode mode) noexcept {
+    if (Is_manipulating() || Has_active_text_edit()) {
+        return false;
+    }
+    return annotation_controller_.Set_line_arrow_mode(mode);
+}
+
 OverlayAction OverlayController::On_delete_selected_annotation() {
     if (Is_manipulating()) {
         return OverlayAction::None;
@@ -560,7 +580,6 @@ std::optional<int32_t> OverlayController::Adjust_tool_size(int32_t delta_steps) 
     case AnnotationToolId::Freehand:
     case AnnotationToolId::Highlighter:
     case AnnotationToolId::Line:
-    case AnnotationToolId::Arrow:
     case AnnotationToolId::Rectangle:
     case AnnotationToolId::Ellipse:
     case AnnotationToolId::Bubble:

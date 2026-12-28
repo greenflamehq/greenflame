@@ -559,9 +559,9 @@ TEST(cli_annotation_import, parse_rejects_object_and_array_syntax_errors) {
 }
 
 TEST(cli_annotation_import,
-     parse_arrow_uses_config_size_and_accepts_uppercase_hex_color) {
+     parse_arrow_uses_config_line_size_and_accepts_uppercase_hex_color) {
     AppConfig config = Make_config();
-    config.arrow_size = 9;
+    config.line_size = 9;
 
     CliAnnotationParseResult const result = Parse_cli_annotations_json(
         R"({"annotations":[{"type":"arrow","start":{"x":1,"y":2},"end":{"x":10,"y":20},"color":"#AaBbCc"}]})",
@@ -570,9 +570,63 @@ TEST(cli_annotation_import,
     ASSERT_TRUE(result.ok);
     ASSERT_EQ(result.annotations.size(), 1u);
     LineAnnotation const &arrow = std::get<LineAnnotation>(result.annotations[0].data);
-    EXPECT_TRUE(arrow.arrow_head);
+    EXPECT_FALSE(arrow.arrow_start);
+    EXPECT_TRUE(arrow.arrow_end);
     EXPECT_EQ(arrow.style.width_px, 9);
     EXPECT_EQ(arrow.style.color, Make_colorref(0xAA, 0xBB, 0xCC));
+}
+
+TEST(cli_annotation_import,
+     parse_line_defaults_to_plain_and_honors_arrow_start_and_arrow_end_booleans) {
+    AppConfig const config = Make_config();
+
+    CliAnnotationParseResult const result = Parse_cli_annotations_json(
+        R"({"annotations":[)"
+        R"({"type":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0}},)"
+        R"({"type":"line","start":{"x":0,"y":10},"end":{"x":10,"y":10},"arrow_start":true},)"
+        R"({"type":"line","start":{"x":0,"y":20},"end":{"x":10,"y":20},"arrow_end":true},)"
+        R"({"type":"line","start":{"x":0,"y":30},"end":{"x":10,"y":30},"arrow_start":true,"arrow_end":true})"
+        R"(]})",
+        Make_context(config));
+
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.annotations.size(), 4u);
+
+    auto const &plain = std::get<LineAnnotation>(result.annotations[0].data);
+    EXPECT_FALSE(plain.arrow_start);
+    EXPECT_FALSE(plain.arrow_end);
+
+    auto const &start_only = std::get<LineAnnotation>(result.annotations[1].data);
+    EXPECT_TRUE(start_only.arrow_start);
+    EXPECT_FALSE(start_only.arrow_end);
+
+    auto const &end_only = std::get<LineAnnotation>(result.annotations[2].data);
+    EXPECT_FALSE(end_only.arrow_start);
+    EXPECT_TRUE(end_only.arrow_end);
+
+    auto const &both = std::get<LineAnnotation>(result.annotations[3].data);
+    EXPECT_TRUE(both.arrow_start);
+    EXPECT_TRUE(both.arrow_end);
+}
+
+TEST(cli_annotation_import, parse_line_rejects_non_boolean_arrow_flags) {
+    AppConfig const config = Make_config();
+
+    {
+        CliAnnotationParseResult const result = Parse_cli_annotations_json(
+            R"({"annotations":[{"type":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"arrow_start":"yes"}]})",
+            Make_context(config));
+        EXPECT_FALSE(result.ok);
+        EXPECT_NE(result.error_message.find(L"arrow_start"), std::wstring::npos);
+    }
+
+    {
+        CliAnnotationParseResult const result = Parse_cli_annotations_json(
+            R"({"annotations":[{"type":"line","start":{"x":0,"y":0},"end":{"x":10,"y":0},"arrow_end":1}]})",
+            Make_context(config));
+        EXPECT_FALSE(result.ok);
+        EXPECT_NE(result.error_message.find(L"arrow_end"), std::wstring::npos);
+    }
 }
 
 TEST(cli_annotation_import,

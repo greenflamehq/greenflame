@@ -6,7 +6,7 @@ namespace greenflame::core {
 
 class LineAnnotationTool final : public IAnnotationTool {
   public:
-    LineAnnotationTool(AnnotationToolDescriptor descriptor, bool arrow_head);
+    explicit LineAnnotationTool(AnnotationToolDescriptor descriptor);
 
     [[nodiscard]] AnnotationToolDescriptor const &Descriptor() const noexcept override;
 
@@ -29,7 +29,6 @@ class LineAnnotationTool final : public IAnnotationTool {
     void Invalidate_draft() noexcept;
 
     AnnotationToolDescriptor descriptor_ = {};
-    bool arrow_head_ = false;
     bool drawing_ = false;
     PointPx start_ = {};
     PointPx end_ = {};

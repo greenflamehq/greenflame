@@ -1130,7 +1130,7 @@ void Fill_frame_input(std::string_view scenario, int frame, int frames, int widt
             .start = at(0),
             .end = at(i),
             .style = {.width_px = kLineWidthPx, .color = kLineColor},
-            .arrow_head = args.arrow,
+            .arrow_end = args.arrow,
         };
         state.line = core::Annotation{.id = 1, .data = line};
         input.draft_annotation = &state.line;
@@ -1486,7 +1486,7 @@ Make_edit_annotation(std::string_view kind, core::RectPx box, uint64_t id,
         annotation.data = core::LineAnnotation{.start = {box.left, box.top},
                                                .end = {box.right, box.bottom},
                                                .style = style,
-                                               .arrow_head = kind == "arrow"};
+                                               .arrow_end = kind == "arrow"};
     } else if (kind == "brush" || kind == "highlighter") {
         bool const highlighter = kind == "highlighter";
         core::FreehandStrokeAnnotation stroke{};

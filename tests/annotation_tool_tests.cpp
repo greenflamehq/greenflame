@@ -12,13 +12,8 @@ using namespace greenflame::core;
 namespace {
 
 [[nodiscard]] AnnotationToolDescriptor Line_tool_descriptor() {
-    return AnnotationToolDescriptor{AnnotationToolId::Line, L"Line tool", L'L', L"L",
-                                    AnnotationToolbarGlyph::Line};
-}
-
-[[nodiscard]] AnnotationToolDescriptor Arrow_tool_descriptor() {
-    return AnnotationToolDescriptor{AnnotationToolId::Arrow, L"Arrow tool", L'A', L"A",
-                                    AnnotationToolbarGlyph::Arrow};
+    return AnnotationToolDescriptor{AnnotationToolId::Line, L"Line / Arrow", L'L', L"L",
+                                    AnnotationToolbarGlyph::LineArrow};
 }
 
 [[nodiscard]] AnnotationToolDescriptor Rectangle_tool_descriptor() {
@@ -53,6 +48,10 @@ class RecordingAnnotationToolHost final : public IAnnotationToolHost {
   public:
     [[nodiscard]] StrokeStyle Current_stroke_style() const noexcept override {
         return stroke_style;
+    }
+
+    [[nodiscard]] LineArrowMode Current_line_arrow_mode() const noexcept override {
+        return line_arrow_mode;
     }
 
     [[nodiscard]] uint64_t Next_annotation_id() const noexcept override {
@@ -128,6 +127,7 @@ class RecordingAnnotationToolHost final : public IAnnotationToolHost {
     }
 
     StrokeStyle stroke_style = {};
+    LineArrowMode line_arrow_mode = LineArrowMode::End;
     uint64_t next_annotation_id = 1;
     std::optional<std::vector<PointPx>> smoothed_points_override = std::nullopt;
     bool bubble_build_enabled = true;
@@ -202,10 +202,11 @@ TEST(annotation_tool, FreehandTool_RefreshesDraftAfterStyleChangeNotification) {
 TEST(annotation_tool, LineTool_UsesHostStyleAndCommit) {
     RecordingAnnotationToolHost host;
     UndoStack undo_stack;
-    LineAnnotationTool tool(Line_tool_descriptor(), false);
+    LineAnnotationTool tool(Line_tool_descriptor());
 
     host.next_annotation_id = 7;
     host.stroke_style = StrokeStyle{11, RGB(0x22, 0x44, 0x66)};
+    host.line_arrow_mode = LineArrowMode::None;
 
     EXPECT_TRUE(tool.On_primary_press(host, {15, 20}));
     EXPECT_TRUE(tool.On_pointer_move(host, {45, 60}));
@@ -215,7 +216,9 @@ TEST(annotation_tool, LineTool_UsesHostStyleAndCommit) {
     {
         auto const &draft_line =
             std::get<LineAnnotation>(tool.Draft_annotation(host)->data);
-        EXPECT_FALSE(draft_line.arrow_head);
+        EXPECT_FALSE(draft_line.arrow_start);
+        EXPECT_FALSE(draft_line.arrow_end);
+        EXPECT_FALSE(draft_line.Has_arrow_head());
         EXPECT_EQ(draft_line.style, host.stroke_style);
         EXPECT_EQ(draft_line.start, (PointPx{15, 20}));
         EXPECT_EQ(draft_line.end, (PointPx{45, 60}));
@@ -229,7 +232,8 @@ TEST(annotation_tool, LineTool_UsesHostStyleAndCommit) {
     {
         auto const &committed_line =
             std::get<LineAnnotation>(host.committed_annotations[0].data);
-        EXPECT_FALSE(committed_line.arrow_head);
+        EXPECT_FALSE(committed_line.arrow_start);
+        EXPECT_FALSE(committed_line.arrow_end);
         EXPECT_EQ(committed_line.style, host.stroke_style);
         EXPECT_EQ(committed_line.start, (PointPx{15, 20}));
         EXPECT_EQ(committed_line.end, (PointPx{45, 60}));
@@ -239,7 +243,7 @@ TEST(annotation_tool, LineTool_UsesHostStyleAndCommit) {
 TEST(annotation_tool, LineTool_ClickWithoutDragDoesNotCommit) {
     RecordingAnnotationToolHost host;
     UndoStack undo_stack;
-    LineAnnotationTool tool(Line_tool_descriptor(), false);
+    LineAnnotationTool tool(Line_tool_descriptor());
 
     EXPECT_TRUE(tool.On_primary_press(host, {15, 20}));
     ASSERT_NE(tool.Draft_annotation(host), nullptr);
@@ -249,53 +253,78 @@ TEST(annotation_tool, LineTool_ClickWithoutDragDoesNotCommit) {
     EXPECT_TRUE(host.committed_annotations.empty());
 }
 
-TEST(annotation_tool, LineTool_RefreshesDraftAfterStyleChangeNotification) {
+TEST(annotation_tool, LineTool_RefreshesDraftAfterStyleAndArrowModeChange) {
     RecordingAnnotationToolHost host;
-    LineAnnotationTool tool(Line_tool_descriptor(), false);
+    LineAnnotationTool tool(Line_tool_descriptor());
 
     host.stroke_style = StrokeStyle{3, RGB(0x01, 0x02, 0x03)};
+    host.line_arrow_mode = LineArrowMode::None;
     EXPECT_TRUE(tool.On_primary_press(host, {30, 30}));
     EXPECT_TRUE(tool.On_pointer_move(host, {60, 30}));
     ASSERT_NE(tool.Draft_annotation(host), nullptr);
-    EXPECT_EQ(
-        std::get<LineAnnotation>(tool.Draft_annotation(host)->data).style.width_px, 3);
+    {
+        auto const &draft_line =
+            std::get<LineAnnotation>(tool.Draft_annotation(host)->data);
+        EXPECT_EQ(draft_line.style.width_px, 3);
+        EXPECT_FALSE(draft_line.arrow_start);
+        EXPECT_FALSE(draft_line.arrow_end);
+    }
 
     host.stroke_style = StrokeStyle{12, RGB(0x10, 0x20, 0x30)};
+    host.line_arrow_mode = LineArrowMode::Both;
     tool.On_stroke_style_changed();
 
     ASSERT_NE(tool.Draft_annotation(host), nullptr);
-    EXPECT_EQ(std::get<LineAnnotation>(tool.Draft_annotation(host)->data).style,
-              host.stroke_style);
+    {
+        auto const &draft_line =
+            std::get<LineAnnotation>(tool.Draft_annotation(host)->data);
+        EXPECT_EQ(draft_line.style, host.stroke_style);
+        EXPECT_TRUE(draft_line.arrow_start);
+        EXPECT_TRUE(draft_line.arrow_end);
+    }
 }
 
-TEST(annotation_tool, ArrowTool_UsesHostStyleAndCommit) {
-    RecordingAnnotationToolHost host;
-    UndoStack undo_stack;
-    LineAnnotationTool tool(Arrow_tool_descriptor(), true);
+TEST(annotation_tool, LineTool_AppliesAllFourArrowModesFromHost) {
+    struct ModeCase final {
+        LineArrowMode mode;
+        bool expected_start;
+        bool expected_end;
+    };
+    constexpr std::array<ModeCase, 4> cases = {{
+        {LineArrowMode::None, false, false},
+        {LineArrowMode::End, false, true},
+        {LineArrowMode::Start, true, false},
+        {LineArrowMode::Both, true, true},
+    }};
 
-    host.next_annotation_id = 13;
-    host.stroke_style = StrokeStyle{5, RGB(0x22, 0x88, 0x44)};
+    for (ModeCase const &tc : cases) {
+        RecordingAnnotationToolHost host;
+        UndoStack undo_stack;
+        LineAnnotationTool tool(Line_tool_descriptor());
+        host.next_annotation_id = 13;
+        host.stroke_style = StrokeStyle{5, RGB(0x22, 0x88, 0x44)};
+        host.line_arrow_mode = tc.mode;
 
-    EXPECT_TRUE(tool.On_primary_press(host, {20, 30}));
-    EXPECT_TRUE(tool.On_pointer_move(host, {60, 45}));
-    ASSERT_NE(tool.Draft_annotation(host), nullptr);
-    EXPECT_EQ(tool.Draft_annotation(host)->Kind(), AnnotationKind::Line);
-    {
-        auto const &draft_arrow =
-            std::get<LineAnnotation>(tool.Draft_annotation(host)->data);
-        EXPECT_TRUE(draft_arrow.arrow_head);
-        EXPECT_EQ(draft_arrow.style, host.stroke_style);
-        EXPECT_EQ(draft_arrow.start, (PointPx{20, 30}));
-        EXPECT_EQ(draft_arrow.end, (PointPx{60, 45}));
-    }
+        EXPECT_TRUE(tool.On_primary_press(host, {20, 30}));
+        EXPECT_TRUE(tool.On_pointer_move(host, {60, 45}));
+        ASSERT_NE(tool.Draft_annotation(host), nullptr);
+        {
+            auto const &draft =
+                std::get<LineAnnotation>(tool.Draft_annotation(host)->data);
+            EXPECT_EQ(draft.arrow_start, tc.expected_start);
+            EXPECT_EQ(draft.arrow_end, tc.expected_end);
+            EXPECT_EQ(draft.style, host.stroke_style);
+        }
 
-    EXPECT_TRUE(tool.On_primary_release(host, undo_stack));
-    ASSERT_EQ(host.committed_annotations.size(), 1u);
-    {
-        auto const &committed_arrow =
-            std::get<LineAnnotation>(host.committed_annotations[0].data);
-        EXPECT_TRUE(committed_arrow.arrow_head);
-        EXPECT_EQ(committed_arrow.style, host.stroke_style);
+        EXPECT_TRUE(tool.On_primary_release(host, undo_stack));
+        ASSERT_EQ(host.committed_annotations.size(), 1u);
+        {
+            auto const &committed =
+                std::get<LineAnnotation>(host.committed_annotations[0].data);
+            EXPECT_EQ(committed.arrow_start, tc.expected_start);
+            EXPECT_EQ(committed.arrow_end, tc.expected_end);
+            EXPECT_EQ(committed.style, host.stroke_style);
+        }
     }
 }
 

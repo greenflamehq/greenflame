@@ -13,8 +13,9 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 // 2 x kButtonGlyphInsetD2D (8, overlay_button.cpp). The overlay draws in physical
 // pixels at every DPI, so one size serves every scale.
 const glyphPx = 20;
-const names = ['brush', 'highlighter', 'line', 'arrow', 'rectangle', 'filled_rectangle',
-    'ellipse', 'filled_ellipse', 'obfuscate', 'text', 'bubble', 'cursor', 'pin', 'help'];
+const names = ['brush', 'highlighter', 'line_arrow', 'line', 'arrow', 'line_start', 'line_both',
+    'rectangle', 'filled_rectangle', 'ellipse', 'filled_ellipse', 'obfuscate', 'text', 'bubble',
+    'cursor', 'pin', 'help'];
 assert.ok(process.argv.slice(2).every(arg => arg === '--check'), 'Only --check is supported');
 const checkOnly = process.argv.includes('--check');
 const magick = (...args) => execFileSync('magick', args, { cwd: root, maxBuffer: 16 * 1024 * 1024 });

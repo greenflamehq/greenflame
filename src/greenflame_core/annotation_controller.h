@@ -73,6 +73,12 @@ class AnnotationController final : public IAnnotationToolHost,
         return active_tool_.has_value();
     }
     [[nodiscard]] bool Toggle_tool(AnnotationToolId id);
+    [[nodiscard]] bool Select_line_arrow_preset(LineArrowMode mode);
+    [[nodiscard]] bool Cycle_line_arrow_mode();
+    [[nodiscard]] LineArrowMode Line_arrow_mode() const noexcept {
+        return line_arrow_mode_;
+    }
+    [[nodiscard]] bool Set_line_arrow_mode(LineArrowMode mode) noexcept;
     [[nodiscard]] bool Toggle_tool_by_hotkey(wchar_t hotkey, bool shift = false);
     [[nodiscard]] std::vector<AnnotationToolbarButtonView>
     Build_toolbar_button_views() const;
@@ -253,6 +259,7 @@ class AnnotationController final : public IAnnotationToolHost,
 
   private:
     [[nodiscard]] StrokeStyle Current_stroke_style() const noexcept override;
+    [[nodiscard]] LineArrowMode Current_line_arrow_mode() const noexcept override;
     [[nodiscard]] uint64_t Next_annotation_id() const noexcept override;
     [[nodiscard]] std::vector<PointPx>
     Smooth_points(std::span<const PointPx> points) const override;
@@ -296,7 +303,7 @@ class AnnotationController final : public IAnnotationToolHost,
     std::optional<AnnotationToolId> active_tool_ = std::nullopt;
     StrokeStyle freehand_style_ = {};
     StrokeStyle line_style_ = {};
-    StrokeStyle arrow_style_ = {};
+    LineArrowMode line_arrow_mode_ = LineArrowMode::End;
     StrokeStyle rect_style_ = {};
     StrokeStyle ellipse_style_ = {};
     StrokeStyle highlighter_style_ = {};

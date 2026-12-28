@@ -27,14 +27,15 @@ Annotation Make_straight_highlighter(uint64_t id, PointPx start, PointPx end) {
 
 Annotation Make_line(uint64_t id, PointPx start, PointPx end,
                      int32_t width_px = StrokeStyle::kDefaultWidthPx,
-                     bool arrow_head = false) {
+                     bool arrow_end = false, bool arrow_start = false) {
     Annotation annotation{};
     annotation.id = id;
     annotation.data = LineAnnotation{
         .start = start,
         .end = end,
         .style = {.width_px = width_px},
-        .arrow_head = arrow_head,
+        .arrow_start = arrow_start,
+        .arrow_end = arrow_end,
     };
     return annotation;
 }
@@ -179,7 +180,7 @@ TEST(annotation_edit_interaction, MoveInteraction_ProducesUndoableCommandData) {
 TEST(annotation_edit_interaction,
      MoveInteraction_PreservesArrowHeadCoverageWhenMovingArrow) {
     RecordingEditInteractionHost host;
-    host.annotations.push_back(Make_line(9, {10, 10}, {50, 10}, 4, true));
+    host.annotations.push_back(Make_line(9, {10, 10}, {50, 10}, 4, true, true));
 
     std::unique_ptr<IAnnotationEditInteraction> interaction =
         Create_annotation_edit_interaction(
@@ -190,12 +191,15 @@ TEST(annotation_edit_interaction,
     EXPECT_TRUE(interaction->Update(host, {50, 25}));
     {
         auto const &moved_line = std::get<LineAnnotation>(host.annotations[0].data);
-        EXPECT_TRUE(moved_line.arrow_head);
+        EXPECT_TRUE(moved_line.arrow_start);
+        EXPECT_TRUE(moved_line.arrow_end);
         EXPECT_EQ(moved_line.start, (PointPx{30, 25}));
         EXPECT_EQ(moved_line.end, (PointPx{70, 25}));
     }
     EXPECT_TRUE(Annotation_hits_point(host.annotations[0], {70, 25}));
     EXPECT_TRUE(Annotation_hits_point(host.annotations[0], {60, 22}));
+    EXPECT_TRUE(Annotation_hits_point(host.annotations[0], {30, 25}));
+    EXPECT_TRUE(Annotation_hits_point(host.annotations[0], {40, 22}));
 }
 
 TEST(annotation_edit_interaction,
@@ -225,7 +229,7 @@ TEST(annotation_edit_interaction,
 TEST(annotation_edit_interaction,
      LineEndpointInteraction_PreservesArrowHeadWhenUpdatingArrow) {
     RecordingEditInteractionHost host;
-    Annotation const original = Make_line(2, {40, 40}, {90, 40}, 6, true);
+    Annotation const original = Make_line(2, {40, 40}, {90, 40}, 6, true, true);
     host.annotations.push_back(original);
 
     std::unique_ptr<IAnnotationEditInteraction> interaction =
@@ -237,7 +241,8 @@ TEST(annotation_edit_interaction,
                                                 AnnotationEditHandleKind::LineEnd});
 
     EXPECT_TRUE(interaction->Update(host, {120, 70}));
-    EXPECT_TRUE(std::get<LineAnnotation>(host.annotations[0].data).arrow_head);
+    EXPECT_TRUE(std::get<LineAnnotation>(host.annotations[0].data).arrow_start);
+    EXPECT_TRUE(std::get<LineAnnotation>(host.annotations[0].data).arrow_end);
     EXPECT_EQ(std::get<LineAnnotation>(host.annotations[0].data).end,
               (PointPx{120, 70}));
 }

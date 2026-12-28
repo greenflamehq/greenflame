@@ -99,7 +99,9 @@
         "start": { "$ref": "#/$defs/point" },
         "end": { "$ref": "#/$defs/point" },
         "size": { "$ref": "#/$defs/size" },
-        "color": { "$ref": "#/$defs/color" }
+        "color": { "$ref": "#/$defs/color" },
+        "arrow_start": { "type": "boolean" },
+        "arrow_end": { "type": "boolean" }
       }
     },
     "arrow": {

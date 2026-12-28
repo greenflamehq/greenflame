@@ -19,14 +19,15 @@ Annotation Make_freehand(uint64_t id, std::initializer_list<PointPx> points,
 
 Annotation Make_line(uint64_t id, PointPx start, PointPx end,
                      int32_t width_px = StrokeStyle::kDefaultWidthPx,
-                     bool arrow_head = false) {
+                     bool arrow_end = false, bool arrow_start = false) {
     Annotation annotation{};
     annotation.id = id;
     annotation.data = LineAnnotation{
         .start = start,
         .end = end,
         .style = {.width_px = width_px},
-        .arrow_head = arrow_head,
+        .arrow_start = arrow_start,
+        .arrow_end = arrow_end,
     };
     return annotation;
 }
@@ -121,11 +122,54 @@ TEST(annotation_hit_test, AnnotationHitsPoint_LineUsesSquareCaps) {
 }
 
 TEST(annotation_hit_test, AnnotationHitsPoint_ArrowCoversTipAndHeadBase) {
-    Annotation const arrow = Make_line(8, {10, 10}, {50, 10}, 4, true);
+    Annotation const arrow = Make_line(8, {10, 10}, {50, 10}, 4, true, false);
 
     EXPECT_TRUE(Annotation_hits_point(arrow, {50, 10}));
     EXPECT_TRUE(Annotation_hits_point(arrow, {40, 7}));
     EXPECT_FALSE(Annotation_hits_point(arrow, {50, 2}));
+    EXPECT_FALSE(Annotation_hits_point(arrow, {20, 7}));
+}
+
+TEST(annotation_hit_test, AnnotationHitsPoint_StartArrowCoversStartTipAndBaseOnly) {
+    Annotation const start_arrow = Make_line(8, {10, 10}, {50, 10}, 4, false, true);
+
+    EXPECT_TRUE(Annotation_hits_point(start_arrow, {10, 10}));
+    EXPECT_TRUE(Annotation_hits_point(start_arrow, {20, 7}));
+    EXPECT_FALSE(Annotation_hits_point(start_arrow, {10, 2}));
+    EXPECT_FALSE(Annotation_hits_point(start_arrow, {40, 7}));
+}
+
+TEST(annotation_hit_test, AnnotationHitsPoint_BothArrowsCoverBothHeads) {
+    Annotation const double_arrow = Make_line(8, {10, 10}, {70, 10}, 4, true, true);
+
+    EXPECT_TRUE(Annotation_hits_point(double_arrow, {10, 10}));
+    EXPECT_TRUE(Annotation_hits_point(double_arrow, {20, 7}));
+    EXPECT_TRUE(Annotation_hits_point(double_arrow, {70, 10}));
+    EXPECT_TRUE(Annotation_hits_point(double_arrow, {60, 7}));
+    EXPECT_FALSE(Annotation_hits_point(double_arrow, {40, 5}));
+}
+
+TEST(annotation_hit_test,
+     AnnotationHitsPoint_ShortDoubleArrowClampsHeadsWithoutOverlap) {
+    // 4px width has nominal head length 16px, so a 12px line clamps each head to 6px.
+    Annotation const short_both = Make_line(8, {10, 10}, {22, 10}, 4, true, true);
+
+    EXPECT_TRUE(Annotation_hits_point(short_both, {10, 10}));
+    EXPECT_TRUE(Annotation_hits_point(short_both, {16, 10}));
+    EXPECT_TRUE(Annotation_hits_point(short_both, {22, 10}));
+    EXPECT_TRUE(Annotation_hits_point(short_both, {15, 8}));
+    EXPECT_TRUE(Annotation_hits_point(short_both, {17, 8}));
+    EXPECT_FALSE(Annotation_hits_point(short_both, {8, 10}));
+    EXPECT_FALSE(Annotation_hits_point(short_both, {24, 10}));
+
+    RectPx const bounds = Annotation_bounds(short_both);
+    RectPx const visual = Annotation_visual_bounds(short_both);
+    EXPECT_TRUE(visual.Contains({10, 10}));
+    EXPECT_TRUE(visual.Contains({22, 10}));
+    EXPECT_LE(bounds.left, visual.left);
+    EXPECT_LE(bounds.top, visual.top);
+    EXPECT_GE(bounds.right, visual.right);
+    EXPECT_GE(bounds.bottom, visual.bottom);
 }
 
 TEST(annotation_hit_test, TranslateAnnotation_LineMovesEndpoints) {
@@ -139,12 +183,13 @@ TEST(annotation_hit_test, TranslateAnnotation_LineMovesEndpoints) {
 }
 
 TEST(annotation_hit_test, TranslateAnnotation_ArrowMovesEndpoints) {
-    Annotation const arrow = Make_line(10, {20, 30}, {60, 45}, 6, true);
+    Annotation const arrow = Make_line(10, {20, 30}, {60, 45}, 6, true, true);
 
     Annotation const moved = Translate_annotation(arrow, {5, -3});
 
     auto const &moved_arrow = std::get<LineAnnotation>(moved.data);
-    EXPECT_TRUE(moved_arrow.arrow_head);
+    EXPECT_TRUE(moved_arrow.arrow_start);
+    EXPECT_TRUE(moved_arrow.arrow_end);
     EXPECT_EQ(moved_arrow.start, (PointPx{25, 27}));
     EXPECT_EQ(moved_arrow.end, (PointPx{65, 42}));
 }
@@ -418,17 +463,29 @@ TEST(annotation_hit_test, AnnotationHitsPoint_EmptyFreehandMisses) {
 }
 
 TEST(annotation_hit_test, AnnotationBoundsAndVisualBounds_ArrowIncludeHeadGeometry) {
-    Annotation const arrow = Make_line(13, {10, 10}, {50, 10}, 4, true);
+    Annotation const end_arrow = Make_line(13, {10, 10}, {50, 10}, 4, true, false);
+    Annotation const start_arrow = Make_line(14, {10, 10}, {50, 10}, 4, false, true);
+    Annotation const both_arrow = Make_line(15, {10, 10}, {50, 10}, 4, true, true);
 
-    RectPx const bounds = Annotation_bounds(arrow);
-    RectPx const visual = Annotation_visual_bounds(arrow);
+    for (Annotation const &arrow : {end_arrow, start_arrow, both_arrow}) {
+        RectPx const bounds = Annotation_bounds(arrow);
+        RectPx const visual = Annotation_visual_bounds(arrow);
 
-    EXPECT_TRUE(bounds.Contains({50, 10}));
-    EXPECT_TRUE(visual.Contains({50, 10}));
-    EXPECT_LE(bounds.left, visual.left);
-    EXPECT_LE(bounds.top, visual.top);
-    EXPECT_GE(bounds.right, visual.right);
-    EXPECT_GE(bounds.bottom, visual.bottom);
+        EXPECT_TRUE(bounds.Contains({10, 10}));
+        EXPECT_TRUE(bounds.Contains({50, 10}));
+        EXPECT_TRUE(visual.Contains({10, 10}));
+        EXPECT_TRUE(visual.Contains({50, 10}));
+        EXPECT_LE(bounds.left, visual.left);
+        EXPECT_LE(bounds.top, visual.top);
+        EXPECT_GE(bounds.right, visual.right);
+        EXPECT_GE(bounds.bottom, visual.bottom);
+    }
+
+    RectPx const plain_visual =
+        Annotation_visual_bounds(Make_line(16, {10, 10}, {50, 10}, 4, false, false));
+    RectPx const start_visual = Annotation_visual_bounds(start_arrow);
+    EXPECT_LT(start_visual.top, plain_visual.top);
+    EXPECT_GT(start_visual.bottom, plain_visual.bottom);
 }
 
 TEST(annotation_hit_test, AnnotationHitsPoint_TextWithInvalidBitmapLayoutMisses) {

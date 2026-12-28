@@ -23,6 +23,13 @@ class IOverlayTopLayer;
 
 using AnnotationPreviewPatch = core::AnnotationPreviewPatch;
 
+struct ArrowCursorPreview final {
+    int32_t width_px = core::StrokeStyle::kDefaultWidthPx;
+    core::LineArrowMode mode = core::LineArrowMode::End;
+
+    bool operator==(ArrowCursorPreview const &) const noexcept = default;
+};
+
 // Per-frame paint input for the Direct2D overlay renderer.
 struct D2DPaintInput {
     ID2D1Bitmap *lifted_window_bitmap = nullptr;
@@ -42,6 +49,8 @@ struct D2DPaintInput {
     std::span<IOverlayButton *const> toolbar_buttons = {};
     // Parallel to toolbar_buttons: D2D glyph bitmap for each button (may be null).
     std::span<ID2D1Bitmap *const> toolbar_button_glyphs = {};
+    // Parallel to toolbar_buttons: inline group id (0 = standalone button).
+    std::span<const uint8_t> toolbar_button_inline_groups = {};
     std::wstring_view toolbar_tooltip_text = {};
     std::span<const COLORREF> selection_wheel_colors = {};
     std::optional<size_t> selection_wheel_selected_segment = std::nullopt;
@@ -65,7 +74,7 @@ struct D2DPaintInput {
     std::optional<core::PointPx> selection_drag_corner_guide_px = std::nullopt;
     std::optional<int32_t> brush_cursor_preview_width_px = std::nullopt;
     std::optional<int32_t> square_cursor_preview_width_px = std::nullopt;
-    std::optional<int32_t> arrow_cursor_preview_width_px = std::nullopt;
+    std::optional<ArrowCursorPreview> arrow_cursor_preview = std::nullopt;
     core::PointPx selection_wheel_center_px = {};
     core::RectPx live_rect = {};
     core::RectPx annotation_selection_live_rect = {};
