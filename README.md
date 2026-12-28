@@ -93,7 +93,7 @@ Press a hotkey or use the toolbar to toggle a tool on or off.
 
 ### Tool options
 
-**Color:** With an annotation tool other than **Obfuscate** active, **right-click** anywhere (or press **Tab**) to open that tool's **selection wheel** at the cursor. Left-click a segment or press **Enter** to select it. Use **mouse-wheel up/down** or **↑ / ↓** to navigate between segments without the mouse. Press **Escape** to dismiss without selecting. For Text and Bubble, the wheel has a central hub that switches between 8 color slots and 4 font choices; pressing **Tab** while the wheel is open cycles between the color and font views.
+**Color:** With an annotation tool other than **Obfuscate** active, **right-click** anywhere (or press **Tab**) to open that tool's **selection wheel** at the cursor. Left-click a segment or press **Enter** to select it. Use **mouse-wheel up/down** or **↑ / ↓** to navigate between segments without the mouse. Press **Escape** to dismiss without selecting. For Brush, Line, Arrow, Rectangle, Filled Rectangle, Ellipse, Filled Ellipse, Text, and Bubble, the color ring shows the 8 configured preset slots plus a **9th persisted custom-color slot** anchored at 6 o'clock, with two curved action tabs beneath it: the **left rainbow tab** opens the in-overlay Direct2D color picker (SV/Hue picker, editable `#RRGGBB` hex, switchable editable **RGB** / **HSL** fields with `Tab` / `↑` `↓`, `Enter` applies, `Esc` cancels, `Ctrl+V` pastes `#rrggbb` / `rgb(...)` / `hsl(...)`), and the **right eyedropper tab** samples any color directly from the undimmed screen using the selection magnifier loupe (`Esc` or right-click cancels). For Text and Bubble, the wheel also has a central hub that switches between the color ring and 4 font choices; pressing **Tab** while the wheel is open cycles between the color and font views. Highlighter keeps its 6-slot palette and opacity wheel.
 
 **Size:** With **Brush**, **Highlighter**, **Line**, **Arrow**, **Rectangle**, **Ellipse**, **Bubble**, **Obfuscate**, or **Text** active, use **mouse-wheel up/down** or **Ctrl+= / Ctrl+-** to change that tool's size step (1–50). Each tool has its own independent persisted setting. For Obfuscate, the setting is `block_size`: `1` means blur and `2..50` means block pixelation.
 
@@ -380,8 +380,9 @@ Greenflame reads `~/.config/greenflame/greenflame.json` (i.e. `%USERPROFILE%\.co
 | `tools.arrow.size` | `2` | Arrow tool size step (1–50). |
 | `tools.rect.size` | `2` | Rectangle tool size step (1–50). |
 | `tools.ellipse.size` | `2` | Ellipse tool size step (1–50). |
-| `tools.colors` | Object with slot index keys (e.g. `{"4": "#ff00ff"}`) | Annotation selection wheel slots (indices 0–7). Only non-default slots are written. Values use `#rrggbb`. |
-| `tools.current_color` | `0` | Current annotation color slot index, clamped to `0..7`. |
+| `tools.colors` | Object with slot index keys (e.g. `{"4": "#ff00ff"}`) | Annotation selection wheel preset slots (indices 0–7). Only non-default slots are written. Values use `#rrggbb`. |
+| `tools.custom_color` | `#ff8000` | Persisted custom color shown in the 9th annotation wheel slot (6 o'clock). Only written when non-default. Uses `#rrggbb`. |
+| `tools.current_color` | `0` | Current annotation color slot: preset index `0..7` or `"custom"`. |
 | `tools.font.sans` | `Arial` | Font family for the `sans` slot (shared by Text and Bubble tools). |
 | `tools.font.serif` | `Times New Roman` | Font family for the `serif` slot. |
 | `tools.font.mono` | `Courier New` | Font family for the `mono` slot. |

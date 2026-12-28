@@ -45,7 +45,9 @@ struct AppConfig final {
     bool obfuscate_risk_acknowledged = false;
     int32_t text_size = kDefaultTextSize;
     AnnotationColorPalette annotation_colors = kDefaultAnnotationColorPalette;
+    COLORREF custom_annotation_color = kDefaultCustomAnnotationColor;
     int32_t current_annotation_color_index = kDefaultAnnotationColorIndex;
+    bool current_annotation_color_is_custom = false;
     HighlighterColorPalette highlighter_colors = kDefaultHighlighterColorPalette;
     int32_t current_highlighter_color_index = kDefaultHighlighterColorIndex;
     int32_t highlighter_opacity_percent = kDefaultHighlighterOpacityPercent;
@@ -67,6 +69,14 @@ struct AppConfig final {
     bool overlay_window_per_monitor = true;
 
     void Normalize();
+
+    [[nodiscard]] COLORREF Active_annotation_color() const noexcept {
+        if (current_annotation_color_is_custom) {
+            return custom_annotation_color;
+        }
+        return annotation_colors[static_cast<size_t>(
+            Clamp_annotation_color_index(current_annotation_color_index))];
+    }
 
     [[nodiscard]] bool operator==(AppConfig const &) const = default;
 };

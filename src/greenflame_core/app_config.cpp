@@ -78,6 +78,11 @@ void AppConfig::Normalize() {
     bubble_size = std::clamp(bubble_size, kMinToolSize, kMaxToolSize);
     obfuscate_block_size = std::clamp(obfuscate_block_size, kMinToolSize, kMaxToolSize);
     text_size = std::clamp(text_size, kMinToolSize, kMaxToolSize);
+    for (COLORREF &color : annotation_colors) {
+        color = static_cast<COLORREF>(color & kColorrefMask);
+    }
+    custom_annotation_color =
+        static_cast<COLORREF>(custom_annotation_color & kColorrefMask);
     current_annotation_color_index =
         Clamp_annotation_color_index(current_annotation_color_index);
     current_highlighter_color_index =

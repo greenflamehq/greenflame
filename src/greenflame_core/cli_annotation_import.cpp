@@ -589,8 +589,7 @@ void Report_unknown_keys(yyjson_val *object,
 }
 
 [[nodiscard]] COLORREF Default_annotation_color(AppConfig const &config) noexcept {
-    return config.annotation_colors[static_cast<size_t>(
-        Clamp_annotation_color_index(config.current_annotation_color_index))];
+    return config.Active_annotation_color();
 }
 
 [[nodiscard]] COLORREF Default_highlighter_color(AppConfig const &config) noexcept {

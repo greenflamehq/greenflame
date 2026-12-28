@@ -1246,9 +1246,35 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Hovering inflates the segment under the pointer without widening its angular span.
   - The currently selected segment keeps the smaller outward-only inflation when no other segment is hovered.
   - Selecting a segment changes the color used by future annotations.
-  - Brush, Line, Arrow, Rectangle, Filled rectangle, Ellipse, and Filled ellipse show the 8-slot annotation palette.
-  - Highlighter shows the 6-slot highlighter palette, and when its hub is visible the hub halves use the same quiet border language as the ring with a subtler curved-edge inflation for active and hovered states.
+  - Brush, Line, Arrow, Rectangle, Filled rectangle, Ellipse, and Filled ellipse show the 9-slot annotation color ring (8 configured presets + 9th persisted custom-color slot at 6 o'clock) with dual outer curved action tabs below 6 o'clock (rainbow Color Picker on the left, paper Eyedropper on the right).
+  - Highlighter shows the 6-slot highlighter palette (with no custom color slot or outer tabs), and when its hub is visible the hub halves use the same quiet border language as the ring with a subtler curved-edge inflation for active and hovered states.
   - `Esc` closes the wheel without changing the current color.
+
+### GF-MAN-ANN-007B - Custom Color Picker Panel And Undimmed Eyedropper
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Create a selection, activate Brush (and later repeat with Text in Color mode), and open the selection wheel.
+  2. Click the 6 o'clock 9th slot (default orange `#FF8000`) and draw an annotation.
+  3. Reopen the wheel and click the left curved rainbow tab below 6 o'clock to open the in-overlay Direct2D color picker panel.
+  4. Drag inside the SV square and along the vertical Hue bar; observe the live New swatch, `#RRGGBB` hex box, and editable `R` / `G` / `B` fields.
+  5. Click the `R`, `G`, and `B` fields (and cycle with `Tab` / `Shift+Tab`), type custom values by hand, and nudge with `Up` / `Down` (and `Shift+Up` / `Shift+Down`).
+  6. Click the `HSL` mode toggle; verify the current color stays unchanged while the three fields switch to editable `H (°)`, `S (%)`, and `L (%)`. Edit values by hand and toggle back to `RGB`.
+  7. Click the `PREVIOUS` swatch to verify it reverts to the opening color.
+  8. Click the Hex field, type a valid 6-digit hex color (or press `Ctrl+V` with `#3a7bd5`, `rgb(...)`, or `hsl(...)` on the clipboard), then click `Apply` (or press `Enter`).
+  9. Draw an annotation, reopen the wheel, and verify the 6 o'clock slot shows the newly applied custom color as selected.
+  10. Reopen the D2D color picker, click `Pick from screen`, move over both inside-selection and outside-selection pixels (including existing annotations), then click a pixel. Verify the picker reopens with the sampled color; click `Apply`.
+  11. Reopen the wheel and click the right curved Eyedropper tab directly. Move the cursor across the screen and over committed annotations, then click a pixel. Repeat once and press `Esc` (and once with right-click) to cancel.
+  12. Switch to Highlighter, open its wheel, and confirm no 9th slot or outer curved tabs appear.
+  13. Close and reopen the overlay (and restart greenflame) to verify `tools.custom_color` and `tools.current_color: "custom"` persist in `greenflame.json`.
+- Expected:
+  - In Color mode for all non-Highlighter annotation tools, the 6 o'clock custom slot selects in 1 click and participates in `Up`/`Down`/mouse-wheel/`Enter` navigation.
+  - The dual outer curved tabs sit cleanly beneath the 6 o'clock slot with matching gray/black borders, inflate on hover, and hide when Text/Bubble switches to Font mode.
+  - The Direct2D color picker panel renders centered on the cursor's monitor using `OverlayPanelChrome`, blocks underlying overlay interactions while open, supports manual editing of `#RRGGBB` Hex and switchable `RGB` / `HSL` channel fields (`Tab`/`Shift+Tab`, `Up`/`Down`, `Shift+Up`/`Shift+Down`, `Enter`/`Esc`/`Ctrl+A`/`Ctrl+C`/`Ctrl+V`), and updates `tools.custom_color` and `tools.current_color: "custom"` on `Apply`.
+  - In Eyedropper mode, the screen displays **undimmed** (with committed annotations visible) alongside the circular 8x selection magnifier loupe, crosshair, and live color swatch + `#RRGGBB` tooltip.
+  - Launching Eyedropper from the wheel saves the sampled color directly to the custom slot on click (and cancels cleanly on `Esc` or right-click without changing the active color).
+  - Launching Eyedropper from `Pick from screen` returns to the color picker panel loaded with the sampled color (and `Esc`/right-click returns to the panel unchanged).
 
 ### GF-MAN-ANN-007A - Selection Wheel Dismissed By Toolbar Click
 
@@ -1380,7 +1406,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
     light-gray perimeter border, a full inset black perimeter border, smaller
     outward-only inflation for the selected segment, and larger inflation for the
     explicitly hovered segment.
-  - Color mode (initial): the outer ring shows 8 annotation color segments.  The active
+  - Color mode (initial): the outer ring shows 9 annotation color segments (8 presets + persisted custom slot at 6 o'clock) with the dual outer curved Color Picker and Eyedropper tabs beneath 6 o'clock.  The active
     hub side (color) stands out via the solid green fill and the stronger curved-edge
     inflation, and its icon is drawn at full strength in soft ink.
   - Clicking the left hub when already in color mode is a no-op; the wheel stays open.

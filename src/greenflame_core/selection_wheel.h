@@ -6,9 +6,12 @@
 namespace greenflame::core {
 
 constexpr size_t kAnnotationColorSlotCount = 8;
+constexpr size_t kAnnotationWheelSegmentCount = kAnnotationColorSlotCount + 1;
+constexpr size_t kAnnotationWheelCustomSlotIndex = 4; // 6 o'clock (bottom anchor)
 constexpr size_t kHighlighterColorSlotCount = 6;
 
 using AnnotationColorPalette = std::array<COLORREF, kAnnotationColorSlotCount>;
+using AnnotationWheelColorPalette = std::array<COLORREF, kAnnotationWheelSegmentCount>;
 using HighlighterColorPalette = std::array<COLORREF, kHighlighterColorSlotCount>;
 
 inline constexpr int32_t kSelectionWheelOuterDiameterPx = 134;
@@ -22,6 +25,14 @@ inline constexpr float kSelectionWheelHoverOuterInflationPx = 11.0f;
 inline constexpr float kSelectionWheelHoverInnerInflationPx = 2.0f;
 inline constexpr float kSelectionWheelHubSelectedOuterInflationPx = 4.0f;
 inline constexpr float kSelectionWheelHubHoverOuterInflationPx = 6.0f;
+
+inline constexpr float kCustomWheelTabGapPx = 5.0f;
+inline constexpr float kCustomWheelTabThicknessPx = 18.0f;
+inline constexpr float kCustomWheelTabHoverOuterInflationPx = 3.0f;
+inline constexpr float kCustomWheelTabHalfGapPx = 3.0f;
+inline constexpr float kCustomWheelTabSpanDegrees = 30.0f;
+inline constexpr float kCustomWheelPickerTabCenterDegrees = 105.0f;
+inline constexpr float kCustomWheelEyedropperTabCenterDegrees = 75.0f;
 
 inline constexpr float kTextWheelHubGapPx = 8.0f;
 inline constexpr float kTextWheelHubHalfGapPx = kTextWheelHubGapPx / 2.0f;
@@ -56,6 +67,9 @@ inline constexpr HighlighterColorPalette kDefaultHighlighterColorPalette = {
      Make_colorref(0xFF, 0xB4, 0x4D), Make_colorref(0xFF, 0x79, 0xB9),
      Make_colorref(0x64, 0xC7, 0xFF), Make_colorref(0xC3, 0x8C, 0xFF)}};
 
+inline constexpr COLORREF kDefaultCustomAnnotationColor =
+    Make_colorref(0xFF, 0x80, 0x00); // Orange (distinct from all 8 presets)
+
 inline constexpr int32_t kDefaultAnnotationColorIndex = 0;
 inline constexpr int32_t kDefaultHighlighterColorIndex = 0;
 inline constexpr int32_t kDefaultHighlighterOpacityPercent = 33;
@@ -67,6 +81,16 @@ enum class TextWheelHubSide : uint8_t { Color, Font };
 
 enum class HighlighterWheelMode : uint8_t { Color, Opacity };
 enum class HighlighterWheelHubSide : uint8_t { Color, Opacity };
+
+enum class CustomWheelActionTab : uint8_t { ColorPicker, Eyedropper };
+
+struct CustomWheelTabVisualMetrics final {
+    float center_angle_degrees = 0.0f;
+    float half_slot_degrees = 0.0f;
+    float inner_radius_px = 0.0f;
+    float outer_radius_px = 0.0f;
+    bool is_hovered = false;
+};
 
 [[nodiscard]] constexpr size_t Text_font_choice_index(TextFontChoice choice) noexcept {
     switch (choice) {
@@ -124,6 +148,40 @@ struct SelectionWheelHubVisualMetrics final {
     return Clamp_color_index(index, kHighlighterColorSlotCount);
 }
 
+[[nodiscard]] constexpr std::optional<size_t>
+Annotation_wheel_visual_index_to_palette_index(size_t visual_index) noexcept {
+    if (visual_index < kAnnotationWheelCustomSlotIndex) {
+        return visual_index;
+    }
+    if (visual_index == kAnnotationWheelCustomSlotIndex ||
+        visual_index >= kAnnotationWheelSegmentCount) {
+        return std::nullopt;
+    }
+    return visual_index - 1;
+}
+
+[[nodiscard]] constexpr size_t
+Annotation_palette_index_to_wheel_visual_index(size_t palette_index) noexcept {
+    size_t const clamped = static_cast<size_t>(
+        Clamp_annotation_color_index(static_cast<int32_t>(palette_index)));
+    return (clamped < kAnnotationWheelCustomSlotIndex) ? clamped : (clamped + 1);
+}
+
+[[nodiscard]] constexpr AnnotationWheelColorPalette
+Build_annotation_wheel_colors(AnnotationColorPalette const &palette,
+                              COLORREF custom_color) noexcept {
+    AnnotationWheelColorPalette colors{};
+    for (size_t i = 0; i < kAnnotationWheelCustomSlotIndex; ++i) {
+        colors[i] = palette[i];
+    }
+    colors[kAnnotationWheelCustomSlotIndex] = custom_color;
+    for (size_t i = kAnnotationWheelCustomSlotIndex; i < kAnnotationColorSlotCount;
+         ++i) {
+        colors[i + 1] = palette[i];
+    }
+    return colors;
+}
+
 // Returns the ring angle offset (degrees) that places the phantom slot of a
 // clamped-nav wheel at 6 o'clock, for a ring with real_segment_count real slots.
 [[nodiscard]] float Clamped_wheel_ring_angle_offset(size_t real_segment_count) noexcept;
@@ -136,6 +194,10 @@ Get_selection_wheel_segment_visual_metrics(
 [[nodiscard]] SelectionWheelHubVisualMetrics
 Get_selection_wheel_hub_visual_metrics(bool is_active = false,
                                        bool is_hovered = false) noexcept;
+[[nodiscard]] CustomWheelTabVisualMetrics Get_custom_wheel_tab_visual_metrics(
+    CustomWheelActionTab tab, std::optional<size_t> selected_segment = std::nullopt,
+    std::optional<size_t> hovered_segment = std::nullopt,
+    std::optional<CustomWheelActionTab> hovered_tab = std::nullopt) noexcept;
 
 [[nodiscard]] SelectionWheelSegmentGeometry
 Get_selection_wheel_segment_geometry(size_t index, size_t segment_count,
@@ -144,6 +206,11 @@ Get_selection_wheel_segment_geometry(size_t index, size_t segment_count,
     PointPx center, PointPx point, size_t segment_count, float ring_angle_offset = 0.0f,
     std::optional<size_t> selected_segment = std::nullopt,
     std::optional<size_t> hovered_segment = std::nullopt) noexcept;
+[[nodiscard]] std::optional<CustomWheelActionTab> Hit_test_custom_wheel_tab(
+    PointPx center, PointPx point,
+    std::optional<size_t> selected_segment = std::nullopt,
+    std::optional<size_t> hovered_segment = std::nullopt,
+    std::optional<CustomWheelActionTab> hovered_tab = std::nullopt) noexcept;
 [[nodiscard]] std::optional<TextWheelHubSide> Hit_test_text_wheel_hub(
     PointPx center, PointPx point, TextWheelMode active_mode = TextWheelMode::Color,
     std::optional<TextWheelHubSide> hovered_hub = std::nullopt) noexcept;
