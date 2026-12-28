@@ -116,10 +116,14 @@ The annotation system applies only to the interactive overlay flow.
     wheel
   - `Esc` closes the wheel without changing color
 - The Brush, Line, Arrow, Rectangle, Filled rectangle, Ellipse, and Filled ellipse
-  tools use the configurable 8-slot annotation palette.
-- The Highlighter tool uses its own configurable 6-slot palette.
-- The Text and Bubble tools use the configurable 8-slot annotation palette plus the
-  shared 4-slot font chooser.
+  tools use the configurable 8-slot annotation palette plus the persisted 9th
+  custom-color slot at 6 o'clock (with outer curved Color Picker and Eyedropper
+  action tabs).
+- The Highlighter tool uses its own configurable 6-slot palette (no custom color
+  picker or eyedropper).
+- The Text and Bubble tools use the same 9-slot annotation color ring (8 presets +
+  persisted custom slot with outer Color Picker and Eyedropper tabs in Color mode)
+  plus the shared 4-slot font chooser.
 - The Obfuscate tool has no color-wheel UI.
 - While the Brush, Highlighter, Line, Arrow, Rectangle, Ellipse, Bubble,
   Obfuscate, or Text tool is active, mouse-wheel up/down or `Ctrl+=` / `Ctrl+-`
@@ -143,9 +147,12 @@ The annotation system applies only to the interactive overlay flow.
   selection using the same visual treatment as the center selection-size label.
 - Per-tool size settings persist in JSON at `tools.<tool>.size`, except Obfuscate,
   which persists at `tools.obfuscate.block_size`.
-- The annotation color-wheel palette persists in `tools.colors` using slot-index
-  keys and `#rrggbb` values.
-- The currently selected annotation palette slot persists in `tools.current_color`.
+- The annotation color-wheel preset palette persists in `tools.colors` using
+  slot-index keys (`0..7`) and `#rrggbb` values.
+- The persisted custom annotation color (9th wheel slot at 6 o'clock) persists in
+  `tools.custom_color` as `#rrggbb` (default `#ff8000`).
+- The currently selected annotation color slot persists in `tools.current_color`
+  (`0..7` or `"custom"`).
 - The Highlighter palette persists in `tools.highlighter.colors`.
 - The currently selected Highlighter slot persists in
   `tools.highlighter.current_color`.

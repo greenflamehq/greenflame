@@ -10,6 +10,7 @@
 #include "greenflame_core/selection_wheel.h"
 #include "win/d2d_text_layout_engine.h"
 #include "win/overlay_button.h"
+#include "win/overlay_color_picker_dialog.h"
 #include "win/overlay_help_overlay.h"
 #include "win/overlay_warning_dialog.h"
 #include "win/win32_services.h"
@@ -234,7 +235,9 @@ class OverlayWindow final {
     void Catch_up_timed_visuals() noexcept;
     void Cancel_highlighter_straighten_pending() noexcept;
     [[nodiscard]] bool Can_show_selection_wheel() const noexcept;
-    [[nodiscard]] std::span<const COLORREF> Current_tool_color_palette() const noexcept;
+    [[nodiscard]] bool Selection_wheel_has_custom_tabs() const noexcept;
+    [[nodiscard]] std::span<const COLORREF> Current_tool_color_palette(
+        core::AnnotationWheelColorPalette &scratch) const noexcept;
     [[nodiscard]] size_t Current_annotation_color_index() const noexcept;
     [[nodiscard]] size_t Current_selection_wheel_segment_count() const noexcept;
     // Interactive segment count: layout count minus the phantom slot (if any).
@@ -266,6 +269,18 @@ class OverlayWindow final {
     void Hide_obfuscate_warning();
     void Accept_obfuscate_warning();
     void Reject_obfuscate_warning();
+    void Show_color_picker_at_cursor();
+    void Hide_color_picker(bool suppress_next_lbutton_up);
+    void Apply_custom_color(COLORREF color);
+    enum class EyedropperOrigin : uint8_t { None, FromWheel, FromPanel };
+    [[nodiscard]] bool Is_eyedropper_active() const noexcept {
+        return eyedropper_origin_ != EyedropperOrigin::None;
+    }
+    void Start_eyedropper(EyedropperOrigin origin);
+    void Cancel_eyedropper(bool suppress_next_lbutton_up);
+    void Commit_eyedropper_at(core::PointPx cursor_client);
+    [[nodiscard]] COLORREF
+    Sample_composited_pixel_color(core::PointPx cursor_client) const;
     void Toggle_captured_cursor_visibility();
     // Rebuilds every committed obfuscate through the commit path when the pixels
     // obfuscates are cut from changed (Ctrl+K, a window selection becoming a region
@@ -336,6 +351,7 @@ class OverlayWindow final {
         core::HighlighterWheelMode highlighter_mode = core::HighlighterWheelMode::Color;
         std::optional<core::HighlighterWheelHubSide> highlighter_hovered_hub =
             std::nullopt;
+        std::optional<core::CustomWheelActionTab> hovered_custom_tab = std::nullopt;
         // When true: last slot is a phantom (not drawn/interactive), and keyboard/
         // scroll-wheel navigation clamps at the first/last real segment.
         bool clamp_nav = false;
@@ -387,6 +403,7 @@ class OverlayWindow final {
     SelectionWheelState selection_wheel_ = {};
     OverlayHelpOverlay hotkey_help_overlay_ = {};
     OverlayWarningDialog obfuscate_warning_dialog_ = {};
+    OverlayColorPickerDialog color_picker_dialog_ = {};
     core::OverlayController controller_;
     int modal_depth_ = 0; // a Save As dialog or message box is up
     int wait_timeout_streak_ = 0;
@@ -398,8 +415,10 @@ class OverlayWindow final {
 #endif
     int mouse_wheel_delta_remainder_ = 0;
     int32_t selected_annotation_marquee_phase_px_ = 0;
+    COLORREF eyedropper_sampled_color_ = core::kDefaultCustomAnnotationColor;
     core::PointPx highlighter_straighten_ref_pos_ = {};
     wchar_t pending_high_surrogate_ = L'\0';
+    EyedropperOrigin eyedropper_origin_ = EyedropperOrigin::None;
     bool highlighter_straighten_pending_ = false;
     bool creating_ = false;     // Create_surfaces is running
     bool closing_ = false;      // Destroy is running

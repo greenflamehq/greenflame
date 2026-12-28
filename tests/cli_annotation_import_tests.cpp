@@ -973,3 +973,18 @@ TEST(cli_annotation_import, parse_caps_huge_freehand_span_and_excessive_text) {
         huge_text + R"("}]})";
     Expect_parse_error_contains(huge_text_json, context, L"maximum allowed length");
 }
+
+TEST(cli_annotation_import, parse_uses_custom_annotation_color_when_active) {
+    AppConfig config = Make_config();
+    config.custom_annotation_color = Make_colorref(0x3A, 0x7B, 0xD5);
+    config.current_annotation_color_is_custom = true;
+
+    CliAnnotationParseResult const result = Parse_cli_annotations_json(
+        R"({"annotations":[{"type":"line","start":{"x":5,"y":6},"end":{"x":25,"y":26}}]})",
+        Make_context(config));
+    ASSERT_TRUE(result.ok);
+    ASSERT_EQ(result.annotations.size(), 1u);
+    auto const *line = std::get_if<LineAnnotation>(&result.annotations[0].data);
+    ASSERT_NE(line, nullptr);
+    EXPECT_EQ(line->style.color, Make_colorref(0x3A, 0x7B, 0xD5));
+}

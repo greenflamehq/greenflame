@@ -149,14 +149,18 @@ can reaffirm the existing selection even when no explicit hover is active.
 
 ## Scope Limits
 
-The current implementation does not provide keyboard navigation for hub buttons.
+The current implementation does not provide keyboard navigation for hub buttons or
+for the dual outer curved custom-color action tabs (Color Picker and Eyedropper).
 
 That applies to:
 
 - the Text/Bubble center hub
 - the Highlighter center hub
+- the Color Picker and Eyedropper curved tabs outside the 6 o'clock custom slot
 
-Those mode switches remain pointer-only.
+The 9th custom-color ring segment itself *does* participate in standard `Up`, `Down`,
+mouse-wheel, and `Enter` navigation. Hub mode switches and outer action tabs remain
+pointer-only.
 
 ## Source Locations
 

@@ -429,16 +429,20 @@ struct D2DOverlayResources final {
         int32_t draft_text_point_size = 0;
         COLORREF highlighter_wheel_color = 0;
         COLORREF draft_text_color = 0;
+        COLORREF eyedropper_sampled_color = 0;
         float wheel_ring_angle_offset = 0.f;
         std::optional<core::SelectionHandle> highlight_handle = std::nullopt;
         std::optional<core::TextWheelHubSide> text_wheel_hovered_hub = std::nullopt;
         std::optional<core::HighlighterWheelHubSide> highlighter_wheel_hovered_hub =
+            std::nullopt;
+        std::optional<core::CustomWheelActionTab> custom_wheel_hovered_tab =
             std::nullopt;
         core::TextWheelMode text_wheel_active_mode = core::TextWheelMode::Color;
         core::HighlighterWheelMode highlighter_wheel_active_mode =
             core::HighlighterWheelMode::Color;
         bool valid = false;
         bool top_layer_visible = false;
+        bool eyedropper_active = false;
         bool dragging = false;
         bool handle_dragging = false;
         bool move_dragging = false;
@@ -452,6 +456,7 @@ struct D2DOverlayResources final {
         bool show_selection_wheel = false;
         bool selection_wheel_has_style_hub = false;
         bool selection_wheel_has_highlighter_hub = false;
+        bool selection_wheel_has_custom_tabs = false;
         bool selection_wheel_clamp_nav = false;
         bool has_text_cursor_preview = false;
         bool had_freehand_draft = false;

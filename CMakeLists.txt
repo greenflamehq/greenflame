@@ -347,6 +347,8 @@ add_library(greenflame_core STATIC
     src/greenflame_core/annotation_tool_registry.h
     src/greenflame_core/selection_wheel.cpp
     src/greenflame_core/selection_wheel.h
+    src/greenflame_core/color_picker.cpp
+    src/greenflame_core/color_picker.h
     src/greenflame_core/overlay_controller.cpp
     src/greenflame_core/overlay_controller.h
     src/greenflame_core/overlay_help_content.h
@@ -536,6 +538,8 @@ add_executable(greenflame WIN32
     src/greenflame/win/save_image.cpp
     src/greenflame/win/wgc_window_capture.cpp
     src/greenflame/win/wgc_window_capture.h
+    src/greenflame/win/overlay_color_picker_dialog.cpp
+    src/greenflame/win/overlay_color_picker_dialog.h
     src/greenflame/win/overlay_help_overlay.cpp
     src/greenflame/win/overlay_help_overlay.h
     src/greenflame/win/overlay_panel_chrome.cpp

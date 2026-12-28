@@ -466,3 +466,101 @@ TEST(selection_wheel, NonFiniteAndHugeAngles_NormalizeWithoutHanging) {
     (void)Hit_test_selection_wheel_segment(center, probe, kAnnotationColorSlotCount,
                                            huge_angle);
 }
+
+TEST(selection_wheel, DefaultCustomColorIsDistinctFromPresets) {
+    EXPECT_EQ(kDefaultCustomAnnotationColor, Make_colorref(0xFF, 0x80, 0x00));
+    for (COLORREF const preset : kDefaultAnnotationColorPalette) {
+        EXPECT_NE(preset, kDefaultCustomAnnotationColor);
+    }
+}
+
+TEST(selection_wheel, NineSlotAnnotationWheelMappingPlacesCustomAtSixOClock) {
+    constexpr float bottom_angle_degrees = 90.0f;
+    constexpr float tolerance = 0.01f;
+    SelectionWheelSegmentGeometry const custom_geo =
+        Get_selection_wheel_segment_geometry(kAnnotationWheelCustomSlotIndex,
+                                             kAnnotationWheelSegmentCount);
+    EXPECT_NEAR(custom_geo.center_angle_degrees, bottom_angle_degrees, tolerance);
+
+    for (size_t palette_idx = 0; palette_idx < kAnnotationColorSlotCount;
+         ++palette_idx) {
+        size_t const visual_idx =
+            Annotation_palette_index_to_wheel_visual_index(palette_idx);
+        EXPECT_NE(visual_idx, kAnnotationWheelCustomSlotIndex);
+        EXPECT_LT(visual_idx, kAnnotationWheelSegmentCount);
+        EXPECT_EQ(Annotation_wheel_visual_index_to_palette_index(visual_idx),
+                  std::optional<size_t>{palette_idx});
+    }
+    EXPECT_EQ(
+        Annotation_wheel_visual_index_to_palette_index(kAnnotationWheelCustomSlotIndex),
+        std::nullopt);
+    EXPECT_EQ(
+        Annotation_wheel_visual_index_to_palette_index(kAnnotationWheelSegmentCount),
+        std::nullopt);
+
+    COLORREF const custom = Make_colorref(0x3A, 0x7B, 0xD5);
+    AnnotationWheelColorPalette const wheel_colors =
+        Build_annotation_wheel_colors(kDefaultAnnotationColorPalette, custom);
+    EXPECT_EQ(wheel_colors[kAnnotationWheelCustomSlotIndex], custom);
+    for (size_t palette_idx = 0; palette_idx < kAnnotationColorSlotCount;
+         ++palette_idx) {
+        size_t const visual_idx =
+            Annotation_palette_index_to_wheel_visual_index(palette_idx);
+        EXPECT_EQ(wheel_colors[visual_idx],
+                  kDefaultAnnotationColorPalette[palette_idx]);
+    }
+}
+
+TEST(selection_wheel, CustomWheelActionTabs_HitTestBothTabsGapAndHoverInflation) {
+    constexpr int32_t center_coord = 500;
+    constexpr float bottom_gap_angle = 90.0f;
+    PointPx const center{center_coord, center_coord};
+
+    CustomWheelTabVisualMetrics const picker_metrics =
+        Get_custom_wheel_tab_visual_metrics(CustomWheelActionTab::ColorPicker);
+    CustomWheelTabVisualMetrics const eye_metrics =
+        Get_custom_wheel_tab_visual_metrics(CustomWheelActionTab::Eyedropper);
+
+    float const mid_r =
+        (picker_metrics.inner_radius_px + picker_metrics.outer_radius_px) / 2.0f;
+    EXPECT_FLOAT_EQ(picker_metrics.inner_radius_px,
+                    Outer_radius_px() + kCustomWheelTabGapPx);
+    EXPECT_FLOAT_EQ(picker_metrics.outer_radius_px,
+                    picker_metrics.inner_radius_px + kCustomWheelTabThicknessPx);
+
+    EXPECT_EQ(
+        Hit_test_custom_wheel_tab(
+            center, Point_on_wheel(center, mid_r, picker_metrics.center_angle_degrees)),
+        std::optional<CustomWheelActionTab>{CustomWheelActionTab::ColorPicker});
+    EXPECT_EQ(
+        Hit_test_custom_wheel_tab(
+            center, Point_on_wheel(center, mid_r, eye_metrics.center_angle_degrees)),
+        std::optional<CustomWheelActionTab>{CustomWheelActionTab::Eyedropper});
+
+    // Center gap between the two tabs at 6 o'clock rejects hits.
+    EXPECT_EQ(Hit_test_custom_wheel_tab(
+                  center, Point_on_wheel(center, mid_r, bottom_gap_angle)),
+              std::nullopt);
+    // Radial gap between slot 4 and tabs rejects hits.
+    EXPECT_EQ(Hit_test_custom_wheel_tab(
+                  center, Point_on_wheel(center, Outer_radius_px() + 2.0f,
+                                         picker_metrics.center_angle_degrees)),
+              std::nullopt);
+
+    // Selecting slot 4 pushes tabs outward to keep the 5 px gap clear.
+    CustomWheelTabVisualMetrics const selected_picker =
+        Get_custom_wheel_tab_visual_metrics(CustomWheelActionTab::ColorPicker,
+                                            kAnnotationWheelCustomSlotIndex);
+    EXPECT_FLOAT_EQ(selected_picker.inner_radius_px,
+                    Outer_radius_px() + kSelectionWheelSelectedOuterInflationPx +
+                        kCustomWheelTabGapPx);
+
+    // Hover inflation extends outward reach only while that tab is hovered.
+    PointPx const hover_tip =
+        Point_on_wheel(center, picker_metrics.outer_radius_px + 2.0f,
+                       picker_metrics.center_angle_degrees);
+    EXPECT_EQ(Hit_test_custom_wheel_tab(center, hover_tip), std::nullopt);
+    EXPECT_EQ(Hit_test_custom_wheel_tab(center, hover_tip, std::nullopt, std::nullopt,
+                                        CustomWheelActionTab::ColorPicker),
+              std::optional<CustomWheelActionTab>{CustomWheelActionTab::ColorPicker});
+}

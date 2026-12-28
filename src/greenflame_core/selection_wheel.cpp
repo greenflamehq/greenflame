@@ -168,6 +168,66 @@ Get_selection_wheel_hub_visual_metrics(bool is_active, bool is_hovered) noexcept
     return metrics;
 }
 
+CustomWheelTabVisualMetrics Get_custom_wheel_tab_visual_metrics(
+    CustomWheelActionTab tab, std::optional<size_t> selected_segment,
+    std::optional<size_t> hovered_segment,
+    std::optional<CustomWheelActionTab> hovered_tab) noexcept {
+    SelectionWheelSegmentVisualMetrics const custom_metrics =
+        Get_selection_wheel_segment_visual_metrics(kAnnotationWheelCustomSlotIndex,
+                                                   selected_segment, hovered_segment);
+    bool const is_hovered = hovered_tab.has_value() && (*hovered_tab == tab);
+    float const inner_radius = custom_metrics.outer_radius_px + kCustomWheelTabGapPx;
+    float const outer_radius =
+        inner_radius + kCustomWheelTabThicknessPx +
+        (is_hovered ? kCustomWheelTabHoverOuterInflationPx : 0.0f);
+    return CustomWheelTabVisualMetrics{
+        .center_angle_degrees = (tab == CustomWheelActionTab::ColorPicker)
+                                    ? kCustomWheelPickerTabCenterDegrees
+                                    : kCustomWheelEyedropperTabCenterDegrees,
+        .half_slot_degrees = kCustomWheelTabSpanDegrees / 2.0f,
+        .inner_radius_px = inner_radius,
+        .outer_radius_px = outer_radius,
+        .is_hovered = is_hovered,
+    };
+}
+
+std::optional<CustomWheelActionTab>
+Hit_test_custom_wheel_tab(PointPx center, PointPx point,
+                          std::optional<size_t> selected_segment,
+                          std::optional<size_t> hovered_segment,
+                          std::optional<CustomWheelActionTab> hovered_tab) noexcept {
+    float const dx = static_cast<float>(point.x - center.x);
+    float const dy = static_cast<float>(point.y - center.y);
+    float const distance_sq = dx * dx + dy * dy;
+    if (distance_sq <= 0.0f) {
+        return std::nullopt;
+    }
+    float const distance = std::sqrt(distance_sq);
+    float const angle = Normalize_degrees(std::atan2(dy, dx) * kRadiansToDegrees);
+    float const gap_half_degrees =
+        Selection_wheel_gap_half_angle_degrees(distance, kCustomWheelTabHalfGapPx);
+
+    constexpr std::array<CustomWheelActionTab, 2> tabs = {
+        {CustomWheelActionTab::ColorPicker, CustomWheelActionTab::Eyedropper}};
+    for (CustomWheelActionTab const tab : tabs) {
+        CustomWheelTabVisualMetrics const metrics = Get_custom_wheel_tab_visual_metrics(
+            tab, selected_segment, hovered_segment, hovered_tab);
+        if (distance_sq < metrics.inner_radius_px * metrics.inner_radius_px ||
+            distance_sq > metrics.outer_radius_px * metrics.outer_radius_px) {
+            continue;
+        }
+        float const max_angle_delta = metrics.half_slot_degrees - gap_half_degrees;
+        if (max_angle_delta <= 0.0f) {
+            continue;
+        }
+        if (std::fabs(Smallest_angle_delta_degrees(metrics.center_angle_degrees,
+                                                   angle)) <= max_angle_delta) {
+            return tab;
+        }
+    }
+    return std::nullopt;
+}
+
 SelectionWheelSegmentGeometry
 Get_selection_wheel_segment_geometry(size_t index, size_t segment_count,
                                      float ring_angle_offset) noexcept {

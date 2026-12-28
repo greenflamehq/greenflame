@@ -58,6 +58,7 @@ struct D2DPaintInput {
     int32_t highlighter_wheel_current_opacity_percent = 0;
     int32_t selected_annotation_marquee_phase_px = 0;
     COLORREF highlighter_wheel_current_color = 0;
+    COLORREF eyedropper_sampled_color = 0;
     // Ring layout for clamped-nav wheels: the last segment is a phantom (not drawn).
     float selection_wheel_ring_angle_offset = 0.0f;
     core::PointPx cursor_client_px = {};
@@ -93,12 +94,15 @@ struct D2DPaintInput {
     bool selection_wheel_has_highlighter_hub = false;
     core::HighlighterWheelMode highlighter_wheel_active_mode =
         core::HighlighterWheelMode::Color;
+    bool selection_wheel_has_custom_tabs = false;
     bool selection_wheel_clamp_nav = false;
+    bool eyedropper_active = false;
     bool show_offscreen_capture_note = false;
     std::optional<core::SelectionHandle> highlight_handle = std::nullopt;
     std::optional<core::TextWheelHubSide> text_wheel_hovered_hub = std::nullopt;
     std::optional<core::HighlighterWheelHubSide> highlighter_wheel_hovered_hub =
         std::nullopt;
+    std::optional<core::CustomWheelActionTab> custom_wheel_hovered_tab = std::nullopt;
 };
 
 // Rebuild the annotations off-screen bitmap from committed annotations.

@@ -6,6 +6,7 @@
 #include "greenflame/win/overlay_button.h"
 #include "greenflame/win/overlay_top_layer.h"
 #include "greenflame_core/annotation_hit_test.h"
+#include "greenflame_core/color_picker.h"
 #include "greenflame_core/profiling.h"
 #include "greenflame_core/selection_handles.h"
 #include "greenflame_core/selection_wheel.h"
@@ -50,6 +51,11 @@ constexpr int32_t kDraftTextDirtyPaddingPx = 64;
 constexpr int32_t kHandleHighlightDirtyMarginPx = 16;
 constexpr float kWheelDirtyExtraMarginPx = 8.f;
 constexpr float kWheelAngleHalfCircleDeg = 180.f;
+constexpr float kWheelCustomTabEyedropperGlyphSizePx = 12.f;
+constexpr float kEyedropperTooltipSwatchSizePx = 12.f;
+constexpr float kEyedropperTooltipSwatchGapPx = 6.f;
+constexpr float kEyedropperTooltipPadPx = 4.f;
+constexpr float kEyedropperTooltipMarginPx = 4.f;
 constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
 
 [[nodiscard]] constexpr bool Float_equal(float a, float b) noexcept {
@@ -970,6 +976,143 @@ void Draw_coord_tooltip(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                   k_margin);
 }
 
+void Draw_eyedropper_glyph(ID2D1RenderTarget *rt, ID2D1SolidColorBrush *brush,
+                           D2D1_POINT_2F center, float size_px,
+                           D2D1_COLOR_F color) noexcept {
+    if (rt == nullptr || brush == nullptr || size_px <= 0.f) {
+        return;
+    }
+
+    float const left = center.x - size_px / 2.f;
+    float const top = center.y - size_px / 2.f;
+    auto const pt = [&](float nx, float ny) noexcept {
+        return D2D1::Point2F(left + nx * size_px, top + ny * size_px);
+    };
+
+    constexpr float tip_x = 0.10f;
+    constexpr float tip_y = 0.90f;
+    constexpr float neck_l_x = 0.18f;
+    constexpr float neck_l_y = 0.68f;
+    constexpr float neck_r_x = 0.32f;
+    constexpr float neck_r_y = 0.82f;
+    constexpr float body_l_x = 0.58f;
+    constexpr float body_l_y = 0.28f;
+    constexpr float body_r_x = 0.72f;
+    constexpr float body_r_y = 0.42f;
+    constexpr float collar_l_x = 0.50f;
+    constexpr float collar_l_y = 0.20f;
+    constexpr float collar_r_x = 0.80f;
+    constexpr float collar_r_y = 0.50f;
+    constexpr float bulb_start_x = 0.68f;
+    constexpr float bulb_start_y = 0.32f;
+    constexpr float bulb_end_x = 0.86f;
+    constexpr float bulb_end_y = 0.14f;
+    constexpr float outline_stroke_ratio = 0.12f;
+    constexpr float collar_stroke_ratio = 0.15f;
+    constexpr float bulb_stroke_ratio = 0.28f;
+    constexpr float min_outline_w = 1.2f;
+    constexpr float min_collar_w = 1.5f;
+    constexpr float min_bulb_w = 2.6f;
+
+    float const outline_w = std::max(min_outline_w, size_px * outline_stroke_ratio);
+    float const collar_w = std::max(min_collar_w, size_px * collar_stroke_ratio);
+    float const bulb_w = std::max(min_bulb_w, size_px * bulb_stroke_ratio);
+
+    brush->SetColor(color);
+    rt->DrawLine(pt(tip_x, tip_y), pt(neck_l_x, neck_l_y), brush, outline_w);
+    rt->DrawLine(pt(neck_l_x, neck_l_y), pt(body_l_x, body_l_y), brush, outline_w);
+    rt->DrawLine(pt(body_r_x, body_r_y), pt(neck_r_x, neck_r_y), brush, outline_w);
+    rt->DrawLine(pt(neck_r_x, neck_r_y), pt(tip_x, tip_y), brush, outline_w);
+    rt->DrawLine(pt(collar_l_x, collar_l_y), pt(collar_r_x, collar_r_y), brush,
+                 collar_w);
+    rt->DrawLine(pt(bulb_start_x, bulb_start_y), pt(bulb_end_x, bulb_end_y), brush,
+                 bulb_w);
+}
+
+void Draw_eyedropper_tooltip(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                             core::PointPx cursor, COLORREF sampled_color,
+                             std::span<const core::RectPx> monitor_rects_client,
+                             int vd_width, int vd_height) {
+    GREENFLAME_PROFILE_FUNCTION();
+
+    if (!res.text_dim || !res.solid_brush) {
+        return;
+    }
+
+    std::wstring const hex_text = core::Format_colorref_hex_upper(sampled_color);
+    float tw = 0.f;
+    float th = 0.f;
+    if (!Measure_text(res, res.text_dim.Get(), hex_text, tw, th)) {
+        return;
+    }
+
+    float const content_h = std::max(th, kEyedropperTooltipSwatchSizePx);
+    float const box_w = 2.f * kEyedropperTooltipMarginPx +
+                        kEyedropperTooltipSwatchSizePx + kEyedropperTooltipSwatchGapPx +
+                        tw;
+    float const box_h = 2.f * kEyedropperTooltipMarginPx + content_h;
+
+    float mon_l = 0.f;
+    float mon_t = 0.f;
+    float mon_r = static_cast<float>(vd_width);
+    float mon_b = static_cast<float>(vd_height);
+    for (auto const &m : monitor_rects_client) {
+        if (m.Contains(cursor)) {
+            mon_l = static_cast<float>(m.left);
+            mon_t = static_cast<float>(m.top);
+            mon_r = static_cast<float>(m.right);
+            mon_b = static_cast<float>(m.bottom);
+            break;
+        }
+    }
+
+    float const cx = static_cast<float>(cursor.x);
+    float const cy = static_cast<float>(cursor.y);
+    float tt_left = cx + kEyedropperTooltipPadPx;
+    float tt_top = cy + kEyedropperTooltipPadPx;
+    if (tt_left + box_w > mon_r) {
+        tt_left = cx - kEyedropperTooltipPadPx - box_w;
+    }
+    if (tt_top + box_h > mon_b) {
+        tt_top = cy - kEyedropperTooltipPadPx - box_h;
+    }
+    if (tt_left < mon_l) {
+        tt_left = mon_l;
+    }
+    if (tt_top < mon_t) {
+        tt_top = mon_t;
+    }
+
+    D2D1_RECT_F const box =
+        D2D1::RectF(tt_left, tt_top, tt_left + box_w, tt_top + box_h);
+    res.solid_brush->SetColor(With_alpha(kCoordTooltipBg, kCoordTooltipAlpha));
+    rt->FillRectangle(box, res.solid_brush.Get());
+    res.solid_brush->SetColor(kCoordTooltipText);
+    rt->DrawRectangle(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f,
+                                  box.bottom - 0.5f),
+                      res.solid_brush.Get(), 1.f);
+
+    float const swatch_l = tt_left + kEyedropperTooltipMarginPx;
+    float const swatch_t = tt_top + (box_h - kEyedropperTooltipSwatchSizePx) / 2.f;
+    D2D1_RECT_F const swatch_r =
+        D2D1::RectF(swatch_l, swatch_t, swatch_l + kEyedropperTooltipSwatchSizePx,
+                    swatch_t + kEyedropperTooltipSwatchSizePx);
+    res.solid_brush->SetColor(Colorref_to_d2d(sampled_color, 1.0f));
+    rt->FillRectangle(swatch_r, res.solid_brush.Get());
+    res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
+    rt->DrawRectangle(D2D1::RectF(swatch_r.left + 0.5f, swatch_r.top + 0.5f,
+                                  swatch_r.right - 0.5f, swatch_r.bottom - 0.5f),
+                      res.solid_brush.Get(), 1.f);
+
+    float const text_l = swatch_r.right + kEyedropperTooltipSwatchGapPx;
+    float const text_t = tt_top + (box_h - th) / 2.f;
+    res.solid_brush->SetColor(kCoordTooltipText);
+    rt->DrawText(
+        hex_text.c_str(), static_cast<UINT32>(hex_text.size()), res.text_dim.Get(),
+        D2D1::RectF(text_l, text_t, box.right - kEyedropperTooltipMarginPx, box.bottom),
+        res.solid_brush.Get());
+}
+
 // ---------------------------------------------------------------------------
 // Magnifier
 // ---------------------------------------------------------------------------
@@ -986,7 +1129,10 @@ constexpr float kMagnifierCrosshairAlphaF = 168.f / 255.f;
 void Draw_magnifier(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                     core::PointPx cursor,
                     std::span<const core::RectPx> monitor_rects_client, int vd_width,
-                    int vd_height) {
+                    int vd_height, bool include_annotations = false,
+                    ID2D1Bitmap *lifted_window_bitmap = nullptr,
+                    core::RectPx lifted_window_dest_rect = {},
+                    core::RectPx lifted_window_source_rect = {}) {
     GREENFLAME_PROFILE_FUNCTION();
 
     if (!res.screenshot || !res.factory) {
@@ -1161,6 +1307,45 @@ void Draw_magnifier(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                         static_cast<float>(sample_r), static_cast<float>(sample_b));
         rt->DrawBitmap(res.screenshot.Get(), dst_f, 1.f,
                        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, src_f);
+        if (include_annotations && lifted_window_bitmap != nullptr &&
+            !lifted_window_dest_rect.Is_empty() &&
+            !lifted_window_source_rect.Is_empty()) {
+            core::RectPx const sample_rect =
+                core::RectPx::From_ltrb(sample_l, sample_t, sample_r, sample_b);
+            if (std::optional<core::RectPx> const overlap = core::RectPx::Intersect(
+                    sample_rect, lifted_window_dest_rect.Normalized());
+                overlap.has_value() && !overlap->Is_empty()) {
+                core::RectPx const norm_dest = lifted_window_dest_rect.Normalized();
+                core::RectPx const norm_src = lifted_window_source_rect.Normalized();
+                int32_t const src_off_x = norm_src.left - norm_dest.left;
+                int32_t const src_off_y = norm_src.top - norm_dest.top;
+                float const lift_dst_l =
+                    mag_lf + static_cast<float>(
+                                 (overlap->left - src_x) * kMagnifierZoom - half_zoom);
+                float const lift_dst_t =
+                    mag_tf + static_cast<float>(
+                                 (overlap->top - src_y) * kMagnifierZoom - half_zoom);
+                float const lift_dst_w =
+                    static_cast<float>(overlap->Width() * kMagnifierZoom);
+                float const lift_dst_h =
+                    static_cast<float>(overlap->Height() * kMagnifierZoom);
+                D2D1_RECT_F const lift_dst_f =
+                    D2D1::RectF(lift_dst_l, lift_dst_t, lift_dst_l + lift_dst_w,
+                                lift_dst_t + lift_dst_h);
+                D2D1_RECT_F const lift_src_f =
+                    D2D1::RectF(static_cast<float>(overlap->left + src_off_x),
+                                static_cast<float>(overlap->top + src_off_y),
+                                static_cast<float>(overlap->right + src_off_x),
+                                static_cast<float>(overlap->bottom + src_off_y));
+                rt->DrawBitmap(lifted_window_bitmap, lift_dst_f, 1.f,
+                               D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                               lift_src_f);
+            }
+        }
+        if (include_annotations && res.annotations_bitmap && !res.annotations_empty) {
+            rt->DrawBitmap(res.annotations_bitmap.Get(), dst_f, 1.f,
+                           D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, src_f);
+        }
     }
 
     // Crosshair arms (semi-transparent black body, white contour).
@@ -2111,9 +2296,15 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 
     float const cx = static_cast<float>(input.selection_wheel_center_px.x);
     float const cy = static_cast<float>(input.selection_wheel_center_px.y);
+    float const custom_tabs_reach =
+        input.selection_wheel_has_custom_tabs
+            ? (core::kCustomWheelTabGapPx + core::kCustomWheelTabThicknessPx +
+               core::kCustomWheelTabHoverOuterInflationPx)
+            : 0.f;
     float const max_wheel_r =
         static_cast<float>(core::kSelectionWheelOuterDiameterPx) / 2.f +
-        core::kSelectionWheelHoverOuterInflationPx + kWheelDirtyExtraMarginPx;
+        core::kSelectionWheelHoverOuterInflationPx + custom_tabs_reach +
+        kWheelDirtyExtraMarginPx;
     if (!Box_reaches_target(rt, cx - max_wheel_r, cy - max_wheel_r, cx + max_wheel_r,
                             cy + max_wheel_r)) {
         return;
@@ -2123,6 +2314,63 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         float const rad =
             static_cast<float>(static_cast<double>(angle_deg) * kDegreesToRadians);
         return D2D1::Point2F(r * std::cosf(rad), r * std::sinf(rad));
+    };
+
+    auto const build_arc_wedge_path =
+        [&](float center_angle_degrees, float wedge_half_slot_deg,
+            float segment_outer_r, float segment_inner_r,
+            float half_gap_px) -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+        if (segment_outer_r <= segment_inner_r || segment_inner_r <= 0.0f) {
+            return path;
+        }
+        float const outer_gap_deg =
+            core::Selection_wheel_gap_half_angle_degrees(segment_outer_r, half_gap_px);
+        float const inner_gap_deg =
+            core::Selection_wheel_gap_half_angle_degrees(segment_inner_r, half_gap_px);
+        float const b_before = center_angle_degrees - wedge_half_slot_deg;
+        float const b_after = center_angle_degrees + wedge_half_slot_deg;
+        float const outer_sa = b_before + outer_gap_deg;
+        float const outer_ea = b_after - outer_gap_deg;
+        float const inner_sa = b_before + inner_gap_deg;
+        float const inner_ea = b_after - inner_gap_deg;
+
+        float const outer_sweep = outer_ea - outer_sa;
+        float const inner_sweep = inner_ea - inner_sa;
+        if (outer_sweep <= 0.0f || inner_sweep <= 0.0f) {
+            return path;
+        }
+
+        D2D1_POINT_2F const outer_start = arc_pt_origin(segment_outer_r, outer_sa);
+        D2D1_POINT_2F const outer_end = arc_pt_origin(segment_outer_r, outer_ea);
+        D2D1_POINT_2F const inner_end = arc_pt_origin(segment_inner_r, inner_ea);
+        D2D1_POINT_2F const inner_start = arc_pt_origin(segment_inner_r, inner_sa);
+
+        D2D1_ARC_SIZE const outer_arc_sz = (outer_sweep >= kWheelAngleHalfCircleDeg)
+                                               ? D2D1_ARC_SIZE_LARGE
+                                               : D2D1_ARC_SIZE_SMALL;
+        D2D1_ARC_SIZE const inner_arc_sz = (inner_sweep >= kWheelAngleHalfCircleDeg)
+                                               ? D2D1_ARC_SIZE_LARGE
+                                               : D2D1_ARC_SIZE_SMALL;
+
+        if (FAILED(res.factory->CreatePathGeometry(path.GetAddressOf()))) {
+            return {};
+        }
+        Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+        if (FAILED(path->Open(sink.GetAddressOf()))) {
+            return {};
+        }
+        sink->BeginFigure(outer_start, D2D1_FIGURE_BEGIN_FILLED);
+        sink->AddArc(
+            D2D1::ArcSegment(outer_end, D2D1::SizeF(segment_outer_r, segment_outer_r),
+                             0.f, D2D1_SWEEP_DIRECTION_CLOCKWISE, outer_arc_sz));
+        sink->AddLine(inner_end);
+        sink->AddArc(D2D1::ArcSegment(
+            inner_start, D2D1::SizeF(segment_inner_r, segment_inner_r), 0.f,
+            D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, inner_arc_sz));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink->Close();
+        return path;
     };
 
     float const half_slot_deg = kWheelAngleHalfCircleDeg /
@@ -2160,57 +2408,8 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                 float segment_inner_r,
                 float half_gap_px = core::kSelectionWheelSegmentGapPx /
                                     2.0f) -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
-            if (segment_outer_r <= segment_inner_r || segment_inner_r <= 0.0f) {
-                return path;
-            }
-            float const outer_gap_deg = core::Selection_wheel_gap_half_angle_degrees(
-                segment_outer_r, half_gap_px);
-            float const inner_gap_deg = core::Selection_wheel_gap_half_angle_degrees(
-                segment_inner_r, half_gap_px);
-            float const b_before = geo.center_angle_degrees - half_slot_deg;
-            float const b_after = geo.center_angle_degrees + half_slot_deg;
-            float const outer_sa = b_before + outer_gap_deg;
-            float const outer_ea = b_after - outer_gap_deg;
-            float const inner_sa = b_before + inner_gap_deg;
-            float const inner_ea = b_after - inner_gap_deg;
-
-            float const outer_sweep = outer_ea - outer_sa;
-            float const inner_sweep = inner_ea - inner_sa;
-            if (outer_sweep <= 0.0f || inner_sweep <= 0.0f) {
-                return path;
-            }
-
-            D2D1_POINT_2F const outer_start = arc_pt_origin(segment_outer_r, outer_sa);
-            D2D1_POINT_2F const outer_end = arc_pt_origin(segment_outer_r, outer_ea);
-            D2D1_POINT_2F const inner_end = arc_pt_origin(segment_inner_r, inner_ea);
-            D2D1_POINT_2F const inner_start = arc_pt_origin(segment_inner_r, inner_sa);
-
-            D2D1_ARC_SIZE const outer_arc_sz = (outer_sweep >= kWheelAngleHalfCircleDeg)
-                                                   ? D2D1_ARC_SIZE_LARGE
-                                                   : D2D1_ARC_SIZE_SMALL;
-            D2D1_ARC_SIZE const inner_arc_sz = (inner_sweep >= kWheelAngleHalfCircleDeg)
-                                                   ? D2D1_ARC_SIZE_LARGE
-                                                   : D2D1_ARC_SIZE_SMALL;
-
-            if (FAILED(res.factory->CreatePathGeometry(path.GetAddressOf()))) {
-                return {};
-            }
-            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-            if (FAILED(path->Open(sink.GetAddressOf()))) {
-                return {};
-            }
-            sink->BeginFigure(outer_start, D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddArc(D2D1::ArcSegment(
-                outer_end, D2D1::SizeF(segment_outer_r, segment_outer_r), 0.f,
-                D2D1_SWEEP_DIRECTION_CLOCKWISE, outer_arc_sz));
-            sink->AddLine(inner_end);
-            sink->AddArc(D2D1::ArcSegment(
-                inner_start, D2D1::SizeF(segment_inner_r, segment_inner_r), 0.f,
-                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, inner_arc_sz));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-            return path;
+            return build_arc_wedge_path(geo.center_angle_degrees, half_slot_deg,
+                                        segment_outer_r, segment_inner_r, half_gap_px);
         };
 
         cache.segments.clear();
@@ -2645,6 +2844,96 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             }
             if (right_hub.valid) {
                 draw_opacity_swipe_glyph(right_hub, right_metrics);
+            }
+        }
+    }
+
+    // --- Dual outer curved action tabs hugging the 6 o'clock custom slot (H-9) ---
+    if (input.selection_wheel_has_custom_tabs) {
+        constexpr std::array<core::CustomWheelActionTab, 2> custom_tabs = {
+            {core::CustomWheelActionTab::ColorPicker,
+             core::CustomWheelActionTab::Eyedropper}};
+        for (core::CustomWheelActionTab const tab : custom_tabs) {
+            core::CustomWheelTabVisualMetrics const metrics =
+                core::Get_custom_wheel_tab_visual_metrics(
+                    tab, input.selection_wheel_selected_segment,
+                    input.selection_wheel_hovered_segment,
+                    input.custom_wheel_hovered_tab);
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> outer_path = build_arc_wedge_path(
+                metrics.center_angle_degrees, metrics.half_slot_degrees,
+                metrics.outer_radius_px, metrics.inner_radius_px,
+                core::kCustomWheelTabHalfGapPx);
+            if (!outer_path) {
+                continue;
+            }
+            float const gray_outer_r =
+                metrics.outer_radius_px - core::kSelectionWheelRingOuterBorderWidthPx;
+            float const gray_inner_r =
+                metrics.inner_radius_px + core::kSelectionWheelRingOuterBorderWidthPx;
+            float const gray_half_gap = core::kCustomWheelTabHalfGapPx +
+                                        core::kSelectionWheelRingOuterBorderWidthPx;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> gray_inner_path =
+                build_arc_wedge_path(metrics.center_angle_degrees,
+                                     metrics.half_slot_degrees, gray_outer_r,
+                                     gray_inner_r, gray_half_gap);
+
+            float const black_outer_r =
+                gray_outer_r - core::kSelectionWheelRingInnerBorderWidthPx;
+            float const black_inner_r =
+                gray_inner_r + core::kSelectionWheelRingInnerBorderWidthPx;
+            float const black_half_gap =
+                gray_half_gap + core::kSelectionWheelRingInnerBorderWidthPx;
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> fill_path = build_arc_wedge_path(
+                metrics.center_angle_degrees, metrics.half_slot_degrees, black_outer_r,
+                black_inner_r, black_half_gap);
+
+            ID2D1Geometry *const effective_fill =
+                fill_path
+                    ? fill_path.Get()
+                    : (gray_inner_path ? gray_inner_path.Get() : outer_path.Get());
+            float const mid_r = (black_outer_r + black_inner_r) / 2.f;
+
+            if (tab == core::CustomWheelActionTab::ColorPicker) {
+                if (res.text_wheel_hue_brush) {
+                    float const fill_gap_deg =
+                        core::Selection_wheel_gap_half_angle_degrees(mid_r,
+                                                                     black_half_gap);
+                    float const half_span =
+                        std::max(1.0f, metrics.half_slot_degrees - fill_gap_deg);
+                    D2D1_POINT_2F const start_pt =
+                        arc_pt_origin(mid_r, metrics.center_angle_degrees + half_span);
+                    D2D1_POINT_2F const end_pt =
+                        arc_pt_origin(mid_r, metrics.center_angle_degrees - half_span);
+                    res.text_wheel_hue_brush->SetStartPoint(start_pt);
+                    res.text_wheel_hue_brush->SetEndPoint(end_pt);
+                    rt->FillGeometry(effective_fill, res.text_wheel_hue_brush.Get());
+                }
+            } else {
+                res.solid_brush->SetColor(metrics.is_hovered ? kBrandCallout
+                                                             : kBrandPaper);
+                rt->FillGeometry(effective_fill, res.solid_brush.Get());
+                D2D1_POINT_2F const glyph_center =
+                    arc_pt_origin(mid_r, metrics.center_angle_degrees);
+                Draw_eyedropper_glyph(rt, res.solid_brush.Get(), glyph_center,
+                                      kWheelCustomTabEyedropperGlyphSizePx, kBrandInk);
+            }
+
+            if (gray_inner_path) {
+                Microsoft::WRL::ComPtr<ID2D1GeometryGroup> gray_band =
+                    build_segment_band(outer_path.Get(), gray_inner_path.Get());
+                if (gray_band) {
+                    res.solid_brush->SetColor(Colorref_to_d2d(
+                        core::kSelectionWheelRingOuterBorderColor, 1.0f));
+                    rt->FillGeometry(gray_band.Get(), res.solid_brush.Get());
+                }
+            }
+            if (gray_inner_path && fill_path) {
+                Microsoft::WRL::ComPtr<ID2D1GeometryGroup> black_band =
+                    build_segment_band(gray_inner_path.Get(), fill_path.Get());
+                if (black_band) {
+                    res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
+                    rt->FillGeometry(black_band.Get(), res.solid_brush.Get());
+                }
             }
         }
     }
@@ -3348,6 +3637,23 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         !input.final_selection.Is_empty()) {
         Draw_transient_center_label(rt, res, input.final_selection,
                                     input.transient_center_label_text);
+    }
+
+    // Eyedropper mode: undimmed view with the exact selection magnifier loupe +
+    // live color swatch & hex tooltip, hiding region handles/toolbar/wheel.
+    if (input.eyedropper_active && vd_width > 0 && vd_height > 0) {
+        core::PointPx const guide_point = {
+            std::clamp(input.cursor_client_px.x, 0, vd_width - 1),
+            std::clamp(input.cursor_client_px.y, 0, vd_height - 1),
+        };
+        Draw_crosshair(rt, res, guide_point, vd_width, vd_height);
+        Draw_magnifier(rt, res, guide_point, input.monitor_rects_client, vd_width,
+                       vd_height, /*include_annotations=*/true,
+                       input.lifted_window_bitmap, input.lifted_window_dest_rect,
+                       input.lifted_window_source_rect);
+        Draw_eyedropper_tooltip(rt, res, guide_point, input.eyedropper_sampled_color,
+                                input.monitor_rects_client, vd_width, vd_height);
+        return;
     }
 
     // Cursor guides before the selection is committed. Same rule as
@@ -4312,6 +4618,13 @@ Edit_changed_rects(D2DPaintInput const &input, int vd_width, int vd_height) {
 // live_base, the edit-time annotation rebuild, and the choice of paint path.
 void Prepare_frame(D2DOverlayResources &res, D2DPaintInput const &input, int vd_width,
                    int vd_height, FramePlan &plan) {
+    if (input.eyedropper_active) {
+        if (!input.annotation_editing && res.edit_cache.active) {
+            End_edit(res, input, vd_width, vd_height);
+        }
+        Clear_draft_stroke_surface(res);
+        return;
+    }
     plan.freehand_draft = Is_freehand_draft(input);
     plan.has_live_annotation_draft = Has_live_annotation_draft(input);
     if (!input.annotation_editing && res.edit_cache.active) {
@@ -4398,7 +4711,22 @@ void Draw_frame(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                 D2DPaintInput const &input, FramePlan const &plan, int vd_width,
                 int vd_height, core::RectPx target_rect, IOverlayTopLayer *top_layer) {
     bool const draft_here = Live_annotation_draft_touches(input, target_rect);
-    if (plan.freehand_draft) {
+    if (input.eyedropper_active) {
+        GREENFLAME_PROFILE_SCOPE("D2DPaint::Paint_d2d_frame::Eyedropper");
+        if (res.screenshot) {
+            Draw_full_bitmap_1to1(rt, res.screenshot.Get());
+        }
+        if (input.lifted_window_bitmap != nullptr &&
+            !input.lifted_window_dest_rect.Is_empty() &&
+            !input.lifted_window_source_rect.Is_empty()) {
+            Draw_bitmap_rect(rt, input.lifted_window_bitmap,
+                             input.lifted_window_dest_rect,
+                             input.lifted_window_source_rect);
+        }
+        if (res.annotations_bitmap && !res.annotations_empty) {
+            Draw_full_bitmap_1to1(rt, res.annotations_bitmap.Get());
+        }
+    } else if (plan.freehand_draft) {
         GREENFLAME_PROFILE_SCOPE("D2DPaint::Paint_d2d_frame::Freehand_draft");
         // live_base holds everything but the moving end of the stroke; recomposite
         // only around that end. Without live_base, recomposite the whole frame.
@@ -4612,7 +4940,9 @@ Compute_cursor_preview_bounds(D2DPaintInput const &input) noexcept {
 [[nodiscard]] core::RectPx Compute_wheel_dirty_bounds(core::PointPx center) noexcept {
     int32_t const r = static_cast<int32_t>(std::ceil(
         static_cast<float>(core::kSelectionWheelOuterDiameterPx) / 2.f +
-        core::kSelectionWheelHoverOuterInflationPx + kWheelDirtyExtraMarginPx));
+        core::kSelectionWheelHoverOuterInflationPx + core::kCustomWheelTabGapPx +
+        core::kCustomWheelTabThicknessPx + core::kCustomWheelTabHoverOuterInflationPx +
+        kWheelDirtyExtraMarginPx));
     return core::RectPx::From_ltrb(center.x - r, center.y - r, center.x + r,
                                    center.y + r);
 }
@@ -4655,6 +4985,8 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
     snap.frozen_generation = res.frozen_generation;
     snap.lifted_view = Lifted_view(input);
     snap.top_layer_visible = top_layer != nullptr && top_layer->Is_visible();
+    snap.eyedropper_active = input.eyedropper_active;
+    snap.eyedropper_sampled_color = input.eyedropper_sampled_color;
     snap.final_selection = input.final_selection;
     snap.live_rect = input.live_rect;
     snap.annotation_selection_live_rect = input.annotation_selection_live_rect;
@@ -4719,11 +5051,13 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
     snap.selection_wheel_has_style_hub = input.selection_wheel_has_style_hub;
     snap.selection_wheel_has_highlighter_hub =
         input.selection_wheel_has_highlighter_hub;
+    snap.selection_wheel_has_custom_tabs = input.selection_wheel_has_custom_tabs;
     snap.selection_wheel_clamp_nav = input.selection_wheel_clamp_nav;
     snap.text_wheel_active_mode = input.text_wheel_active_mode;
     snap.highlighter_wheel_active_mode = input.highlighter_wheel_active_mode;
     snap.text_wheel_hovered_hub = input.text_wheel_hovered_hub;
     snap.highlighter_wheel_hovered_hub = input.highlighter_wheel_hovered_hub;
+    snap.custom_wheel_hovered_tab = input.custom_wheel_hovered_tab;
     snap.highlighter_wheel_color = input.highlighter_wheel_current_color;
     snap.highlighter_wheel_opacity_percent =
         input.highlighter_wheel_current_opacity_percent;
@@ -4789,8 +5123,9 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
         prev.vd_height != cur.vd_height ||
         prev.screenshot_generation != cur.screenshot_generation ||
         prev.lifted_view != cur.lifted_view || prev.top_layer_visible ||
-        cur.top_layer_visible || prev.final_selection != cur.final_selection ||
-        prev.dragging != cur.dragging || prev.handle_dragging != cur.handle_dragging ||
+        cur.top_layer_visible || prev.eyedropper_active != cur.eyedropper_active ||
+        prev.final_selection != cur.final_selection || prev.dragging != cur.dragging ||
+        prev.handle_dragging != cur.handle_dragging ||
         prev.move_dragging != cur.move_dragging ||
         prev.modifier_preview != cur.modifier_preview ||
         prev.annotation_editing != cur.annotation_editing ||
@@ -4902,6 +5237,33 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
     }
     if (prev.transient_center_label_text != cur.transient_center_label_text) {
         mark_rect(Grow_rect_px(cur.final_selection, kSelectionChromeDirtyMarginPx));
+    }
+
+    // Eyedropper mode (undimmed view + crosshair + magnifier + hex tooltip).
+    if (cur.eyedropper_active) {
+        if (prev.cursor_client_px != cur.cursor_client_px ||
+            prev.eyedropper_sampled_color != cur.eyedropper_sampled_color) {
+            mark_rect(core::RectPx::From_ltrb(0, prev.cursor_client_px.y, cur.vd_width,
+                                              prev.cursor_client_px.y + 1));
+            mark_rect(core::RectPx::From_ltrb(0, cur.cursor_client_px.y, cur.vd_width,
+                                              cur.cursor_client_px.y + 1));
+            mark_rect(core::RectPx::From_ltrb(prev.cursor_client_px.x, 0,
+                                              prev.cursor_client_px.x + 1,
+                                              cur.vd_height));
+            mark_rect(core::RectPx::From_ltrb(
+                cur.cursor_client_px.x, 0, cur.cursor_client_px.x + 1, cur.vd_height));
+            mark_rect(core::RectPx::From_ltrb(
+                prev.cursor_client_px.x - kCursorGuideDirtyRadiusPx,
+                prev.cursor_client_px.y - kCursorGuideDirtyRadiusPx,
+                prev.cursor_client_px.x + kCursorGuideDirtyRadiusPx,
+                prev.cursor_client_px.y + kCursorGuideDirtyRadiusPx));
+            mark_rect(core::RectPx::From_ltrb(
+                cur.cursor_client_px.x - kCursorGuideDirtyRadiusPx,
+                cur.cursor_client_px.y - kCursorGuideDirtyRadiusPx,
+                cur.cursor_client_px.x + kCursorGuideDirtyRadiusPx,
+                cur.cursor_client_px.y + kCursorGuideDirtyRadiusPx));
+        }
+        return dirty;
     }
 
     // Pre-selection cursor guides (crosshair + coord tooltip + magnifier).
@@ -5022,11 +5384,13 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
           prev.selection_wheel_has_style_hub != cur.selection_wheel_has_style_hub ||
           prev.selection_wheel_has_highlighter_hub !=
               cur.selection_wheel_has_highlighter_hub ||
+          prev.selection_wheel_has_custom_tabs != cur.selection_wheel_has_custom_tabs ||
           prev.selection_wheel_clamp_nav != cur.selection_wheel_clamp_nav ||
           prev.text_wheel_active_mode != cur.text_wheel_active_mode ||
           prev.highlighter_wheel_active_mode != cur.highlighter_wheel_active_mode ||
           prev.text_wheel_hovered_hub != cur.text_wheel_hovered_hub ||
           prev.highlighter_wheel_hovered_hub != cur.highlighter_wheel_hovered_hub ||
+          prev.custom_wheel_hovered_tab != cur.custom_wheel_hovered_tab ||
           prev.highlighter_wheel_color != cur.highlighter_wheel_color ||
           prev.highlighter_wheel_opacity_percent !=
               cur.highlighter_wheel_opacity_percent));

@@ -1195,3 +1195,79 @@ TEST(app_config, EvaluateConfigReload_ReportsIssueIntroduction) {
     EXPECT_FALSE(broken.issue_recovered);
     EXPECT_TRUE(broken.issue_introduced);
 }
+
+TEST(app_config, CustomAnnotationColorDefaultsNormalizeAndResolveActive) {
+    AppConfig config{};
+    EXPECT_EQ(config.custom_annotation_color, kDefaultCustomAnnotationColor);
+    EXPECT_FALSE(config.current_annotation_color_is_custom);
+    EXPECT_EQ(config.Active_annotation_color(),
+              kDefaultAnnotationColorPalette[static_cast<size_t>(
+                  kDefaultAnnotationColorIndex)]);
+
+    constexpr COLORREF high_byte_color = 0xAA123456u;
+    config.custom_annotation_color = high_byte_color;
+    config.current_annotation_color_is_custom = true;
+    config.Normalize();
+    EXPECT_EQ(config.custom_annotation_color, Make_colorref(0x56, 0x34, 0x12));
+    EXPECT_EQ(config.Active_annotation_color(), Make_colorref(0x56, 0x34, 0x12));
+}
+
+TEST(app_config_json, SerializeAndParseCustomAnnotationColorAndCustomCurrentSlot) {
+    AppConfig config{};
+    config.custom_annotation_color = Make_colorref(0x3A, 0x7B, 0xD5);
+    config.current_annotation_color_is_custom = true;
+
+    std::string const json = Serialize_app_config_json(config);
+    EXPECT_NE(json.find(R"json("custom_color": "#3a7bd5")json"), std::string::npos);
+    EXPECT_NE(json.find(R"json("current_color": "custom")json"), std::string::npos);
+
+    std::optional<AppConfig> const parsed = Parse_app_config_json(json);
+    ASSERT_TRUE(parsed.has_value());
+    if (!parsed.has_value()) {
+        return;
+    }
+    EXPECT_EQ(parsed->custom_annotation_color, Make_colorref(0x3A, 0x7B, 0xD5));
+    EXPECT_TRUE(parsed->current_annotation_color_is_custom);
+    EXPECT_EQ(parsed->Active_annotation_color(), Make_colorref(0x3A, 0x7B, 0xD5));
+
+    // Default custom color is omitted when current_color is custom.
+    AppConfig default_custom{};
+    default_custom.current_annotation_color_is_custom = true;
+    std::string const default_custom_json = Serialize_app_config_json(default_custom);
+    EXPECT_EQ(default_custom_json.find("custom_color"), std::string::npos);
+    EXPECT_NE(default_custom_json.find(R"json("current_color": "custom")json"),
+              std::string::npos);
+}
+
+TEST(app_config_json, ParseWithDiagnostics_RejectsInvalidCustomAndCurrentColor) {
+    {
+        AppConfigParseResult const result = Parse_app_config_json_with_diagnostics(
+            R"json({"tools":{"custom_color":"#12zz34"}})json");
+        EXPECT_TRUE(result.Has_error());
+        ASSERT_TRUE(result.diagnostic.has_value());
+        if (result.diagnostic.has_value()) {
+            EXPECT_THAT(result.diagnostic->message,
+                        testing::HasSubstr(L"tools.custom_color"));
+        }
+    }
+    {
+        AppConfigParseResult const result = Parse_app_config_json_with_diagnostics(
+            R"json({"tools":{"current_color":"bogus"}})json");
+        EXPECT_TRUE(result.Has_error());
+        ASSERT_TRUE(result.diagnostic.has_value());
+        if (result.diagnostic.has_value()) {
+            EXPECT_THAT(result.diagnostic->message,
+                        testing::HasSubstr(L"tools.current_color"));
+        }
+    }
+    {
+        AppConfigParseResult const result = Parse_app_config_json_with_diagnostics(
+            R"json({"tools":{"current_color":8}})json");
+        EXPECT_TRUE(result.Has_error());
+        ASSERT_TRUE(result.diagnostic.has_value());
+        if (result.diagnostic.has_value()) {
+            EXPECT_THAT(result.diagnostic->message,
+                        testing::HasSubstr(L"tools.current_color"));
+        }
+    }
+}

@@ -35,9 +35,9 @@ constexpr std::array<std::string_view, 5> kUiKeys = {
     {"show_balloons", "show_selection_size_side_labels",
      "show_selection_size_center_label", "tool_size_overlay_duration_ms",
      "overlay_window_per_monitor"}};
-constexpr std::array<std::string_view, 12> kToolsKeys = {
-    {"brush", "line", "arrow", "rect", "ellipse", "colors", "current_color", "font",
-     "highlighter", "text", "bubble", "obfuscate"}};
+constexpr std::array<std::string_view, 13> kToolsKeys = {
+    {"brush", "line", "arrow", "rect", "ellipse", "colors", "custom_color",
+     "current_color", "font", "highlighter", "text", "bubble", "obfuscate"}};
 constexpr std::array<std::string_view, 4> kFontKeys = {
     {"sans", "serif", "mono", "art"}};
 constexpr std::array<std::string_view, 2> kFreehandToolKeys = {
@@ -1074,6 +1074,61 @@ void Apply_text_tool_object(yyjson_val *object, std::wstring_view path,
     }
 }
 
+void Apply_custom_annotation_color_property(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"tools.custom_color";
+
+    yyjson_val *const member = Get_json_member(object, "custom_color");
+    if (member == nullptr) {
+        return;
+    }
+    if (!yyjson_is_str(member)) {
+        ctx.Report_schema_error(path, L"Must be a #rrggbb color string.");
+        return;
+    }
+
+    std::string_view const color_text = Get_json_string(member);
+    COLORREF parsed = 0;
+    if (!Try_parse_color(color_text, parsed)) {
+        ctx.Report_schema_error(path, L"Must be a #rrggbb color string.");
+        return;
+    }
+
+    ctx.result.config.custom_annotation_color = parsed;
+}
+
+void Apply_current_annotation_color_property(yyjson_val *object, ParseContext &ctx) {
+    constexpr std::wstring_view path = L"tools.current_color";
+
+    yyjson_val *const member = Get_json_member(object, "current_color");
+    if (member == nullptr) {
+        return;
+    }
+    if (yyjson_is_str(member)) {
+        if (Get_json_string(member) == "custom") {
+            ctx.result.config.current_annotation_color_is_custom = true;
+            return;
+        }
+        ctx.Report_schema_error(path,
+                                L"Must be an integer between 0 and 7 or \"custom\".");
+        return;
+    }
+
+    int32_t parsed = 0;
+    if (!Try_read_int32(member, parsed)) {
+        ctx.Report_schema_error(path,
+                                L"Must be an integer between 0 and 7 or \"custom\".");
+        return;
+    }
+    if (parsed < kMinColorIndex || parsed > kMaxAnnotationColorIndex) {
+        ctx.Report_schema_error(path,
+                                L"Must be an integer between 0 and 7 or \"custom\".");
+        return;
+    }
+
+    ctx.result.config.current_annotation_color_index = parsed;
+    ctx.result.config.current_annotation_color_is_custom = false;
+}
+
 void Apply_tools_object(yyjson_val *object, ParseContext &ctx) {
     constexpr std::wstring_view path = L"tools";
 
@@ -1105,9 +1160,8 @@ void Apply_tools_object(yyjson_val *object, ParseContext &ctx) {
 
     Apply_color_map_property(object, "colors", path,
                              ctx.result.config.annotation_colors, ctx);
-    Apply_integer_property(object, "current_color", path, kMinColorIndex,
-                           kMaxAnnotationColorIndex,
-                           ctx.result.config.current_annotation_color_index, ctx);
+    Apply_custom_annotation_color_property(object, ctx);
+    Apply_current_annotation_color_property(object, ctx);
 
     if (yyjson_val *const font = Get_json_member(object, "font")) {
         Apply_font_object(font, ctx);
@@ -1358,6 +1412,9 @@ std::string Serialize_app_config_json(AppConfig const &config) {
         config.text_size != defaults.text_size ||
         config.current_annotation_color_index !=
             defaults.current_annotation_color_index ||
+        config.current_annotation_color_is_custom !=
+            defaults.current_annotation_color_is_custom ||
+        config.custom_annotation_color != defaults.custom_annotation_color ||
         config.annotation_colors != defaults.annotation_colors ||
         config.current_highlighter_color_index !=
             defaults.current_highlighter_color_index ||
@@ -1434,8 +1491,14 @@ std::string Serialize_app_config_json(AppConfig const &config) {
                     }
                 }
             }
-            if (config.current_annotation_color_index !=
-                defaults.current_annotation_color_index) {
+            if (config.custom_annotation_color != defaults.custom_annotation_color) {
+                Add_mut_string(doc.get(), tools, "custom_color",
+                               To_hex_color(config.custom_annotation_color));
+            }
+            if (config.current_annotation_color_is_custom) {
+                Add_mut_string(doc.get(), tools, "current_color", "custom");
+            } else if (config.current_annotation_color_index !=
+                       defaults.current_annotation_color_index) {
                 (void)yyjson_mut_obj_add_int(doc.get(), tools, "current_color",
                                              config.current_annotation_color_index);
             }
