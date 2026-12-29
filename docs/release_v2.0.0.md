@@ -1,0 +1,25 @@
+Greenflame v2.0.0 is a major annotation UX release introducing post-placement annotation editing, a unified slim property pill, natural cubic spline lines and arrows, a DirectWrite system font picker, a custom color picker and undimmed screen eyedropper, and inline-expanding toolbar rails—while keeping existing `greenflame.json` configurations and CLI `--annotate` workflows backwards compatible.
+
+### Post-Placement Annotation Editing & Unified Property Pill
+
+- **Scoped annotation editing**: Select any committed Brush, Highlighter, Line/Arrow, Rectangle, Ellipse, Obfuscate, or Text annotation to edit its color, stroke or point size, highlighter opacity (`25/33/50/66/75%`), arrowheads (`None / End / Start / Both`), `Outlined <-> Filled` shape mode, `Blur <-> Pixelate` obfuscation mode, or font family in place. Selection edits are strictly scoped to the selected annotation and never mutate persisted creation defaults; consecutive mouse-wheel or `Ctrl+=` / `Ctrl+-` ticks coalesce into a single Undo step, and overlapping Obfuscate annotations rebuild reactively. Committed Bubble annotations remain move/delete-only.
+- **Unified slim property pill**: One `32 px` Paper & Ink pill handles both creation mode (docked outside the capture border on the dimmed margin) and selection edit mode (floating `10 px` above the selected annotation's marquee, left-anchored and session-locked during style changes, flipping below on clip or toolbar overlap, auto-docking on narrow `< 280 px` crops, and hiding during drags).
+- **Live Text editing**: While typing a new text draft or double-click re-editing existing text, the Text pill stays pinned overhead with live `B I U S` toggles alongside color, font family, and point-size controls.
+- **Classic DirectWrite font combo box**: Replaces the 4-slot font wheel hub inside the Text (and creation-mode Bubble) pill with a dropdown that opens away from the text, listing the 4 configured `tools.font.*` defaults above a divider and installed Windows fonts sorted A–Z with type-to-filter, scrolling, and live preview (`tools.text.font_family` and `tools.bubble.font_family`).
+
+### Natural Cubic Splines, Unified Line / Arrow & Inline Toolbar Rails
+
+- **Bendable lines and arrows (Magnetic Rail)**: Hold `Alt` over a selected line or arrow to preview a magnetic `+` insertion dot, then `Alt+drag` or double-click along the curve to insert interior bend points (`C2` natural cubic splines with centripetal knot spacing and arc-length arrowhead alignment). Drag circular bend handles to reshape, or right-click, `Alt+click`, or double-click a bend handle to remove it. CLI `--annotate` line/arrow entries also accept optional `control_points`.
+- **Direct endpoint arrowhead caps**: Selected lines and splines display clickable outward arrowhead cap badges aligned to each endpoint's tangent so either arrowhead can be toggled directly without `Start` vs. `End` ambiguity.
+- **Unified Line / Arrow tool & inline rails**: Consolidated Line and Arrow into a single tool (`L`, `A`, `Shift+A`, `Shift+L`, persisting `tools.line.arrow_start` and `tools.line.arrow_end`, with legacy `tools.arrow.size` read as a fallback) and folded Rectangle/Filled Rectangle (`R` / `Shift+R`, `tools.rect.filled`) and Ellipse/Filled Ellipse (`E` / `Shift+E`, `tools.ellipse.filled`) into inline-expanding translucent paper rails, reducing the collapsed toolbar to 8 annotation tools. CLI `--annotate` `"type": "line"` supports optional `arrow_start` and `arrow_end` booleans while keeping `"type": "arrow"` as an alias.
+
+### Custom Color Picker, Eyedropper & Color Selection
+
+- **In-overlay color picker & undimmed screen eyedropper**: Added a persisted 9th custom-color slot (`tools.custom_color`, default `#ff8000`; `tools.current_color: "custom"`) paired with an in-overlay Direct2D color picker (SV square, Hue bar, `Previous`/`New` swatches, editable `#RRGGBB` hex, switchable editable `RGB`/`HSL` fields) and an undimmed screen eyedropper sampling from the composited view with the 8x magnifier loupe. Both work in creation mode and strictly scoped on selected annotations or live text.
+- **Color-only radial wheel & pill swatch strip**: Right-click (off spline interior bend handles) or bare `Tab` opens the focused color-only radial wheel centered on the cursor (9-slot ring + curved Color Picker and Eyedropper outer tabs for standard tools; 6-slot ring for Highlighter; no font or opacity hubs). Clicking the pill's color dot toggles a pill-aligned single-row swatch strip (`1`–`9`, arrow keys, mouse-wheel). Both live-preview colors on selected annotations and live text drafts.
+
+### Changes & Compatibility
+
+- **Retired transient center size overlay**: Removed the numerical transient center size overlay in favor of the property pill's live size readout. Existing configs containing `ui.tool_size_overlay_duration_ms` are accepted silently on load and omitted on subsequent saves.
+
+**Full Changelog**: https://github.com/greenflamehq/greenflame/compare/v1.0.2...v2.0.0
