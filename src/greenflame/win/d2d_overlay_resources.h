@@ -392,6 +392,7 @@ struct D2DOverlayResources final {
         uint64_t annotations_generation = 0;
         uint64_t frozen_generation = 0;
         uint64_t selected_annotation_id = 0;
+        uint64_t selected_line_control_points_hash = 0;
         uint64_t wheel_colors_hash = 0;
         LiftedWindowView lifted_view = {};
         std::wstring transient_center_label_text = {};
@@ -406,6 +407,7 @@ struct D2DOverlayResources final {
         std::vector<core::TextRun> draft_text_runs = {};
         std::optional<size_t> wheel_selected_segment = std::nullopt;
         std::optional<size_t> wheel_hovered_segment = std::nullopt;
+        std::optional<size_t> highlighted_line_control_point_index = std::nullopt;
         size_t wheel_segment_count = 0;
         int vd_width = 0;
         int vd_height = 0;
@@ -422,6 +424,7 @@ struct D2DOverlayResources final {
         core::PointPx draft_text_origin = {};
         std::optional<core::RectPx> selected_annotation_bounds = std::nullopt;
         std::optional<core::RectPx> hovered_toolbar_bounds = std::nullopt;
+        std::optional<core::PointPx> line_rail_preview_px = std::nullopt;
         std::optional<core::SizePx> selection_size_override = std::nullopt;
         std::optional<int32_t> brush_cursor_preview_width_px = std::nullopt;
         std::optional<int32_t> square_cursor_preview_width_px = std::nullopt;

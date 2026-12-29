@@ -426,6 +426,14 @@ AnnotationController::Active_annotation_edit_handle() const noexcept {
     return active_edit_interaction_->Active_handle();
 }
 
+std::optional<size_t>
+AnnotationController::Active_line_control_point_index() const noexcept {
+    if (active_edit_interaction_ == nullptr) {
+        return std::nullopt;
+    }
+    return active_edit_interaction_->Active_control_point_index();
+}
+
 std::optional<AnnotationEditPreview>
 AnnotationController::Active_annotation_edit_preview() const noexcept {
     if (active_edit_interaction_ == nullptr) {
@@ -1245,6 +1253,125 @@ bool AnnotationController::Begin_annotation_edit(AnnotationEditTarget target,
     }
     active_edit_interaction_ = std::move(interaction);
     return true;
+}
+
+bool AnnotationController::Begin_line_control_point_insert(uint64_t annotation_id,
+                                                           size_t insert_index,
+                                                           PointPx initial_point,
+                                                           PointPx press_cursor) {
+    if (active_tool_.has_value() || Has_active_tool_gesture() ||
+        Has_active_edit_interaction()) {
+        return false;
+    }
+    std::optional<size_t> const index =
+        Index_of_annotation_id(document_.annotations, annotation_id);
+    if (!index.has_value()) {
+        return false;
+    }
+    if (!std::holds_alternative<LineAnnotation>(document_.annotations[*index].data)) {
+        return false;
+    }
+    std::unique_ptr<IAnnotationEditInteraction> interaction =
+        Create_line_control_point_insert_edit_interaction(
+            *index, document_.annotations[*index], insert_index, initial_point,
+            press_cursor);
+    if (interaction == nullptr) {
+        return false;
+    }
+    std::span<const AnnotationEditPreview> const previews = interaction->Previews();
+    if (previews.size() != 1) {
+        return false;
+    }
+    AnnotationSelection const selection = {annotation_id};
+    document_.selected_annotation_ids = Normalized_selection(selection);
+    document_.annotations[*index] = previews.front().annotation_after;
+    active_edit_interaction_ = std::move(interaction);
+    return true;
+}
+
+bool AnnotationController::Commit_single_annotation_mutation(
+    UndoStack &undo_stack, size_t index, Annotation annotation_after,
+    std::string_view description) {
+    obfuscate_rebuild_failed_ = false;
+    if (index >= document_.annotations.size()) {
+        return false;
+    }
+    Annotation annotation_before = document_.annotations[index];
+    if (annotation_before == annotation_after) {
+        return false;
+    }
+    AnnotationSelection const selection = {annotation_before.id};
+    bool const has_obfuscates =
+        std::ranges::any_of(document_.annotations, [](Annotation const &entry) {
+            return Is_obfuscate_annotation(entry);
+        });
+    std::vector<std::unique_ptr<ICommand>> reactive_commands = {};
+    if (has_obfuscates) {
+        std::vector<Annotation> after_annotations = document_.annotations;
+        after_annotations[index] = annotation_after;
+        std::optional<std::vector<std::unique_ptr<ICommand>>> rebuilt =
+            Build_reactive_obfuscate_update_commands(document_.annotations,
+                                                     std::move(after_annotations),
+                                                     selection, selection);
+        if (!rebuilt.has_value()) {
+            obfuscate_rebuild_failed_ = true;
+            return false;
+        }
+        reactive_commands = std::move(*rebuilt);
+    }
+    auto cmd = std::make_unique<UpdateAnnotationCommand>(
+        this, index, std::move(annotation_before), std::move(annotation_after),
+        selection, selection, description);
+    Push_annotation_command(undo_stack, std::move(cmd), std::move(reactive_commands));
+    return true;
+}
+
+bool AnnotationController::Insert_line_control_point(UndoStack &undo_stack,
+                                                     uint64_t annotation_id,
+                                                     size_t insert_index,
+                                                     PointPx point) {
+    obfuscate_rebuild_failed_ = false;
+    if (active_tool_.has_value() || Has_active_gesture()) {
+        return false;
+    }
+    std::optional<size_t> const index =
+        Index_of_annotation_id(document_.annotations, annotation_id);
+    if (!index.has_value()) {
+        return false;
+    }
+    Annotation annotation_after = document_.annotations[*index];
+    LineAnnotation *const line = std::get_if<LineAnnotation>(&annotation_after.data);
+    if (line == nullptr) {
+        return false;
+    }
+    size_t const clamped = std::min(insert_index, line->control_points.size());
+    line->control_points.insert(
+        line->control_points.begin() + static_cast<std::ptrdiff_t>(clamped), point);
+    return Commit_single_annotation_mutation(
+        undo_stack, *index, std::move(annotation_after), "Insert spline control point");
+}
+
+bool AnnotationController::Remove_line_control_point(UndoStack &undo_stack,
+                                                     uint64_t annotation_id,
+                                                     size_t control_point_index) {
+    obfuscate_rebuild_failed_ = false;
+    if (active_tool_.has_value() || Has_active_gesture()) {
+        return false;
+    }
+    std::optional<size_t> const index =
+        Index_of_annotation_id(document_.annotations, annotation_id);
+    if (!index.has_value()) {
+        return false;
+    }
+    Annotation annotation_after = document_.annotations[*index];
+    LineAnnotation *const line = std::get_if<LineAnnotation>(&annotation_after.data);
+    if (line == nullptr || control_point_index >= line->control_points.size()) {
+        return false;
+    }
+    line->control_points.erase(line->control_points.begin() +
+                               static_cast<std::ptrdiff_t>(control_point_index));
+    return Commit_single_annotation_mutation(
+        undo_stack, *index, std::move(annotation_after), "Remove spline control point");
 }
 
 AnnotationSelection AnnotationController::Normalized_selection(

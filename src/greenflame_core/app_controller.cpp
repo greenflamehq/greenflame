@@ -508,6 +508,8 @@ core::OverlayHelpContent AppController::Build_overlay_help_content() const {
         {L"Ctrl + Z", L"Undo last region or annotation change"},
         {L"Ctrl + Shift + Z", L"Redo last undone change"},
         {L"Ctrl + K", L"Show or hide the captured cursor in this screenshot"},
+        {L"Alt + Drag / Dbl-Click", L"Add spline bend point on selected line"},
+        {L"R-Click / Alt+Click", L"Remove spline bend point on selected line"},
     };
     content.sections.push_back(std::move(edit));
 

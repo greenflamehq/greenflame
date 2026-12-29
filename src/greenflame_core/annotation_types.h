@@ -96,12 +96,17 @@ Next_line_arrow_mode(LineArrowMode mode) noexcept {
 struct LineAnnotation final {
     PointPx start = {};
     PointPx end = {};
+    std::vector<PointPx> control_points = {};
     StrokeStyle style = {};
     bool arrow_start = false;
     bool arrow_end = false;
 
     [[nodiscard]] constexpr bool Has_arrow_head() const noexcept {
         return arrow_start || arrow_end;
+    }
+
+    [[nodiscard]] constexpr bool Is_spline() const noexcept {
+        return !control_points.empty();
     }
 
     constexpr bool operator==(LineAnnotation const &) const noexcept = default;
@@ -151,6 +156,7 @@ inline constexpr int32_t kAnnotationHandleHaloSizePx = 1;
 inline constexpr int32_t kAnnotationHandleOuterSizePx =
     kAnnotationHandleBodySizePx + (kAnnotationHandleHaloSizePx * 2);
 inline constexpr int32_t kAnnotationHandleHitSizePx = 11;
+inline constexpr int32_t kSplineRailPreviewOuterRadiusPx = 12;
 
 struct Annotation final {
     uint64_t id = 0;

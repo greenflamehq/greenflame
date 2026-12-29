@@ -1,5 +1,6 @@
 #include "greenflame_core/overlay_controller.h"
 
+#include "greenflame_core/line_spline.h"
 #include "greenflame_core/profiling.h"
 #include "greenflame_core/snap_edge_builder.h"
 #include "greenflame_core/snap_to_edges.h"
@@ -113,6 +114,7 @@ void OverlaySessionData::Reset_for_session() {
 void OverlayController::Reset_for_session(std::vector<MonitorWithBounds> monitors) {
     state_.Reset_for_session();
     last_pointer_mods_ = {};
+    Clear_line_hover_state();
     last_history_step_changed_annotations_ = false;
     undo_stack_.Clear();
     undo_stack_.Set_undo_limit(kDefaultOverlayUndoLimit);
@@ -253,6 +255,7 @@ bool OverlayController::Step_history(bool redo) {
         annotations_changed) {
         (void)annotation_controller_.Recompute_obfuscates_changed_since(before);
     }
+    Clear_line_hover_state();
     return true;
 }
 
@@ -260,26 +263,33 @@ OverlayAction OverlayController::On_annotation_tool_hotkey(wchar_t hotkey, bool 
     if (state_.final_selection.Is_empty() || Is_manipulating()) {
         return OverlayAction::None;
     }
-    return annotation_controller_.Toggle_tool_by_hotkey(hotkey, shift)
-               ? OverlayAction::Repaint
-               : OverlayAction::None;
+    if (annotation_controller_.Toggle_tool_by_hotkey(hotkey, shift)) {
+        Clear_line_hover_state();
+        return OverlayAction::Repaint;
+    }
+    return OverlayAction::None;
 }
 
 OverlayAction OverlayController::On_select_annotation_tool(AnnotationToolId id) {
     if (state_.final_selection.Is_empty() || Is_manipulating()) {
         return OverlayAction::None;
     }
-    return annotation_controller_.Toggle_tool(id) ? OverlayAction::Repaint
-                                                  : OverlayAction::None;
+    if (annotation_controller_.Toggle_tool(id)) {
+        Clear_line_hover_state();
+        return OverlayAction::Repaint;
+    }
+    return OverlayAction::None;
 }
 
 OverlayAction OverlayController::On_select_line_arrow_preset(LineArrowMode mode) {
     if (state_.final_selection.Is_empty() || Is_manipulating()) {
         return OverlayAction::None;
     }
-    return annotation_controller_.Select_line_arrow_preset(mode)
-               ? OverlayAction::Repaint
-               : OverlayAction::None;
+    if (annotation_controller_.Select_line_arrow_preset(mode)) {
+        Clear_line_hover_state();
+        return OverlayAction::Repaint;
+    }
+    return OverlayAction::None;
 }
 
 LineArrowMode OverlayController::Line_arrow_mode() const noexcept {
@@ -297,6 +307,7 @@ OverlayAction OverlayController::On_delete_selected_annotation() {
     if (Is_manipulating()) {
         return OverlayAction::None;
     }
+    Clear_line_hover_state();
     if (annotation_controller_.Delete_selected_annotation(undo_stack_)) {
         return OverlayAction::InvalidateFrozenCache;
     }
@@ -454,12 +465,84 @@ OverlayAction OverlayController::On_primary_double_press(PointPx cursor_client) 
         return OverlayAction::None;
     }
     Annotation const *const ann = annotation_controller_.Selected_annotation();
-    if (ann == nullptr || !std::holds_alternative<TextAnnotation>(ann->data)) {
+    if (ann == nullptr) {
         return OverlayAction::None;
     }
-    return annotation_controller_.Begin_text_edit_on_annotation(ann->id, cursor_client)
-               ? OverlayAction::InvalidateFrozenCache
-               : OverlayAction::None;
+    if (std::holds_alternative<TextAnnotation>(ann->data)) {
+        return annotation_controller_.Begin_text_edit_on_annotation(ann->id,
+                                                                    cursor_client)
+                   ? OverlayAction::InvalidateFrozenCache
+                   : OverlayAction::None;
+    }
+    if (LineAnnotation const *const line = std::get_if<LineAnnotation>(&ann->data);
+        line != nullptr) {
+        if (Restricts_annotation_edits_to_visible_selection() &&
+            !state_.final_selection.Contains(cursor_client)) {
+            return OverlayAction::None;
+        }
+        std::optional<AnnotationEditTarget> const handle_target =
+            annotation_controller_.Selected_annotation_edit_target_at(cursor_client);
+        if (handle_target.has_value()) {
+            if (handle_target->kind ==
+                AnnotationEditTargetKind::LineControlPointHandle) {
+                Clear_line_hover_state();
+                if (annotation_controller_.Remove_line_control_point(
+                        undo_stack_, ann->id, handle_target->control_point_index)) {
+                    return OverlayAction::InvalidateFrozenCache;
+                }
+                return annotation_controller_.Obfuscate_rebuild_failed()
+                           ? OverlayAction::FailClose
+                           : OverlayAction::None;
+            }
+            if (handle_target->kind == AnnotationEditTargetKind::LineStartHandle ||
+                handle_target->kind == AnnotationEditTargetKind::LineEndHandle) {
+                return OverlayAction::None;
+            }
+        }
+        if (std::optional<LineSplineProjection> const proj =
+                Hit_test_line_spline_rail(*line, cursor_client);
+            proj.has_value()) {
+            Clear_line_hover_state();
+            PointPx const point =
+                Clamp_annotation_cursor_to_visible_selection(proj->projected_point);
+            if (annotation_controller_.Insert_line_control_point(
+                    undo_stack_, ann->id, proj->segment_index, point)) {
+                return OverlayAction::InvalidateFrozenCache;
+            }
+            return annotation_controller_.Obfuscate_rebuild_failed()
+                       ? OverlayAction::FailClose
+                       : OverlayAction::None;
+        }
+    }
+    return OverlayAction::None;
+}
+
+OverlayAction OverlayController::On_secondary_press(PointPx cursor_client) {
+    if (state_.final_selection.Is_empty() || Is_manipulating() ||
+        annotation_controller_.Has_active_text_edit() ||
+        annotation_controller_.Active_tool().has_value()) {
+        return OverlayAction::None;
+    }
+    if (annotation_controller_.Selected_annotation_count() != 1) {
+        return OverlayAction::None;
+    }
+    Annotation const *const ann = annotation_controller_.Selected_annotation();
+    if (ann == nullptr || !std::holds_alternative<LineAnnotation>(ann->data)) {
+        return OverlayAction::None;
+    }
+    std::optional<AnnotationEditTarget> const handle_target =
+        annotation_controller_.Selected_annotation_edit_target_at(cursor_client);
+    if (!handle_target.has_value() ||
+        handle_target->kind != AnnotationEditTargetKind::LineControlPointHandle) {
+        return OverlayAction::None;
+    }
+    Clear_line_hover_state();
+    if (annotation_controller_.Remove_line_control_point(
+            undo_stack_, ann->id, handle_target->control_point_index)) {
+        return OverlayAction::InvalidateFrozenCache;
+    }
+    return annotation_controller_.Obfuscate_rebuild_failed() ? OverlayAction::FailClose
+                                                             : OverlayAction::None;
 }
 
 std::optional<uint64_t> OverlayController::Editing_annotation_id() const noexcept {
@@ -482,6 +565,70 @@ bool OverlayController::Has_active_annotation_edit() const noexcept {
 std::optional<AnnotationEditHandleKind>
 OverlayController::Active_annotation_edit_handle() const noexcept {
     return annotation_controller_.Active_annotation_edit_handle();
+}
+
+std::optional<size_t>
+OverlayController::Highlighted_line_control_point_index() const noexcept {
+    if (std::optional<size_t> const active =
+            annotation_controller_.Active_line_control_point_index();
+        active.has_value()) {
+        return active;
+    }
+    return hovered_line_control_point_index_;
+}
+
+void OverlayController::Clear_line_hover_state() noexcept {
+    line_rail_preview_px_ = std::nullopt;
+    hovered_line_control_point_index_ = std::nullopt;
+}
+
+void OverlayController::Update_line_hover_state(OverlayModifierState mods,
+                                                PointPx cursor_client) noexcept {
+    line_rail_preview_px_ = std::nullopt;
+    hovered_line_control_point_index_ = std::nullopt;
+
+    if (state_.final_selection.Is_empty() || Is_manipulating() ||
+        annotation_controller_.Has_active_text_edit() ||
+        annotation_controller_.Active_tool().has_value()) {
+        return;
+    }
+    if (Restricts_annotation_edits_to_visible_selection() &&
+        !state_.final_selection.Contains(cursor_client)) {
+        return;
+    }
+    if (annotation_controller_.Selected_annotation_count() != 1) {
+        return;
+    }
+    Annotation const *const ann = annotation_controller_.Selected_annotation();
+    LineAnnotation const *const line =
+        ann != nullptr ? std::get_if<LineAnnotation>(&ann->data) : nullptr;
+    if (line == nullptr) {
+        return;
+    }
+
+    std::optional<AnnotationEditTarget> const handle_target =
+        annotation_controller_.Selected_annotation_edit_target_at(cursor_client);
+    if (handle_target.has_value()) {
+        if (handle_target->kind == AnnotationEditTargetKind::LineControlPointHandle) {
+            hovered_line_control_point_index_ = handle_target->control_point_index;
+            return;
+        }
+        if (handle_target->kind == AnnotationEditTargetKind::LineStartHandle ||
+            handle_target->kind == AnnotationEditTargetKind::LineEndHandle) {
+            return;
+        }
+    }
+
+    // Option B (Magnetic Rail): show '+' preview dot along the selected curve while
+    // pure Alt is held.
+    if (mods.alt && !mods.ctrl && !mods.shift) {
+        if (std::optional<LineSplineProjection> const proj =
+                Hit_test_line_spline_rail(*line, cursor_client);
+            proj.has_value()) {
+            line_rail_preview_px_ =
+                Clamp_annotation_cursor_to_visible_selection(proj->projected_point);
+        }
+    }
 }
 
 std::vector<size_t> OverlayController::Active_obfuscate_preview_indices() const {
@@ -715,6 +862,7 @@ OverlayAction OverlayController::On_modifier_changed(
 }
 
 OverlayAction OverlayController::On_cancel() {
+    Clear_line_hover_state();
     if (state_.annotation_selection_pending) {
         state_.annotation_selection_pending = false;
         state_.annotation_selection_dragging = false;
@@ -921,6 +1069,7 @@ OverlayAction OverlayController::On_primary_press(
         }
 
         if (mods.ctrl) {
+            Clear_line_hover_state();
             state_.annotation_selection_pending = true;
             state_.annotation_selection_dragging = false;
             state_.annotation_selection_start_px = cursor_client;
@@ -931,6 +1080,60 @@ OverlayAction OverlayController::On_primary_press(
             return OverlayAction::Repaint;
         }
 
+        // Option B (Magnetic Rail): with pure Alt held on a single selected line/arrow,
+        // Alt+click an interior bend point to remove it, or Alt+drag anywhere along the
+        // curve to insert and immediately drag a new control point in one gesture.
+        if (mods.alt && !mods.shift &&
+            annotation_controller_.Selected_annotation_count() == 1) {
+            Annotation const *const sel_ann =
+                annotation_controller_.Selected_annotation();
+            if (LineAnnotation const *const sel_line =
+                    sel_ann != nullptr ? std::get_if<LineAnnotation>(&sel_ann->data)
+                                       : nullptr;
+                sel_line != nullptr &&
+                (!restrict_annotation_edits ||
+                 state_.final_selection.Contains(cursor_client))) {
+                std::optional<AnnotationEditTarget> const handle_target =
+                    annotation_controller_.Selected_annotation_edit_target_at(
+                        cursor_client);
+                if (handle_target.has_value() &&
+                    handle_target->kind ==
+                        AnnotationEditTargetKind::LineControlPointHandle) {
+                    Clear_line_hover_state();
+                    if (annotation_controller_.Remove_line_control_point(
+                            undo_stack_, sel_ann->id,
+                            handle_target->control_point_index)) {
+                        return OverlayAction::InvalidateFrozenCache;
+                    }
+                    return annotation_controller_.Obfuscate_rebuild_failed()
+                               ? OverlayAction::FailClose
+                               : OverlayAction::None;
+                }
+                bool const hit_endpoint =
+                    handle_target.has_value() &&
+                    (handle_target->kind == AnnotationEditTargetKind::LineStartHandle ||
+                     handle_target->kind == AnnotationEditTargetKind::LineEndHandle);
+                if (!hit_endpoint) {
+                    if (std::optional<LineSplineProjection> const proj =
+                            Hit_test_line_spline_rail(*sel_line, cursor_client);
+                        proj.has_value()) {
+                        Clear_line_hover_state();
+                        PointPx const initial_point =
+                            Clamp_annotation_cursor_to_visible_selection(
+                                proj->projected_point);
+                        PointPx const clamped_press =
+                            Clamp_annotation_cursor_to_visible_selection(cursor_client);
+                        return annotation_controller_.Begin_line_control_point_insert(
+                                   sel_ann->id, proj->segment_index, initial_point,
+                                   clamped_press)
+                                   ? OverlayAction::Repaint
+                                   : OverlayAction::None;
+                    }
+                }
+            }
+        }
+
+        Clear_line_hover_state();
         if (std::optional<AnnotationEditTarget> const target =
                 annotation_controller_.Annotation_edit_target_at(cursor_client);
             target.has_value()) {
@@ -983,9 +1186,10 @@ OverlayAction OverlayController::On_pointer_move(
     // Every field below that paint reads and this function (or
     // Apply_modifier_preview) writes. Keep in step with the branches.
     auto const drawn_state = [this] {
-        return std::tuple(
-            Selection_state(), state_.live_rect, state_.annotation_selection_live_rect,
-            state_.annotation_selection_dragging, state_.modifier_preview);
+        return std::tuple(Selection_state(), state_.live_rect,
+                          state_.annotation_selection_live_rect,
+                          state_.annotation_selection_dragging, state_.modifier_preview,
+                          line_rail_preview_px_, hovered_line_control_point_index_);
     };
     auto const drawn_before = drawn_state();
     bool const mods_changed = mods != last_pointer_mods_;
@@ -1073,6 +1277,7 @@ OverlayAction OverlayController::On_pointer_move(
         Apply_modifier_preview(mods, cursor_screen, window_rect_screen,
                                virtual_desktop_bounds, monitor_index_under_cursor,
                                origin_x, origin_y);
+        Update_line_hover_state(mods, cursor_client);
     }
 
     return (annotation_changed || mods_changed || drawn_state() != drawn_before)

@@ -355,6 +355,8 @@ add_library(greenflame_core STATIC
     src/greenflame_core/mouse_move_history.h
     src/greenflame_core/line_annotation_tool.cpp
     src/greenflame_core/line_annotation_tool.h
+    src/greenflame_core/line_spline.cpp
+    src/greenflame_core/line_spline.h
     src/greenflame_core/obfuscate_annotation_tool.cpp
     src/greenflame_core/obfuscate_annotation_tool.h
     src/greenflame_core/ellipse_annotation_tool.cpp

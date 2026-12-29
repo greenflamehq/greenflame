@@ -3446,3 +3446,155 @@ TEST(overlay_controller,
     EXPECT_EQ(Flatten_text(std::get<TextAnnotation>(c.Annotations()[0].data).runs),
               L"hello");
 }
+
+TEST(overlay_controller, LineSplineMagneticRail_AltHoverAltDragCancelRemoveAndUndo) {
+    constexpr int32_t line_start_x = 140;
+    constexpr int32_t line_end_x = 460;
+    constexpr int32_t line_y = 260;
+    constexpr int32_t mid_x = 300;
+    constexpr int32_t bent_y = 180;
+    constexpr int32_t second_x = 380;
+    constexpr int32_t second_y = 210;
+
+    auto c = Make_controller();
+    Select_default_region(c);
+
+    // Draw a straight arrow (A) and disarm back to default select mode.
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'A'), OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {line_start_x, line_y}), OverlayAction::Repaint);
+    (void)Move(c, {line_end_x, line_y});
+    ASSERT_EQ(Release(c, {line_end_x, line_y}), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'A'), OverlayAction::Repaint);
+    ASSERT_EQ(c.Annotations().size(), 1u);
+
+    // Select the arrow.
+    Select_annotation_at(c, {mid_x, line_y});
+    ASSERT_EQ(c.Selected_annotation_count(), 1u);
+
+    // Hovering without Alt shows no rail preview.
+    (void)Move(c, {mid_x, line_y});
+    EXPECT_EQ(c.Line_rail_preview_point(), std::nullopt);
+
+    // Holding pure Alt over the line shows the Magnetic Rail '+' preview snapped on it.
+    OverlayModifierState alt_mods{};
+    alt_mods.alt = true;
+    EXPECT_EQ(Move(c, {mid_x, line_y + 3}, alt_mods), OverlayAction::Repaint);
+    EXPECT_EQ(c.Line_rail_preview_point(), (std::optional<PointPx>{{mid_x, line_y}}));
+
+    // Ctrl+Alt does not trigger the rail preview.
+    OverlayModifierState ctrl_alt_mods{};
+    ctrl_alt_mods.ctrl = true;
+    ctrl_alt_mods.alt = true;
+    EXPECT_EQ(Move(c, {mid_x, line_y}, ctrl_alt_mods), OverlayAction::Repaint);
+    EXPECT_EQ(c.Line_rail_preview_point(), std::nullopt);
+
+    // Alt+drag inserts and bends a control point in one atomic undo step.
+    ASSERT_EQ(Press(c, {mid_x, line_y + 2}, alt_mods), OverlayAction::Repaint);
+    EXPECT_TRUE(c.Has_active_annotation_edit());
+    EXPECT_EQ(c.Highlighted_line_control_point_index(), std::optional<size_t>{0u});
+    (void)Move(c, {mid_x, bent_y}, alt_mods);
+    ASSERT_EQ(Release(c, {mid_x, bent_y}, alt_mods),
+              OverlayAction::InvalidateFrozenCache);
+    {
+        auto const &line = std::get<LineAnnotation>(c.Annotations()[0].data);
+        EXPECT_TRUE(line.Is_spline());
+        ASSERT_EQ(line.control_points.size(), 1u);
+        EXPECT_EQ(line.control_points[0], (PointPx{mid_x, bent_y}));
+    }
+
+    // Starting an Alt+drag insert and pressing Esc cancels cleanly without leaving a
+    // stray control point.
+    ASSERT_EQ(Press(c, {second_x, second_y}, alt_mods), OverlayAction::Repaint);
+    (void)Move(c, {second_x, second_y - 40}, alt_mods);
+    EXPECT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).control_points.size(),
+              2u);
+    EXPECT_EQ(c.On_cancel(), OverlayAction::Repaint);
+    EXPECT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).control_points.size(),
+              1u);
+
+    // Double-click along the curve inserts a second control point without Alt.
+    EXPECT_EQ(c.On_primary_double_press({second_x, second_y}),
+              OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).control_points.size(),
+              2u);
+    PointPx const second_pt =
+        std::get<LineAnnotation>(c.Annotations()[0].data).control_points[1];
+
+    // Right-click on the second interior control point removes it.
+    EXPECT_EQ(c.On_secondary_press(second_pt), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).control_points.size(),
+              1u);
+
+    // Hovering the remaining control point highlights it; Alt+click removes it,
+    // reverting back to a straight line.
+    EXPECT_EQ(Move(c, {mid_x, bent_y}), OverlayAction::Repaint);
+    EXPECT_EQ(c.Highlighted_line_control_point_index(), std::optional<size_t>{0u});
+    EXPECT_EQ(Press(c, {mid_x, bent_y}, alt_mods),
+              OverlayAction::InvalidateFrozenCache);
+    EXPECT_FALSE(std::get<LineAnnotation>(c.Annotations()[0].data).Is_spline());
+
+    // Undo restores the removed point; Delete still deletes the whole annotation.
+    ASSERT_TRUE(c.Undo());
+    EXPECT_TRUE(std::get<LineAnnotation>(c.Annotations()[0].data).Is_spline());
+    EXPECT_EQ(c.On_delete_selected_annotation(), OverlayAction::InvalidateFrozenCache);
+    EXPECT_TRUE(c.Annotations().empty());
+}
+
+TEST(overlay_controller,
+     LineSplineMagneticRail_CtrlClickStillTogglesSelectionAndNeverAddsPoint) {
+    constexpr int32_t start_x = 150;
+    constexpr int32_t end_x = 450;
+    constexpr int32_t line_y = 240;
+    constexpr int32_t mid_x = 300;
+
+    auto c = Make_controller();
+    Select_default_region(c);
+
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'L'), OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {start_x, line_y}), OverlayAction::Repaint);
+    (void)Move(c, {end_x, line_y});
+    ASSERT_EQ(Release(c, {end_x, line_y}), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'L'), OverlayAction::Repaint);
+
+    Select_annotation_at(c, {mid_x, line_y});
+    ASSERT_EQ(c.Selected_annotation_count(), 1u);
+
+    OverlayModifierState ctrl_mods{};
+    ctrl_mods.ctrl = true;
+    ASSERT_EQ(Press(c, {mid_x, line_y}, ctrl_mods), OverlayAction::Repaint);
+    EXPECT_EQ(Release(c, {mid_x, line_y}, ctrl_mods), OverlayAction::Repaint);
+    EXPECT_EQ(c.Selected_annotation_count(), 0u);
+    EXPECT_FALSE(std::get<LineAnnotation>(c.Annotations()[0].data).Is_spline());
+}
+
+TEST(overlay_controller, LineSplineMagneticRail_DoubleClickOnControlPointRemovesIt) {
+    constexpr int32_t start_x = 140;
+    constexpr int32_t end_x = 460;
+    constexpr int32_t line_y = 260;
+    constexpr int32_t mid_x = 300;
+
+    auto c = Make_controller();
+    Select_default_region(c);
+
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'A'), OverlayAction::Repaint);
+    ASSERT_EQ(Press(c, {start_x, line_y}), OverlayAction::Repaint);
+    (void)Move(c, {end_x, line_y});
+    ASSERT_EQ(Release(c, {end_x, line_y}), OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(c.On_annotation_tool_hotkey(L'A'), OverlayAction::Repaint);
+
+    Select_annotation_at(c, {mid_x, line_y});
+    ASSERT_EQ(c.On_primary_double_press({mid_x, line_y}),
+              OverlayAction::InvalidateFrozenCache);
+    ASSERT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).control_points.size(),
+              1u);
+
+    // Double-clicking an endpoint does not insert a duplicate point.
+    EXPECT_EQ(c.On_primary_double_press({start_x, line_y}), OverlayAction::None);
+    EXPECT_EQ(std::get<LineAnnotation>(c.Annotations()[0].data).control_points.size(),
+              1u);
+
+    // Double-clicking the interior bend point removes it.
+    EXPECT_EQ(c.On_primary_double_press({mid_x, line_y}),
+              OverlayAction::InvalidateFrozenCache);
+    EXPECT_FALSE(std::get<LineAnnotation>(c.Annotations()[0].data).Is_spline());
+}

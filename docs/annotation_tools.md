@@ -49,7 +49,16 @@ The annotation system applies only to the interactive overlay flow.
   - when multiple annotations are selected, dragging anywhere inside the union
     selection box moves the whole group
   - if exactly one selected annotation is a line, drag either endpoint handle to
-    edit it
+    edit it, or convert it into a natural cubic spline via Magnetic Rail:
+    - hold `Alt` while hovering the selected line/arrow curve to show a magnetic
+      `+` preview dot along the curve; `Alt+drag` inserts and drags a new interior
+      bend point in one gesture
+    - `Double-click` anywhere along the selected line/arrow curve also inserts a
+      bend point without holding `Alt`
+    - drag any circular interior bend handle to reshape the spline; arrowheads
+      automatically align to the curve's arc-length chord at each end
+    - `Right-click`, `Alt+click`, or `Double-click` an interior bend handle to
+      remove it (removing the last interior bend point reverts to a straight line)
   - click and drag empty space inside the selection to move the selection
   - clicking empty space outside the selection clears the selected annotation
     selection
@@ -206,8 +215,9 @@ The annotation system applies only to the interactive overlay flow.
 - Rectangle, ellipse, and obfuscate selection frames sit 1 px outside the visible
   shape or stamp so the marquee does not cover content pixels.
 - When exactly one annotation is selected:
-  - line and arrow selections show 5 px hollow endpoint handles with a 1 px white
-    inner and outer halo
+  - line and arrow selections show 10 px hollow square endpoint handles with a 1 px
+    white inner and outer halo, plus 10 px circular handles for any interior spline
+    control points (highlighted in green when hovered or dragged)
   - straight two-point highlighter selections show the same endpoint handles
   - rectangle, ellipse, and obfuscate selections show eight resize handles when
     space permits; corner handles take precedence over side handles when the bounds
@@ -302,12 +312,16 @@ without pushing per-tool logic into the Win32 layer.
   - committed raster coverage is built only when the stroke is finalized
 
 - `LineAnnotation`
-  - start/end points in physical pixels
+  - start/end points and optional interior `control_points` in physical pixels
+  - empty `control_points` renders as a classic straight line; non-empty
+    `control_points` renders as a $C^2$ natural cubic spline with centripetal knot
+    spacing (`line_spline.*`), analytically converted to Direct2D cubic Bézier
+    segments
   - stroke style
   - optional filled arrowheads at either or both endpoints (`arrow_start`,
-    `arrow_end`), with short double-headed lines clamping each head length to half
-    the segment length so the two bases never overlap
-  - cached raster coverage with square end caps
+    `arrow_end`), aligned along the curve's arc-length chord over `head_length`
+    with short double-headed lines/splines clamping each head length to half the
+    total length so the two bases never overlap
   - committed on mouse-up, then becomes undoable
 
 - `RectangleAnnotation`

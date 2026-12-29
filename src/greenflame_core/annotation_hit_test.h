@@ -33,6 +33,9 @@ Index_of_topmost_annotation_at(std::span<const Annotation> annotations,
 Index_of_annotation_id(std::span<const Annotation> annotations, uint64_t id) noexcept;
 [[nodiscard]] std::optional<AnnotationLineEndpoint>
 Hit_test_line_endpoint_handles(PointPx start, PointPx end, PointPx cursor) noexcept;
+[[nodiscard]] std::optional<size_t>
+Hit_test_line_control_point_handles(LineAnnotation const &line,
+                                    PointPx cursor) noexcept;
 [[nodiscard]] RectPx Rectangle_outer_bounds_from_corners(PointPx a, PointPx b) noexcept;
 [[nodiscard]] PointPx Rectangle_resize_handle_center(RectPx outer_bounds,
                                                      SelectionHandle handle) noexcept;

@@ -55,6 +55,7 @@ struct D2DPaintInput {
     std::span<const COLORREF> selection_wheel_colors = {};
     std::optional<size_t> selection_wheel_selected_segment = std::nullopt;
     std::optional<size_t> selection_wheel_hovered_segment = std::nullopt;
+    std::optional<size_t> highlighted_line_control_point_index = std::nullopt;
     std::optional<core::SizePx> selection_size_override = std::nullopt;
     std::wstring_view text_wheel_hub_font_family = {};
     std::vector<core::RectPx> draft_text_selection_rects = {};
@@ -71,6 +72,7 @@ struct D2DPaintInput {
     // Ring layout for clamped-nav wheels: the last segment is a phantom (not drawn).
     float selection_wheel_ring_angle_offset = 0.0f;
     core::PointPx cursor_client_px = {};
+    std::optional<core::PointPx> line_rail_preview_px = std::nullopt;
     std::optional<core::PointPx> selection_drag_corner_guide_px = std::nullopt;
     std::optional<int32_t> brush_cursor_preview_width_px = std::nullopt;
     std::optional<int32_t> square_cursor_preview_width_px = std::nullopt;

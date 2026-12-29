@@ -73,6 +73,7 @@ Rectangle_handle_from_target_kind(AnnotationEditTargetKind kind) noexcept {
     case AnnotationEditTargetKind::SelectionBody:
     case AnnotationEditTargetKind::LineStartHandle:
     case AnnotationEditTargetKind::LineEndHandle:
+    case AnnotationEditTargetKind::LineControlPointHandle:
     case AnnotationEditTargetKind::FreehandStrokeStartHandle:
     case AnnotationEditTargetKind::FreehandStrokeEndHandle:
         return std::nullopt;
@@ -256,6 +257,133 @@ class LineEndpointEditInteraction final : public EndpointEditInteractionBase {
         }
         return true;
     }
+};
+
+class LineControlPointEditInteraction final : public EndpointEditInteractionBase {
+  public:
+    LineControlPointEditInteraction(uint64_t annotation_id, size_t index,
+                                    Annotation annotation_before,
+                                    size_t control_point_index)
+        : EndpointEditInteractionBase(
+              annotation_id, index, std::move(annotation_before),
+              AnnotationEditHandleKind::LineControlPoint, "Edit spline control point"),
+          control_point_index_(control_point_index) {}
+
+    [[nodiscard]] std::optional<size_t>
+    Active_control_point_index() const noexcept override {
+        return control_point_index_;
+    }
+
+  protected:
+    [[nodiscard]] bool Move_endpoint(Annotation &edited,
+                                     AnnotationEditHandleKind /*handle*/,
+                                     PointPx cursor) override {
+        LineAnnotation *const line = std::get_if<LineAnnotation>(&edited.data);
+        if (line == nullptr || control_point_index_ >= line->control_points.size()) {
+            return false;
+        }
+        line->control_points[control_point_index_] = cursor;
+        return true;
+    }
+
+  private:
+    size_t control_point_index_ = 0;
+};
+
+class LineControlPointInsertEditInteraction final : public IAnnotationEditInteraction {
+  public:
+    LineControlPointInsertEditInteraction(size_t index, Annotation annotation_before,
+                                          size_t insert_index, PointPx initial_point,
+                                          PointPx press_cursor)
+        : annotation_id_(annotation_before.id),
+          preview_{index, std::move(annotation_before), {}},
+          insert_index_(insert_index), press_cursor_(press_cursor) {
+        preview_.annotation_after = preview_.annotation_before;
+        if (LineAnnotation *const line =
+                std::get_if<LineAnnotation>(&preview_.annotation_after.data);
+            line != nullptr) {
+            size_t const clamped = std::min(insert_index_, line->control_points.size());
+            insert_index_ = clamped;
+            line->control_points.insert(line->control_points.begin() +
+                                            static_cast<std::ptrdiff_t>(clamped),
+                                        initial_point);
+        }
+    }
+
+    [[nodiscard]] bool Update(IAnnotationEditInteractionHost &host,
+                              PointPx cursor) override {
+        Annotation const *const current = host.Annotation_at(preview_.index);
+        if (current == nullptr || current->id != annotation_id_) {
+            return false;
+        }
+        if (!drag_moved_ && cursor == press_cursor_) {
+            return false;
+        }
+        drag_moved_ = true;
+        Annotation edited = preview_.annotation_before;
+        LineAnnotation *const line = std::get_if<LineAnnotation>(&edited.data);
+        if (line == nullptr || insert_index_ > line->control_points.size()) {
+            return false;
+        }
+        line->control_points.insert(line->control_points.begin() +
+                                        static_cast<std::ptrdiff_t>(insert_index_),
+                                    cursor);
+        if (*current == edited) {
+            return false;
+        }
+        preview_.annotation_after = edited;
+        std::array<uint64_t, 1> const selection = {annotation_id_};
+        host.Update_annotation_at(preview_.index, std::move(edited), selection);
+        return true;
+    }
+
+    [[nodiscard]] std::optional<AnnotationEditCommandData> Commit() noexcept override {
+        if (preview_.annotation_after == preview_.annotation_before) {
+            return std::nullopt;
+        }
+        return AnnotationEditCommandData{
+            .index = preview_.index,
+            .annotation_before = preview_.annotation_before,
+            .annotation_after = preview_.annotation_after,
+            .selection_before = {annotation_id_},
+            .selection_after = {annotation_id_},
+            .description = "Insert spline control point",
+        };
+    }
+
+    [[nodiscard]] bool Cancel(IAnnotationEditInteractionHost &host) override {
+        Annotation const *const current = host.Annotation_at(preview_.index);
+        if (current == nullptr || current->id != annotation_id_) {
+            return false;
+        }
+        preview_.annotation_after = preview_.annotation_before;
+        std::array<uint64_t, 1> const selection = {annotation_id_};
+        host.Update_annotation_at(preview_.index, preview_.annotation_before,
+                                  selection);
+        return true;
+    }
+
+    [[nodiscard]] std::optional<AnnotationEditHandleKind>
+    Active_handle() const noexcept override {
+        return AnnotationEditHandleKind::LineControlPoint;
+    }
+
+    [[nodiscard]] std::optional<size_t>
+    Active_control_point_index() const noexcept override {
+        return insert_index_;
+    }
+
+    [[nodiscard]] std::span<const AnnotationEditPreview>
+    Previews() const noexcept override {
+        return std::span<const AnnotationEditPreview>(&preview_, 1u);
+    }
+
+  private:
+    uint64_t annotation_id_ = 0;
+    AnnotationEditPreview preview_ = {};
+    size_t insert_index_ = 0;
+    PointPx press_cursor_ = {};
+    bool drag_moved_ = false;
 };
 
 class FreehandStrokeEndpointEditInteraction final : public EndpointEditInteractionBase {
@@ -542,9 +670,40 @@ std::optional<AnnotationEditTarget> Hit_test_selected_annotation_edit_target(
             selected_annotation
                 ? std::get_if<LineAnnotation>(&selected_annotation->data)
                 : nullptr) {
-        if (std::optional<AnnotationLineEndpoint> const endpoint =
-                Hit_test_line_endpoint_handles(sel_line->start, sel_line->end, cursor);
-            endpoint.has_value()) {
+        std::optional<AnnotationLineEndpoint> const endpoint =
+            Hit_test_line_endpoint_handles(sel_line->start, sel_line->end, cursor);
+        std::optional<size_t> const control_point =
+            Hit_test_line_control_point_handles(*sel_line, cursor);
+        if (control_point.has_value() && endpoint.has_value()) {
+            PointPx const endpoint_pos = *endpoint == AnnotationLineEndpoint::Start
+                                             ? sel_line->start
+                                             : sel_line->end;
+            PointPx const control_pos = sel_line->control_points[*control_point];
+            int64_t const ep_dx =
+                static_cast<int64_t>(cursor.x) - static_cast<int64_t>(endpoint_pos.x);
+            int64_t const ep_dy =
+                static_cast<int64_t>(cursor.y) - static_cast<int64_t>(endpoint_pos.y);
+            int64_t const cp_dx =
+                static_cast<int64_t>(cursor.x) - static_cast<int64_t>(control_pos.x);
+            int64_t const cp_dy =
+                static_cast<int64_t>(cursor.y) - static_cast<int64_t>(control_pos.y);
+            if (((cp_dx * cp_dx) + (cp_dy * cp_dy)) <=
+                ((ep_dx * ep_dx) + (ep_dy * ep_dy))) {
+                return AnnotationEditTarget{
+                    selected_annotation->id,
+                    AnnotationEditTargetKind::LineControlPointHandle, *control_point};
+            }
+            return AnnotationEditTarget{selected_annotation->id,
+                                        *endpoint == AnnotationLineEndpoint::Start
+                                            ? AnnotationEditTargetKind::LineStartHandle
+                                            : AnnotationEditTargetKind::LineEndHandle};
+        }
+        if (control_point.has_value()) {
+            return AnnotationEditTarget{
+                selected_annotation->id,
+                AnnotationEditTargetKind::LineControlPointHandle, *control_point};
+        }
+        if (endpoint.has_value()) {
             return AnnotationEditTarget{selected_annotation->id,
                                         *endpoint == AnnotationLineEndpoint::Start
                                             ? AnnotationEditTargetKind::LineStartHandle
@@ -665,6 +824,17 @@ Create_annotation_edit_interaction(AnnotationEditTarget target, size_t index,
         return std::make_unique<LineEndpointEditInteraction>(
             target.annotation_id, index, std::move(annotation_before),
             AnnotationEditHandleKind::LineEnd);
+    case AnnotationEditTargetKind::LineControlPointHandle: {
+        LineAnnotation const *const line =
+            std::get_if<LineAnnotation>(&annotation_before.data);
+        if (line == nullptr ||
+            target.control_point_index >= line->control_points.size()) {
+            return {};
+        }
+        return std::make_unique<LineControlPointEditInteraction>(
+            target.annotation_id, index, std::move(annotation_before),
+            target.control_point_index);
+    }
     case AnnotationEditTargetKind::FreehandStrokeStartHandle:
         if (!std::holds_alternative<FreehandStrokeAnnotation>(annotation_before.data)) {
             return {};
@@ -703,6 +873,19 @@ Create_annotation_edit_interaction(AnnotationEditTarget target, size_t index,
         return {};
     }
     return {};
+}
+
+std::unique_ptr<IAnnotationEditInteraction>
+Create_line_control_point_insert_edit_interaction(size_t index,
+                                                  Annotation annotation_before,
+                                                  size_t insert_index,
+                                                  PointPx initial_point,
+                                                  PointPx press_cursor) {
+    if (!std::holds_alternative<LineAnnotation>(annotation_before.data)) {
+        return {};
+    }
+    return std::make_unique<LineControlPointInsertEditInteraction>(
+        index, std::move(annotation_before), insert_index, initial_point, press_cursor);
 }
 
 std::unique_ptr<IAnnotationEditInteraction>

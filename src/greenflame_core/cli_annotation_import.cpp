@@ -11,10 +11,11 @@ constexpr std::array<std::string_view, 6> kRootKeys = {
      "highlighter_opacity_percent", "font"}};
 constexpr std::array<std::string_view, 2> kPointKeys = {{"x", "y"}};
 constexpr std::array<std::string_view, 2> kFontKeys = {{"preset", "family"}};
-constexpr std::array<std::string_view, 7> kLineKeys = {
-    {"type", "start", "end", "size", "color", "arrow_start", "arrow_end"}};
-constexpr std::array<std::string_view, 5> kArrowKeys = {
-    {"type", "start", "end", "size", "color"}};
+constexpr std::array<std::string_view, 8> kLineKeys = {
+    {"type", "start", "end", "control_points", "size", "color", "arrow_start",
+     "arrow_end"}};
+constexpr std::array<std::string_view, 6> kArrowKeys = {
+    {"type", "start", "end", "control_points", "size", "color"}};
 constexpr std::array<std::string_view, 4> kBrushKeys = {
     {"type", "points", "size", "color"}};
 constexpr std::array<std::string_view, 7> kHighlighterKeys = {
@@ -939,7 +940,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
 
 [[nodiscard]] bool Try_parse_points_array(yyjson_val *value, std::wstring_view path,
                                           std::vector<PointPx> &points,
-                                          ParseState &state) {
+                                          ParseState &state, bool allow_empty = false) {
     if (value == nullptr || !yyjson_is_arr(value)) {
         state.Fail(path, L"must be an array.");
         return false;
@@ -964,7 +965,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
         ++index;
     }
 
-    if (points.empty()) {
+    if (!allow_empty && points.empty()) {
         state.Fail(path, L"must not be empty.");
         return false;
     }
@@ -1010,9 +1011,29 @@ void Apply_font_override(BubbleAnnotation &bubble,
         return false;
     }
 
+    std::vector<PointPx> screen_control_points = {};
+    if (yyjson_val *const cp_val = Get_json_member(object, "control_points");
+        cp_val != nullptr) {
+        std::vector<PointPx> raw_control_points = {};
+        if (!Try_parse_points_array(cp_val, Join_path(path, "control_points"),
+                                    raw_control_points, state, /*allow_empty=*/true)) {
+            return false;
+        }
+        screen_control_points.reserve(raw_control_points.size());
+        for (PointPx const &pt : raw_control_points) {
+            PointPx translated{};
+            if (!Try_translate_point(pt, state.coordinate_space, state, translated)) {
+                state.Fail(path, L"overflows screen-space coordinates.");
+                return false;
+            }
+            screen_control_points.push_back(translated);
+        }
+    }
+
     LineAnnotation line{};
     line.start = screen_start;
     line.end = screen_end;
+    line.control_points = std::move(screen_control_points);
     line.style.width_px =
         size_step.value_or(Default_size_step_for_type(type, *state.config));
     line.style.color =
@@ -1020,7 +1041,7 @@ void Apply_font_override(BubbleAnnotation &bubble,
     line.style.opacity_percent = StrokeStyle::kDefaultOpacityPercent;
     line.arrow_start = arrow_start;
     line.arrow_end = arrow_end;
-    out.data = line;
+    out.data = std::move(line);
     return true;
 }
 
