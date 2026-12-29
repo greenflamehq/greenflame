@@ -39,6 +39,8 @@ enum class AnnotationToolbarGlyph : uint8_t {
 
 inline constexpr uint8_t kNoInlineToolbarGroup = 0;
 inline constexpr uint8_t kLineInlineToolbarGroup = 1;
+inline constexpr uint8_t kRectangleInlineToolbarGroup = 2;
+inline constexpr uint8_t kEllipseInlineToolbarGroup = 3;
 
 struct AnnotationToolDescriptor final {
     AnnotationToolId id = AnnotationToolId::Freehand;

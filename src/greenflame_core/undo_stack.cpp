@@ -20,6 +20,27 @@ void UndoStack::Push(std::unique_ptr<ICommand> cmd) {
     }
 }
 
+void UndoStack::Push_coalescable(std::unique_ptr<ICommand> cmd) {
+    bool const can_merge_top =
+        index_ > 0 && index_ == static_cast<int>(commands_.size());
+    if (can_merge_top) {
+        cmd->Redo();
+        if (commands_.back()->Try_merge(*cmd)) {
+            return;
+        }
+        commands_.push_back(std::move(cmd));
+        index_ = static_cast<int>(commands_.size());
+        if (undoLimit_ > 0) {
+            while (commands_.size() > static_cast<std::size_t>(undoLimit_)) {
+                commands_.erase(commands_.begin());
+                --index_;
+            }
+        }
+        return;
+    }
+    Push(std::move(cmd));
+}
+
 bool UndoStack::Can_undo() const { return index_ > 0; }
 
 bool UndoStack::Can_redo() const { return index_ < static_cast<int>(commands_.size()); }

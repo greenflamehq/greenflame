@@ -31,11 +31,30 @@ Index_of_topmost_annotation_at(std::span<const Annotation> annotations,
                                PointPx point) noexcept;
 [[nodiscard]] std::optional<size_t>
 Index_of_annotation_id(std::span<const Annotation> annotations, uint64_t id) noexcept;
+inline constexpr int32_t kLineArrowCapDiameterPx = 22;
+inline constexpr int32_t kLineArrowCapOffsetPx = 24;
+inline constexpr int32_t kLineArrowCapHitRadiusPx = 13;
+
+struct LineArrowCapGeometry final {
+    PointPx center = {};
+    float dir_x = 1.0F;
+    float dir_y = 0.0F;
+    bool has_arrow = false;
+
+    constexpr bool operator==(LineArrowCapGeometry const &) const noexcept = default;
+};
+
 [[nodiscard]] std::optional<AnnotationLineEndpoint>
 Hit_test_line_endpoint_handles(PointPx start, PointPx end, PointPx cursor) noexcept;
 [[nodiscard]] std::optional<size_t>
 Hit_test_line_control_point_handles(LineAnnotation const &line,
                                     PointPx cursor) noexcept;
+[[nodiscard]] LineArrowCapGeometry
+Compute_line_arrow_cap(LineAnnotation const &line, AnnotationLineEndpoint endpoint,
+                       RectPx clamp_bounds = {});
+[[nodiscard]] std::optional<AnnotationLineEndpoint>
+Hit_test_line_arrow_caps(LineAnnotation const &line, PointPx cursor,
+                         RectPx clamp_bounds = {});
 [[nodiscard]] RectPx Rectangle_outer_bounds_from_corners(PointPx a, PointPx b) noexcept;
 [[nodiscard]] PointPx Rectangle_resize_handle_center(RectPx outer_bounds,
                                                      SelectionHandle handle) noexcept;

@@ -1,6 +1,6 @@
 #include "greenflame/win/d2d_text_layout_engine.h"
 
-#include "greenflame_core/selection_wheel.h"
+#include "greenflame_core/annotation_palette.h"
 
 namespace greenflame {
 
@@ -899,6 +899,64 @@ void D2DTextLayoutEngine::Rasterize_bubble(core::BubbleAnnotation &annotation) {
     annotation.bitmap_height_px = d;
     annotation.bitmap_row_bytes = bubble_row_bytes;
     annotation.premultiplied_bgra.Assign(std::move(pixels));
+}
+
+std::vector<std::wstring> D2DTextLayoutEngine::Enumerate_system_font_families() const {
+    std::vector<std::wstring> families;
+    if (dwrite_factory_ == nullptr) {
+        return families;
+    }
+
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> collection;
+    if (FAILED(dwrite_factory_->GetSystemFontCollection(collection.GetAddressOf(),
+                                                        FALSE)) ||
+        !collection) {
+        return families;
+    }
+
+    std::array<wchar_t, LOCALE_NAME_MAX_LENGTH> user_locale{};
+    bool const has_user_locale =
+        GetUserDefaultLocaleName(user_locale.data(), LOCALE_NAME_MAX_LENGTH) > 0;
+
+    UINT32 const family_count = collection->GetFontFamilyCount();
+    families.reserve(family_count);
+    for (UINT32 index = 0; index < family_count; ++index) {
+        Microsoft::WRL::ComPtr<IDWriteFontFamily> font_family;
+        if (FAILED(collection->GetFontFamily(index, font_family.GetAddressOf())) ||
+            !font_family) {
+            continue;
+        }
+        Microsoft::WRL::ComPtr<IDWriteLocalizedStrings> names;
+        if (FAILED(font_family->GetFamilyNames(names.GetAddressOf())) || !names) {
+            continue;
+        }
+
+        UINT32 name_index = 0;
+        BOOL exists = FALSE;
+        if (has_user_locale) {
+            (void)names->FindLocaleName(user_locale.data(), &name_index, &exists);
+        }
+        if (exists == FALSE) {
+            (void)names->FindLocaleName(L"en-us", &name_index, &exists);
+        }
+        if (exists == FALSE) {
+            name_index = 0;
+        }
+
+        UINT32 length = 0;
+        if (FAILED(names->GetStringLength(name_index, &length)) || length == 0) {
+            continue;
+        }
+        std::wstring family_name(static_cast<size_t>(length) + 1u, L'\0');
+        if (FAILED(names->GetString(name_index, family_name.data(), length + 1u))) {
+            continue;
+        }
+        family_name.resize(length);
+        if (!family_name.empty()) {
+            families.push_back(std::move(family_name));
+        }
+    }
+    return families;
 }
 
 } // namespace greenflame

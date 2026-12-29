@@ -72,6 +72,15 @@ class TextEditController final {
     void On_backspace(bool by_word);
     void On_delete(bool by_word);
     void Toggle_style(TextStyleToggle which);
+    [[nodiscard]] TextAnnotationBaseStyle const &Base_style() const noexcept {
+        return buffer_.base_style;
+    }
+    [[nodiscard]] TextStyleFlags Active_style_flags() const noexcept;
+    [[nodiscard]] bool Set_base_color(COLORREF color);
+    [[nodiscard]] bool Set_base_font(TextFontChoice choice,
+                                     std::wstring_view font_family = {});
+    [[nodiscard]] bool Set_base_point_size(int32_t point_size);
+    void Preview_base_style(TextAnnotationBaseStyle const &style);
     void Toggle_insert_mode() noexcept;
     [[nodiscard]] std::wstring Copy_selected_text() const;
     [[nodiscard]] std::wstring Cut_selected_text();

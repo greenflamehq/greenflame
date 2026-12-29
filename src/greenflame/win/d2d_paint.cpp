@@ -6,8 +6,10 @@
 #include "greenflame/win/overlay_button.h"
 #include "greenflame/win/overlay_top_layer.h"
 #include "greenflame_core/annotation_hit_test.h"
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/annotation_tool.h"
 #include "greenflame_core/color_picker.h"
+#include "greenflame_core/overlay_property_ui.h"
 #include "greenflame_core/profiling.h"
 #include "greenflame_core/selection_handles.h"
 #include "greenflame_core/selection_wheel.h"
@@ -23,18 +25,7 @@ constexpr float kMagnifierBorderStrokeWidth = 1.5f;
 constexpr float kOverlayDimAlpha = 0.5f;
 constexpr float kDraftTextSelectionAlpha = 0.7f;
 constexpr float kDraftTextOverwriteCaretAlpha = 0.65f;
-constexpr float kSelectionWheelFontPreviewPointSize = 18.f;
-constexpr float kSelectionWheelFontPreviewLayoutPaddingPx = 4.f;
-constexpr float kSelectionWheelHubContentDimBlendAlpha = 0.55f;
-constexpr float kSelectionWheelHubInactiveOpacitySwipeOpacity =
-    1.0f - kSelectionWheelHubContentDimBlendAlpha;
-constexpr float kSelectionWheelHubOpacitySwipeLeadingAlpha = 0.9f;
-constexpr float kSelectionWheelHubOpacitySwipeTrailingAlpha = 0.18f;
-constexpr size_t kSelectionWheelHubOpacitySwipeBandCount = 6u;
 constexpr std::wstring_view kOffscreenCaptureNoteText = L"Includes off-screen pixels";
-constexpr D2D1_COLOR_F kSelectionWheelHubInactiveFill = kBrandPaper;
-constexpr D2D1_COLOR_F kSelectionWheelHubActiveFill = kBrandGreen;
-constexpr D2D1_COLOR_F kSelectionWheelHubHoverFill = kBrandCallout;
 constexpr D2D1_COLOR_F kSelectedAnnotationMarqueeBlack = Make_d2d_color(0, 0, 0);
 constexpr D2D1_COLOR_F kSelectedAnnotationMarqueeGray = Make_d2d_color(187, 187, 187);
 constexpr D2D1_COLOR_F kSelectedAnnotationMarqueeWhite = Make_d2d_color(255, 255, 255);
@@ -50,9 +41,48 @@ constexpr int32_t kToolbarTooltipDirtyHalfWidthPx = 320;
 constexpr int32_t kToolbarTooltipDirtyHeightPx = 64;
 constexpr int32_t kDraftTextDirtyPaddingPx = 64;
 constexpr int32_t kHandleHighlightDirtyMarginPx = 16;
-constexpr float kWheelDirtyExtraMarginPx = 8.f;
-constexpr float kWheelAngleHalfCircleDeg = 180.f;
-constexpr float kWheelCustomTabEyedropperGlyphSizePx = 12.f;
+constexpr int32_t kPropertyUiDirtyMarginPx = 8;
+constexpr float kPropertyUiShadowAlpha = 0.22f;
+constexpr float kPropertyUiShadowOffsetYPx = 2.f;
+constexpr float kPropertyUiBorderWidthPx = 1.5f;
+constexpr float kPropertyUiDividerInsetPx = 6.f;
+constexpr float kPropertyUiDividerWidthPx = 1.f;
+constexpr float kPropertyPillRadiusPx = 16.f;
+constexpr float kPropertyPillControlRadiusPx = 12.f;
+constexpr float kPropertyPillComboRadiusPx = 6.f;
+constexpr float kPropertyPillColorDotRadiusPx = 9.f;
+constexpr float kPropertyPillColorDotHoverOutsetPx = 1.5f;
+constexpr float kPropertyPillActiveRingWidthPx = 2.f;
+constexpr float kPropertyPillChevronHalfW = 3.5f;
+constexpr float kPropertyPillChevronHalfH = 2.f;
+constexpr float kPropertyPillChevronRightPadPx = 10.f;
+constexpr float kPropertyPillTextInsetPx = 7.f;
+constexpr float kPropertyPillLineGlyphHalfLenPx = 7.f;
+constexpr float kPropertyPillLineGlyphHeadPx = 3.5f;
+constexpr float kSwatchStripRadiusPx = 17.f;
+constexpr float kSwatchDotRadiusPx = 9.f;
+constexpr float kSwatchDotHoverRadiusPx = 10.f;
+constexpr float kSwatchPickerRadiusPx = 8.f;
+constexpr float kSwatchEyedropperGlyphSizePx = 13.f;
+constexpr float kFontDropdownRadiusPx = 8.f;
+constexpr float kFontDropdownRowRadiusPx = 5.f;
+constexpr float kFontDropdownPreviewPointSize = 13.f;
+constexpr float kFontDropdownTextPadPx = 8.f;
+constexpr float kFontDropdownCheckReservePx = 22.f;
+constexpr float kFontDropdownCheckLeftOffsetPx = 4.f;
+constexpr float kFontDropdownCheckRightOffsetPx = 5.f;
+constexpr float kFontDropdownCheckVerticalOffsetPx = 3.f;
+constexpr float kFontDropdownScrollbarRadiusPx = 3.f;
+constexpr float kPropertyUiCullMarginPx = 4.f;
+constexpr float kPropertyUiCullBottomMarginPx = 6.f;
+constexpr float kPropertyPillStyledLabelFontSizePx = 12.f;
+constexpr float kLineArrowCapRadiusPx = 11.f;
+constexpr float kLineArrowCapShadowOffsetPx = 1.5f;
+constexpr float kLineArrowCapCullBottomMarginPx = 4.f;
+constexpr float kLineArrowCapBorderWidthPx = 1.5f;
+constexpr float kLineArrowCapGlyphTipPx = 4.5f;
+constexpr float kLineArrowCapGlyphBackPx = 3.5f;
+constexpr float kLineArrowCapGlyphWingPx = 4.f;
 constexpr float kEyedropperTooltipSwatchSizePx = 12.f;
 constexpr float kEyedropperTooltipSwatchGapPx = 6.f;
 constexpr float kEyedropperTooltipPadPx = 4.f;
@@ -67,22 +97,23 @@ constexpr float kArrowCursorStubRatio = 0.25f;
 constexpr float kArrowCursorWhiteWidthPx = 3.f;
 constexpr float kArrowCursorBlackWidthPx = 1.f;
 constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
+constexpr float kWheelAngleHalfCircleDeg = 180.f;
+constexpr float kWheelDirtyExtraMarginPx = 6.f;
+constexpr float kWheelCustomTabEyedropperGlyphSizePx = 11.f;
+constexpr uint64_t kFnv1aOffsetBasis = 14695981039346656037ull;
+constexpr uint64_t kFnv1aPrime = 1099511628211ull;
+
+[[nodiscard]] uint64_t Hash_color_span(std::span<const COLORREF> colors) noexcept {
+    uint64_t hash = kFnv1aOffsetBasis;
+    for (COLORREF const c : colors) {
+        hash ^= static_cast<uint64_t>(c);
+        hash *= kFnv1aPrime;
+    }
+    return hash;
+}
 
 [[nodiscard]] constexpr bool Float_equal(float a, float b) noexcept {
     return !(a < b) && !(a > b);
-}
-
-[[nodiscard]] uint64_t Hash_color_span(std::span<const COLORREF> colors) noexcept {
-    constexpr uint64_t fnv_offset = 14695981039346656037ull;
-    constexpr uint64_t fnv_prime = 1099511628211ull;
-    uint64_t hash = fnv_offset;
-    for (COLORREF const color : colors) {
-        hash ^= static_cast<uint64_t>(color);
-        hash *= fnv_prime;
-    }
-    hash ^= static_cast<uint64_t>(colors.size());
-    hash *= fnv_prime;
-    return hash;
 }
 
 [[nodiscard]] core::RectPx Grow_rect_px(core::RectPx rect, int32_t margin_px) noexcept {
@@ -214,15 +245,6 @@ void Draw_bitmap_rect(ID2D1RenderTarget *rt, ID2D1Bitmap *bitmap,
 [[nodiscard]] constexpr D2D1_COLOR_F With_alpha(D2D1_COLOR_F color,
                                                 float alpha) noexcept {
     return {color.r, color.g, color.b, alpha};
-}
-
-[[nodiscard]] constexpr D2D1_COLOR_F
-Blend_colors(D2D1_COLOR_F base, D2D1_COLOR_F overlay, float overlay_alpha) noexcept {
-    float const inverse_alpha = 1.0f - overlay_alpha;
-    return {base.r * inverse_alpha + overlay.r * overlay_alpha,
-            base.g * inverse_alpha + overlay.g * overlay_alpha,
-            base.b * inverse_alpha + overlay.b * overlay_alpha,
-            base.a * inverse_alpha + overlay.a * overlay_alpha};
 }
 
 enum class SelectedAnnotationMarqueeColor : uint8_t { Black, Gray, White };
@@ -862,7 +884,7 @@ void Draw_draft_text(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         }
     }
 
-    if (Ensure_draft_text_cache(res, *annotation, input.selection_wheel_font_families,
+    if (Ensure_draft_text_cache(res, *annotation, input.preset_font_families,
                                 input.draft_text_spell_errors)) {
         D2DOverlayResources::DraftTextPaintCache const &cache = res.draft_text_cache;
         float const origin_x = static_cast<float>(annotation->origin.x);
@@ -1431,9 +1453,6 @@ void Draw_magnifier(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 constexpr float kDimMarginF = 4.f;
 constexpr float kDimGapF = 4.f;
 constexpr float kCenterMinPad = 24.f;
-// Transient center label: two margins on each side of the measured text (4× kDimMarginF
-// total width).
-constexpr int kTransientCenterLabelHorizontalMarginUnits = 4;
 
 // Clamp a box position so it stays within [lo, hi].
 void Clamp_box(float &left, float w, float lo, float hi) {
@@ -1590,37 +1609,6 @@ void Draw_dimension_labels(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         rt->DrawTextLayout(D2D1::Point2F(cbox_l + kDimMarginF, note_text_top),
                            note_layout.Get(), res.solid_brush.Get());
     }
-}
-
-void Draw_transient_center_label(ID2D1RenderTarget *rt, D2DOverlayResources &res,
-                                 core::RectPx sel, std::wstring_view text) {
-    if (!rt || !res.text_center || sel.Is_empty() || text.empty()) {
-        return;
-    }
-    // Use the widest possible label ("50") to fix the box width regardless of content.
-    // Add 4× margin (two on each side) so the layout width has slack and never wraps.
-    float fixed_w = 0.f, ch = 0.f;
-    if (!Measure_text(res, res.text_center.Get(), L"50", fixed_w, ch)) {
-        return;
-    }
-    float cbox_w =
-        fixed_w +
-        static_cast<float>(kTransientCenterLabelHorizontalMarginUnits) * kDimMarginF;
-    float cbox_h = ch + 2.f * kDimMarginF;
-    int const sel_w = sel.Width();
-    int const sel_h = sel.Height();
-    if (static_cast<float>(sel_w) < cbox_w + 2.f * kCenterMinPad) {
-        return;
-    }
-    if (static_cast<float>(sel_h) < cbox_h + 2.f * kCenterMinPad) {
-        return;
-    }
-    float const cx =
-        (static_cast<float>(sel.left) + static_cast<float>(sel.right)) / 2.f;
-    float const cy =
-        (static_cast<float>(sel.top) + static_cast<float>(sel.bottom)) / 2.f;
-    Draw_text_box(rt, res, res.text_center.Get(), text, cx - cbox_w / 2.f,
-                  cy - cbox_h / 2.f, cbox_w, cbox_h, kDimMarginF);
 }
 
 // ---------------------------------------------------------------------------
@@ -1910,9 +1898,89 @@ void Draw_selected_annotation_marquee(ID2D1RenderTarget *rt, D2DOverlayResources
                                true);
 }
 
+void Draw_line_arrow_caps(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                          core::LineAnnotation const &line, core::RectPx clamp_bounds,
+                          std::optional<core::AnnotationLineEndpoint> hovered_cap) {
+    if (!res.factory) {
+        return;
+    }
+    constexpr std::array<core::AnnotationLineEndpoint, 2> endpoints = {
+        {core::AnnotationLineEndpoint::Start, core::AnnotationLineEndpoint::End}};
+    for (core::AnnotationLineEndpoint const endpoint : endpoints) {
+        core::LineArrowCapGeometry const cap =
+            core::Compute_line_arrow_cap(line, endpoint, clamp_bounds);
+        float const cx = static_cast<float>(cap.center.x);
+        float const cy = static_cast<float>(cap.center.y);
+        float const r = kLineArrowCapRadiusPx;
+        if (!Box_reaches_target(rt, cx - r - 2.f, cy - r - 2.f, cx + r + 2.f,
+                                cy + r + kLineArrowCapCullBottomMarginPx)) {
+            continue;
+        }
+
+        bool const is_hovered = hovered_cap.has_value() && *hovered_cap == endpoint;
+
+        // Soft shadow.
+        res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, kPropertyUiShadowAlpha));
+        rt->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(cx, cy + kLineArrowCapShadowOffsetPx), r, r),
+            res.solid_brush.Get());
+
+        // Badge fill & border.
+        D2D1_ELLIPSE const circle = D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r);
+        res.solid_brush->SetColor(
+            cap.has_arrow ? kBrandInk : (is_hovered ? kBrandCallout : kBrandPaper));
+        rt->FillEllipse(circle, res.solid_brush.Get());
+
+        res.solid_brush->SetColor((cap.has_arrow || is_hovered) ? kBrandGreen
+                                                                : kBrandInk);
+        rt->DrawEllipse(
+            D2D1::Ellipse(D2D1::Point2F(cx, cy), r - kHalfPixel, r - kHalfPixel),
+            res.solid_brush.Get(), kLineArrowCapBorderWidthPx);
+
+        // Directional outward arrowhead chevron.
+        float const ux = cap.dir_x;
+        float const uy = cap.dir_y;
+        float const vx = -uy;
+        float const vy = ux;
+        D2D1_POINT_2F const tip = D2D1::Point2F(cx + ux * kLineArrowCapGlyphTipPx,
+                                                cy + uy * kLineArrowCapGlyphTipPx);
+        D2D1_POINT_2F const wing_a = D2D1::Point2F(
+            cx - ux * kLineArrowCapGlyphBackPx + vx * kLineArrowCapGlyphWingPx,
+            cy - uy * kLineArrowCapGlyphBackPx + vy * kLineArrowCapGlyphWingPx);
+        D2D1_POINT_2F const wing_b = D2D1::Point2F(
+            cx - ux * kLineArrowCapGlyphBackPx - vx * kLineArrowCapGlyphWingPx,
+            cy - uy * kLineArrowCapGlyphBackPx - vy * kLineArrowCapGlyphWingPx);
+
+        if (cap.has_arrow) {
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> tri;
+            if (SUCCEEDED(res.factory->CreatePathGeometry(tri.GetAddressOf()))) {
+                Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(tri->Open(sink.GetAddressOf()))) {
+                    sink->BeginFigure(tip, D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(wing_a);
+                    sink->AddLine(wing_b);
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if (SUCCEEDED(sink->Close())) {
+                        res.solid_brush->SetColor(kBrandPaper);
+                        rt->FillGeometry(tri.Get(), res.solid_brush.Get());
+                    }
+                }
+            }
+        } else {
+            res.solid_brush->SetColor(is_hovered ? kBrandInk : kBrandInkSoft);
+            rt->DrawLine(wing_a, tip, res.solid_brush.Get(), kLineArrowCapBorderWidthPx,
+                         res.round_cap_style.Get());
+            rt->DrawLine(wing_b, tip, res.solid_brush.Get(), kLineArrowCapBorderWidthPx,
+                         res.round_cap_style.Get());
+        }
+    }
+}
+
 void Draw_annotation_handles(
     ID2D1RenderTarget *rt, D2DOverlayResources &res, core::Annotation const *ann,
-    std::optional<size_t> highlighted_line_control_point_index) {
+    std::optional<size_t> highlighted_line_control_point_index,
+    bool show_line_arrow_caps, core::RectPx clamp_bounds,
+    std::optional<core::AnnotationLineEndpoint> hovered_line_arrow_cap) {
     if (!ann) {
         return;
     }
@@ -1927,6 +1995,9 @@ void Draw_annotation_handles(
                 rt, res, line->control_points[i],
                 highlighted_line_control_point_index.has_value() &&
                     *highlighted_line_control_point_index == i);
+        }
+        if (show_line_arrow_caps) {
+            Draw_line_arrow_caps(rt, res, *line, clamp_bounds, hovered_line_arrow_cap);
         }
     } else if (core::FreehandStrokeAnnotation const *const fh =
                    std::get_if<core::FreehandStrokeAnnotation>(&ann->data);
@@ -2421,69 +2492,590 @@ void Draw_toolbar(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 }
 
 // ---------------------------------------------------------------------------
-// Color wheel
+// Unified property pill, single-row swatch strip, and classic font combo box
 // ---------------------------------------------------------------------------
 
-[[nodiscard]] D2DOverlayResources::SelectionWheelCache::CachedFontPreview const *
-Find_or_create_wheel_font_preview(D2DOverlayResources &res, std::wstring_view family) {
-    if (!res.dwrite_factory || family.empty()) {
+void Draw_pill_line_arrow_glyph(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                                D2D1_RECT_F const &bounds, bool arrow_start,
+                                bool arrow_end, D2D1_COLOR_F color) {
+    float const cx = (bounds.left + bounds.right) * kHalfPixel;
+    float const cy = (bounds.top + bounds.bottom) * kHalfPixel;
+    float const left_x = cx - kPropertyPillLineGlyphHalfLenPx;
+    float const right_x = cx + kPropertyPillLineGlyphHalfLenPx;
+    res.solid_brush->SetColor(color);
+    rt->DrawLine(D2D1::Point2F(left_x, cy), D2D1::Point2F(right_x, cy),
+                 res.solid_brush.Get(), kPropertyUiBorderWidthPx,
+                 res.round_cap_style.Get());
+    if (arrow_start) {
+        rt->DrawLine(D2D1::Point2F(left_x, cy),
+                     D2D1::Point2F(left_x + kPropertyPillLineGlyphHeadPx,
+                                   cy - kPropertyPillLineGlyphHeadPx),
+                     res.solid_brush.Get(), kPropertyUiBorderWidthPx,
+                     res.round_cap_style.Get());
+        rt->DrawLine(D2D1::Point2F(left_x, cy),
+                     D2D1::Point2F(left_x + kPropertyPillLineGlyphHeadPx,
+                                   cy + kPropertyPillLineGlyphHeadPx),
+                     res.solid_brush.Get(), kPropertyUiBorderWidthPx,
+                     res.round_cap_style.Get());
+    }
+    if (arrow_end) {
+        rt->DrawLine(D2D1::Point2F(right_x, cy),
+                     D2D1::Point2F(right_x - kPropertyPillLineGlyphHeadPx,
+                                   cy - kPropertyPillLineGlyphHeadPx),
+                     res.solid_brush.Get(), kPropertyUiBorderWidthPx,
+                     res.round_cap_style.Get());
+        rt->DrawLine(D2D1::Point2F(right_x, cy),
+                     D2D1::Point2F(right_x - kPropertyPillLineGlyphHeadPx,
+                                   cy + kPropertyPillLineGlyphHeadPx),
+                     res.solid_brush.Get(), kPropertyUiBorderWidthPx,
+                     res.round_cap_style.Get());
+    }
+}
+
+void Draw_centered_pill_label(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                              D2D1_RECT_F const &bounds, std::wstring_view text,
+                              D2D1_COLOR_F color, bool bold = false,
+                              bool italic = false, bool underline = false,
+                              bool strikethrough = false) {
+    if (text.empty() || !res.dwrite_factory) {
+        return;
+    }
+    if (!bold && !italic && !underline && !strikethrough && res.text_dim) {
+        float const width = std::max(1.f, bounds.right - bounds.left);
+        float const height = std::max(1.f, bounds.bottom - bounds.top);
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> const layout =
+            Find_or_create_text_box_layout(res, res.text_dim.Get(), text, width, height,
+                                           DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (layout != nullptr) {
+            res.solid_brush->SetColor(color);
+            rt->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), layout.Get(),
+                               res.solid_brush.Get());
+        }
+        return;
+    }
+
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt;
+    if (FAILED(res.dwrite_factory->CreateTextFormat(
+            L"Segoe UI", nullptr,
+            bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+            italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, kPropertyPillStyledLabelFontSizePx, L"",
+            fmt.GetAddressOf())) ||
+        !fmt) {
+        return;
+    }
+    (void)fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    (void)fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    (void)fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(res.dwrite_factory->CreateTextLayout(
+            text.data(), static_cast<UINT32>(text.size()), fmt.Get(),
+            std::max(1.f, bounds.right - bounds.left),
+            std::max(1.f, bounds.bottom - bounds.top), layout.GetAddressOf())) ||
+        !layout) {
+        return;
+    }
+    DWRITE_TEXT_RANGE const full_range{0u, static_cast<UINT32>(text.size())};
+    if (underline) {
+        (void)layout->SetUnderline(TRUE, full_range);
+    }
+    if (strikethrough) {
+        (void)layout->SetStrikethrough(TRUE, full_range);
+    }
+    res.solid_brush->SetColor(color);
+    rt->DrawTextLayout(D2D1::Point2F(bounds.left, bounds.top), layout.Get(),
+                       res.solid_brush.Get());
+}
+
+[[nodiscard]] D2DOverlayResources::FontDropdownPreviewEntry const *
+Find_or_create_font_dropdown_preview(D2DOverlayResources &res, std::wstring_view family,
+                                     float max_width) {
+    if (!res.dwrite_factory || family.empty() || max_width <= 0.f) {
         return nullptr;
     }
-    auto &previews = res.selection_wheel_cache.font_previews;
-    for (auto const &entry : previews) {
-        if (entry.family == family) {
+
+    size_t lru_index = 0;
+    uint64_t lru_used = std::numeric_limits<uint64_t>::max();
+    for (size_t i = 0; i < res.font_dropdown_previews.size(); ++i) {
+        auto &entry = res.font_dropdown_previews[i];
+        if (entry.layout && entry.family == family &&
+            Float_equal(entry.max_width, max_width)) {
+            entry.last_used = ++res.font_dropdown_preview_use_counter;
             return &entry;
         }
+        if (entry.last_used < lru_used) {
+            lru_used = entry.last_used;
+            lru_index = i;
+        }
     }
+
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt = Create_text_format(
-        res.dwrite_factory.Get(), family, kSelectionWheelFontPreviewPointSize);
+        res.dwrite_factory.Get(), family, kFontDropdownPreviewPointSize);
+    if (!fmt) {
+        fmt = Create_text_format(res.dwrite_factory.Get(), L"Segoe UI",
+                                 kFontDropdownPreviewPointSize);
+    }
     if (!fmt) {
         return nullptr;
     }
-    constexpr std::wstring_view preview_glyph = L"A";
-    float text_w = 0.f;
-    float text_h = 0.f;
-    if (!Measure_text(res, fmt.Get(), preview_glyph, text_w, text_h)) {
+    (void)fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    (void)fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    (void)fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
+    if (SUCCEEDED(res.dwrite_factory->CreateEllipsisTrimmingSign(
+            fmt.Get(), ellipsis.GetAddressOf())) &&
+        ellipsis) {
+        DWRITE_TRIMMING const trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        (void)fmt->SetTrimming(&trimming, ellipsis.Get());
+    }
+
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(res.dwrite_factory->CreateTextLayout(
+            family.data(), static_cast<UINT32>(family.size()), fmt.Get(), max_width,
+            static_cast<float>(core::kFontDropdownRowHeightPx),
+            layout.GetAddressOf())) ||
+        !layout) {
         return nullptr;
     }
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> layout =
-        Create_text_layout(res.dwrite_factory.Get(), fmt.Get(), preview_glyph,
-                           text_w + kSelectionWheelFontPreviewLayoutPaddingPx,
-                           text_h + kSelectionWheelFontPreviewLayoutPaddingPx);
-    if (!layout) {
-        return nullptr;
-    }
-    previews.push_back(D2DOverlayResources::SelectionWheelCache::CachedFontPreview{
-        .family = std::wstring(family),
-        .layout = std::move(layout),
-        .width = text_w,
-        .height = text_h,
-    });
-    return &previews.back();
+
+    auto &slot = res.font_dropdown_previews[lru_index];
+    slot.family.assign(family);
+    slot.layout = std::move(layout);
+    slot.max_width = max_width;
+    slot.text_height = static_cast<float>(core::kFontDropdownRowHeightPx);
+    slot.last_used = ++res.font_dropdown_preview_use_counter;
+    return &slot;
 }
+
+void Draw_property_pill(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                        D2DPaintInput const &input) {
+    if (input.property_pill == nullptr || !input.property_pill->visible) {
+        return;
+    }
+    core::PillLayout const &pill = *input.property_pill;
+    D2D1_RECT_F const rf = Rect(pill.bounds);
+    if (!Box_reaches_target(rt, rf.left - kPropertyUiCullMarginPx,
+                            rf.top - kPropertyUiCullMarginPx,
+                            rf.right + kPropertyUiCullMarginPx,
+                            rf.bottom + kPropertyUiCullBottomMarginPx)) {
+        return;
+    }
+
+    // Soft drop shadow.
+    D2D1_RECT_F const shadow_rf =
+        D2D1::RectF(rf.left, rf.top + kPropertyUiShadowOffsetYPx, rf.right,
+                    rf.bottom + kPropertyUiShadowOffsetYPx);
+    res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, kPropertyUiShadowAlpha));
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(shadow_rf, kPropertyPillRadiusPx, kPropertyPillRadiusPx),
+        res.solid_brush.Get());
+
+    // Paper capsule + crisp Ink border.
+    res.solid_brush->SetColor(kBrandPaper);
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(rf, kPropertyPillRadiusPx, kPropertyPillRadiusPx),
+        res.solid_brush.Get());
+
+    D2D1_RECT_F const border_rf =
+        D2D1::RectF(rf.left + kHalfPixel, rf.top + kHalfPixel, rf.right - kHalfPixel,
+                    rf.bottom - kHalfPixel);
+    res.solid_brush->SetColor(kBrandInk);
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(border_rf,
+                                               kPropertyPillRadiusPx - kHalfPixel,
+                                               kPropertyPillRadiusPx - kHalfPixel),
+                             res.solid_brush.Get(), kPropertyUiBorderWidthPx);
+
+    bool const swatch_open =
+        input.swatch_strip != nullptr && input.swatch_strip->visible;
+
+    for (size_t i = 0; i < pill.items.size(); ++i) {
+        core::PillControlItem const &item = pill.items[i];
+        bool const hovered = input.property_pill_hovered_item.has_value() &&
+                             *input.property_pill_hovered_item == i;
+
+        if (item.divider_before) {
+            float const dx = static_cast<float>(item.divider_x) + kHalfPixel;
+            res.solid_brush->SetColor(kBrandRule);
+            rt->DrawLine(D2D1::Point2F(dx, rf.top + kPropertyUiDividerInsetPx),
+                         D2D1::Point2F(dx, rf.bottom - kPropertyUiDividerInsetPx),
+                         res.solid_brush.Get(), kPropertyUiDividerWidthPx);
+        }
+
+        D2D1_RECT_F const item_rf = Rect(item.bounds);
+        float const item_cx = (item_rf.left + item_rf.right) * kHalfPixel;
+        float const item_cy = (item_rf.top + item_rf.bottom) * kHalfPixel;
+
+        switch (item.kind) {
+        case core::PillControlKind::ColorSwatch: {
+            float const dot_r = kPropertyPillColorDotRadiusPx +
+                                (hovered ? kPropertyPillColorDotHoverOutsetPx : 0.f);
+            D2D1_ELLIPSE const dot =
+                D2D1::Ellipse(D2D1::Point2F(item_cx, item_cy), dot_r, dot_r);
+            res.solid_brush->SetColor(Colorref_to_d2d(item.color));
+            rt->FillEllipse(dot, res.solid_brush.Get());
+            res.solid_brush->SetColor(kBrandInk);
+            rt->DrawEllipse(dot, res.solid_brush.Get(), 1.f);
+            if (hovered || swatch_open) {
+                float const ring_r = dot_r + 2.f;
+                res.solid_brush->SetColor(kBrandGreen);
+                rt->DrawEllipse(
+                    D2D1::Ellipse(D2D1::Point2F(item_cx, item_cy), ring_r, ring_r),
+                    res.solid_brush.Get(), kPropertyPillActiveRingWidthPx);
+            }
+            break;
+        }
+        case core::PillControlKind::FontCombo: {
+            D2D1_ROUNDED_RECT const box_rr = D2D1::RoundedRect(
+                item_rf, kPropertyPillComboRadiusPx, kPropertyPillComboRadiusPx);
+            res.solid_brush->SetColor((hovered || item.active) ? kBrandCallout
+                                                               : kBrandPaper);
+            rt->FillRoundedRectangle(box_rr, res.solid_brush.Get());
+            res.solid_brush->SetColor(item.active ? kBrandGreen : kBrandRule);
+            rt->DrawRoundedRectangle(box_rr, res.solid_brush.Get(),
+                                     item.active ? kPropertyUiBorderWidthPx : 1.f);
+
+            // Font name or live filter text, left-aligned and ellipsized.
+            float const text_left = item_rf.left + kPropertyPillTextInsetPx;
+            float const text_right = item_rf.right - kPropertyPillChevronRightPadPx -
+                                     kPropertyPillChevronHalfW * 2.f;
+            float const text_w = std::max(1.f, text_right - text_left);
+            if (res.text_dim && !item.label.empty()) {
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> const layout =
+                    Find_or_create_text_box_layout(res, res.text_dim.Get(), item.label,
+                                                   text_w, item_rf.bottom - item_rf.top,
+                                                   DWRITE_TEXT_ALIGNMENT_LEADING);
+                if (layout != nullptr) {
+                    rt->PushAxisAlignedClip(
+                        D2D1::RectF(text_left, item_rf.top, text_right, item_rf.bottom),
+                        D2D1_ANTIALIAS_MODE_ALIASED);
+                    res.solid_brush->SetColor(kBrandInk);
+                    rt->DrawTextLayout(D2D1::Point2F(text_left, item_rf.top),
+                                       layout.Get(), res.solid_brush.Get());
+                    rt->PopAxisAlignedClip();
+                }
+            }
+
+            // Crisp chevron on the right side of the combo box.
+            float const chev_x = item_rf.right - kPropertyPillChevronRightPadPx;
+            float const chev_dir = item.active ? -1.f : 1.f;
+            res.solid_brush->SetColor(kBrandInkSoft);
+            rt->DrawLine(
+                D2D1::Point2F(chev_x - kPropertyPillChevronHalfW,
+                              item_cy - chev_dir * kPropertyPillChevronHalfH),
+                D2D1::Point2F(chev_x, item_cy + chev_dir * kPropertyPillChevronHalfH),
+                res.solid_brush.Get(), kPropertyUiBorderWidthPx,
+                res.round_cap_style.Get());
+            rt->DrawLine(
+                D2D1::Point2F(chev_x, item_cy + chev_dir * kPropertyPillChevronHalfH),
+                D2D1::Point2F(chev_x + kPropertyPillChevronHalfW,
+                              item_cy - chev_dir * kPropertyPillChevronHalfH),
+                res.solid_brush.Get(), kPropertyUiBorderWidthPx,
+                res.round_cap_style.Get());
+            break;
+        }
+        case core::PillControlKind::SizeValue: {
+            Draw_centered_pill_label(rt, res, item_rf, item.label, kBrandInk);
+            break;
+        }
+        case core::PillControlKind::SizeDecrement:
+        case core::PillControlKind::SizeIncrement: {
+            if (hovered) {
+                res.solid_brush->SetColor(kBrandCallout);
+                rt->FillRoundedRectangle(
+                    D2D1::RoundedRect(item_rf, kPropertyPillControlRadiusPx,
+                                      kPropertyPillControlRadiusPx),
+                    res.solid_brush.Get());
+            }
+            Draw_centered_pill_label(rt, res, item_rf, item.label,
+                                     hovered ? kBrandInk : kBrandInkSoft);
+            break;
+        }
+        case core::PillControlKind::LineArrowNone:
+        case core::PillControlKind::LineArrowEnd:
+        case core::PillControlKind::LineArrowStart:
+        case core::PillControlKind::LineArrowBoth: {
+            if (item.active || hovered) {
+                res.solid_brush->SetColor(item.active ? kBrandInk : kBrandCallout);
+                rt->FillRoundedRectangle(
+                    D2D1::RoundedRect(item_rf, kPropertyPillControlRadiusPx,
+                                      kPropertyPillControlRadiusPx),
+                    res.solid_brush.Get());
+                if (item.active) {
+                    res.solid_brush->SetColor(kBrandGreen);
+                    rt->DrawRoundedRectangle(
+                        D2D1::RoundedRect(item_rf, kPropertyPillControlRadiusPx,
+                                          kPropertyPillControlRadiusPx),
+                        res.solid_brush.Get(), kPropertyUiBorderWidthPx);
+                }
+            }
+            bool const arrow_start =
+                item.kind == core::PillControlKind::LineArrowStart ||
+                item.kind == core::PillControlKind::LineArrowBoth;
+            bool const arrow_end = item.kind == core::PillControlKind::LineArrowEnd ||
+                                   item.kind == core::PillControlKind::LineArrowBoth;
+            Draw_pill_line_arrow_glyph(rt, res, item_rf, arrow_start, arrow_end,
+                                       item.active ? kBrandPaper : kBrandInk);
+            break;
+        }
+        case core::PillControlKind::ShapeOutlined:
+        case core::PillControlKind::ShapeFilled:
+        case core::PillControlKind::HighlighterOpacity:
+        case core::PillControlKind::ObfuscateBlur:
+        case core::PillControlKind::ObfuscatePixelate:
+        case core::PillControlKind::TextBold:
+        case core::PillControlKind::TextItalic:
+        case core::PillControlKind::TextUnderline:
+        case core::PillControlKind::TextStrikethrough: {
+            if (item.active || hovered) {
+                res.solid_brush->SetColor(item.active ? kBrandInk : kBrandCallout);
+                rt->FillRoundedRectangle(
+                    D2D1::RoundedRect(item_rf, kPropertyPillControlRadiusPx,
+                                      kPropertyPillControlRadiusPx),
+                    res.solid_brush.Get());
+                if (item.active) {
+                    res.solid_brush->SetColor(kBrandGreen);
+                    rt->DrawRoundedRectangle(
+                        D2D1::RoundedRect(item_rf, kPropertyPillControlRadiusPx,
+                                          kPropertyPillControlRadiusPx),
+                        res.solid_brush.Get(), kPropertyUiBorderWidthPx);
+                }
+            }
+            Draw_centered_pill_label(
+                rt, res, item_rf, item.label, item.active ? kBrandPaper : kBrandInk,
+                /*bold=*/item.kind == core::PillControlKind::TextBold,
+                /*italic=*/item.kind == core::PillControlKind::TextItalic,
+                /*underline=*/item.kind == core::PillControlKind::TextUnderline,
+                /*strikethrough=*/item.kind ==
+                    core::PillControlKind::TextStrikethrough);
+            break;
+        }
+        }
+    }
+}
+
+void Draw_swatch_strip(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                       D2DPaintInput const &input) {
+    if (input.swatch_strip == nullptr || !input.swatch_strip->visible) {
+        return;
+    }
+    core::SwatchStripLayout const &strip = *input.swatch_strip;
+    D2D1_RECT_F const rf = Rect(strip.bounds);
+    if (!Box_reaches_target(rt, rf.left - kPropertyUiCullMarginPx,
+                            rf.top - kPropertyUiCullMarginPx,
+                            rf.right + kPropertyUiCullMarginPx,
+                            rf.bottom + kPropertyUiCullBottomMarginPx)) {
+        return;
+    }
+
+    // Soft shadow.
+    D2D1_RECT_F const shadow_rf =
+        D2D1::RectF(rf.left, rf.top + kPropertyUiShadowOffsetYPx, rf.right,
+                    rf.bottom + kPropertyUiShadowOffsetYPx);
+    res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, kPropertyUiShadowAlpha));
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(shadow_rf, kSwatchStripRadiusPx, kSwatchStripRadiusPx),
+        res.solid_brush.Get());
+
+    // Paper capsule + crisp Ink border.
+    res.solid_brush->SetColor(kBrandPaper);
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(rf, kSwatchStripRadiusPx, kSwatchStripRadiusPx),
+        res.solid_brush.Get());
+
+    D2D1_RECT_F const border_rf =
+        D2D1::RectF(rf.left + kHalfPixel, rf.top + kHalfPixel, rf.right - kHalfPixel,
+                    rf.bottom - kHalfPixel);
+    res.solid_brush->SetColor(kBrandInk);
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(border_rf,
+                                               kSwatchStripRadiusPx - kHalfPixel,
+                                               kSwatchStripRadiusPx - kHalfPixel),
+                             res.solid_brush.Get(), kPropertyUiBorderWidthPx);
+
+    for (size_t i = 0; i < strip.items.size(); ++i) {
+        core::SwatchStripItem const &item = strip.items[i];
+        bool const hovered = input.swatch_strip_hovered_item.has_value() &&
+                             *input.swatch_strip_hovered_item == i;
+
+        if (item.divider_before) {
+            float const dx = static_cast<float>(item.divider_x) + kHalfPixel;
+            res.solid_brush->SetColor(kBrandRule);
+            rt->DrawLine(D2D1::Point2F(dx, rf.top + kPropertyUiDividerInsetPx),
+                         D2D1::Point2F(dx, rf.bottom - kPropertyUiDividerInsetPx),
+                         res.solid_brush.Get(), kPropertyUiDividerWidthPx);
+        }
+
+        D2D1_RECT_F const item_rf = Rect(item.bounds);
+        float const cx = (item_rf.left + item_rf.right) * kHalfPixel;
+        float const cy = (item_rf.top + item_rf.bottom) * kHalfPixel;
+
+        switch (item.kind) {
+        case core::SwatchStripItemKind::PresetColor:
+        case core::SwatchStripItemKind::CustomColor: {
+            float const r = hovered ? kSwatchDotHoverRadiusPx : kSwatchDotRadiusPx;
+            D2D1_ELLIPSE const dot = D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r);
+            res.solid_brush->SetColor(Colorref_to_d2d(item.color));
+            rt->FillEllipse(dot, res.solid_brush.Get());
+            res.solid_brush->SetColor(kBrandInk);
+            rt->DrawEllipse(dot, res.solid_brush.Get(), 1.f);
+            if (item.selected || hovered) {
+                float const ring_r = r + 2.f;
+                res.solid_brush->SetColor(item.selected ? kBrandGreen : kBrandInk);
+                rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), ring_r, ring_r),
+                                res.solid_brush.Get(), kPropertyPillActiveRingWidthPx);
+            }
+            break;
+        }
+        case core::SwatchStripItemKind::ColorPicker: {
+            if (hovered) {
+                res.solid_brush->SetColor(kBrandCallout);
+                rt->FillRoundedRectangle(
+                    D2D1::RoundedRect(item_rf, kPropertyPillControlRadiusPx,
+                                      kPropertyPillControlRadiusPx),
+                    res.solid_brush.Get());
+            }
+            D2D1_ELLIPSE const spectrum = D2D1::Ellipse(
+                D2D1::Point2F(cx, cy), kSwatchPickerRadiusPx, kSwatchPickerRadiusPx);
+            if (res.hue_spectrum_brush) {
+                res.hue_spectrum_brush->SetStartPoint(
+                    D2D1::Point2F(cx - kSwatchPickerRadiusPx, cy));
+                res.hue_spectrum_brush->SetEndPoint(
+                    D2D1::Point2F(cx + kSwatchPickerRadiusPx, cy));
+                rt->FillEllipse(spectrum, res.hue_spectrum_brush.Get());
+            }
+            res.solid_brush->SetColor(hovered ? kBrandGreen : kBrandInk);
+            rt->DrawEllipse(spectrum, res.solid_brush.Get(),
+                            hovered ? kPropertyUiBorderWidthPx : 1.f);
+            break;
+        }
+        case core::SwatchStripItemKind::Eyedropper: {
+            if (hovered) {
+                res.solid_brush->SetColor(kBrandCallout);
+                rt->FillRoundedRectangle(
+                    D2D1::RoundedRect(item_rf, kPropertyPillControlRadiusPx,
+                                      kPropertyPillControlRadiusPx),
+                    res.solid_brush.Get());
+            }
+            Draw_eyedropper_glyph(rt, res.solid_brush.Get(), D2D1::Point2F(cx, cy),
+                                  kSwatchEyedropperGlyphSizePx, kBrandInk);
+            break;
+        }
+        }
+    }
+}
+
+void Draw_font_dropdown(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                        D2DPaintInput const &input) {
+    if (input.font_dropdown == nullptr || !input.font_dropdown->visible) {
+        return;
+    }
+    core::FontDropdownLayout const &dd = *input.font_dropdown;
+    D2D1_RECT_F const rf = Rect(dd.bounds);
+    if (!Box_reaches_target(rt, rf.left - kPropertyUiCullMarginPx,
+                            rf.top - kPropertyUiCullMarginPx,
+                            rf.right + kPropertyUiCullMarginPx,
+                            rf.bottom + kPropertyUiCullBottomMarginPx)) {
+        return;
+    }
+
+    // Soft drop shadow.
+    D2D1_RECT_F const shadow_rf =
+        D2D1::RectF(rf.left, rf.top + kPropertyUiShadowOffsetYPx, rf.right,
+                    rf.bottom + kPropertyUiShadowOffsetYPx);
+    res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, kPropertyUiShadowAlpha));
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(shadow_rf, kFontDropdownRadiusPx, kFontDropdownRadiusPx),
+        res.solid_brush.Get());
+
+    // Paper card + Ink border.
+    res.solid_brush->SetColor(kBrandPaper);
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(rf, kFontDropdownRadiusPx, kFontDropdownRadiusPx),
+        res.solid_brush.Get());
+    D2D1_RECT_F const border_rf =
+        D2D1::RectF(rf.left + kHalfPixel, rf.top + kHalfPixel, rf.right - kHalfPixel,
+                    rf.bottom - kHalfPixel);
+    res.solid_brush->SetColor(kBrandInk);
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(border_rf,
+                                               kFontDropdownRadiusPx - kHalfPixel,
+                                               kFontDropdownRadiusPx - kHalfPixel),
+                             res.solid_brush.Get(), kPropertyUiBorderWidthPx);
+
+    if (dd.rows.empty()) {
+        Draw_centered_pill_label(rt, res, rf, L"No matching fonts", kBrandInkSoft);
+        return;
+    }
+
+    for (core::FontDropdownRowView const &row : dd.rows) {
+        if (row.divider_before) {
+            float const dy = static_cast<float>(row.divider_y) + kHalfPixel;
+            res.solid_brush->SetColor(kBrandRule);
+            rt->DrawLine(D2D1::Point2F(rf.left + kFontDropdownTextPadPx, dy),
+                         D2D1::Point2F(rf.right - kFontDropdownTextPadPx, dy),
+                         res.solid_brush.Get(), kPropertyUiDividerWidthPx);
+        }
+
+        D2D1_RECT_F const row_rf = Rect(row.bounds);
+        if (row.highlighted || row.active) {
+            res.solid_brush->SetColor(row.highlighted ? kBrandInk : kBrandCallout);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(row_rf, kFontDropdownRowRadiusPx,
+                                                       kFontDropdownRowRadiusPx),
+                                     res.solid_brush.Get());
+        }
+
+        float const text_left = row_rf.left + kFontDropdownTextPadPx;
+        float const text_max_w =
+            std::max(1.f, (row_rf.right - row_rf.left) - kFontDropdownTextPadPx -
+                              kFontDropdownCheckReservePx);
+        if (auto const *const preview =
+                Find_or_create_font_dropdown_preview(res, row.family, text_max_w);
+            preview != nullptr && preview->layout) {
+            rt->PushAxisAlignedClip(row_rf, D2D1_ANTIALIAS_MODE_ALIASED);
+            res.solid_brush->SetColor(row.highlighted ? kBrandPaper : kBrandInk);
+            rt->DrawTextLayout(D2D1::Point2F(text_left, row_rf.top),
+                               preview->layout.Get(), res.solid_brush.Get());
+            rt->PopAxisAlignedClip();
+        }
+
+        if (row.active) {
+            float const cx = row_rf.right - (kFontDropdownCheckReservePx * kHalfPixel);
+            float const cy = (row_rf.top + row_rf.bottom) * kHalfPixel;
+            res.solid_brush->SetColor(kBrandGreen);
+            rt->DrawLine(
+                D2D1::Point2F(cx - kFontDropdownCheckLeftOffsetPx, cy),
+                D2D1::Point2F(cx - 1.f, cy + kFontDropdownCheckVerticalOffsetPx),
+                res.solid_brush.Get(), 2.f, res.round_cap_style.Get());
+            rt->DrawLine(
+                D2D1::Point2F(cx - 1.f, cy + kFontDropdownCheckVerticalOffsetPx),
+                D2D1::Point2F(cx + kFontDropdownCheckRightOffsetPx,
+                              cy - kFontDropdownCheckVerticalOffsetPx),
+                res.solid_brush.Get(), 2.f, res.round_cap_style.Get());
+        }
+    }
+
+    if (!dd.scrollbar_track.Is_empty() && !dd.scrollbar_thumb.Is_empty()) {
+        res.solid_brush->SetColor(kBrandCallout);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(Rect(dd.scrollbar_track),
+                                                   kFontDropdownScrollbarRadiusPx,
+                                                   kFontDropdownScrollbarRadiusPx),
+                                 res.solid_brush.Get());
+        res.solid_brush->SetColor(kBrandInkSoft);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(Rect(dd.scrollbar_thumb),
+                                                   kFontDropdownScrollbarRadiusPx,
+                                                   kFontDropdownScrollbarRadiusPx),
+                                 res.solid_brush.Get());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Color-only radial wheel (Right-Click / Tab)
+// ---------------------------------------------------------------------------
 
 void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                           D2DPaintInput const &input) {
     GREENFLAME_PROFILE_FUNCTION();
 
-    if (!input.show_selection_wheel || input.selection_wheel_segment_count == 0) {
-        return;
-    }
-    if (!res.factory) {
-        return;
-    }
-
-    bool const has_hub = input.selection_wheel_has_style_hub;
-    bool const has_highlighter_hub = input.selection_wheel_has_highlighter_hub;
-    bool const font_ring =
-        has_hub && input.text_wheel_active_mode == core::TextWheelMode::Font;
-    bool const opacity_ring =
-        has_highlighter_hub &&
-        input.highlighter_wheel_active_mode == core::HighlighterWheelMode::Opacity;
-
-    // Validate: non-hub wheels need a color array matching the segment count.
-    if (!has_hub && !has_highlighter_hub &&
-        input.selection_wheel_colors.size() < input.selection_wheel_segment_count) {
+    size_t const segment_count = input.selection_wheel_colors.size();
+    if (!input.show_selection_wheel || segment_count == 0 || !res.factory) {
         return;
     }
 
@@ -2562,40 +3154,34 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             inner_start, D2D1::SizeF(segment_inner_r, segment_inner_r), 0.f,
             D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, inner_arc_sz));
         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink->Close();
+        (void)sink->Close();
         return path;
     };
 
-    float const half_slot_deg = kWheelAngleHalfCircleDeg /
-                                static_cast<float>(input.selection_wheel_segment_count);
-    float const ring_angle_offset = input.selection_wheel_ring_angle_offset;
-
-    auto const build_segment_band = [&](ID2D1Geometry *outer_geometry,
-                                        ID2D1Geometry *inner_geometry)
-        -> Microsoft::WRL::ComPtr<ID2D1GeometryGroup> {
-        Microsoft::WRL::ComPtr<ID2D1GeometryGroup> band;
-        if (outer_geometry == nullptr || inner_geometry == nullptr) {
-            return band;
-        }
-        ID2D1Geometry *geometries[] = {outer_geometry, inner_geometry};
-        if (FAILED(res.factory->CreateGeometryGroup(
-                D2D1_FILL_MODE_ALTERNATE, geometries, 2, band.GetAddressOf()))) {
+    auto const build_segment_band =
+        [&](ID2D1Geometry *outer_geo,
+            ID2D1Geometry *inner_geo) -> Microsoft::WRL::ComPtr<ID2D1GeometryGroup> {
+        if (outer_geo == nullptr || inner_geo == nullptr) {
             return {};
         }
-        return band;
+        std::array<ID2D1Geometry *, 2> geos = {{outer_geo, inner_geo}};
+        Microsoft::WRL::ComPtr<ID2D1GeometryGroup> group;
+        if (FAILED(res.factory->CreateGeometryGroup(
+                D2D1_FILL_MODE_ALTERNATE, geos.data(), static_cast<UINT32>(geos.size()),
+                group.GetAddressOf()))) {
+            return {};
+        }
+        return group;
     };
 
-    // Rebuild cached ring segment geometries at origin (0, 0) only when ring layout,
-    // selected segment, or hovered segment changes.
     D2DOverlayResources::SelectionWheelCache &cache = res.selection_wheel_cache;
-    bool const ring_cache_matches =
-        cache.segments_valid &&
-        cache.segment_count == input.selection_wheel_segment_count &&
-        cache.clamp_nav == input.selection_wheel_clamp_nav &&
-        Float_equal(cache.ring_angle_offset, ring_angle_offset) &&
+    bool const cache_match =
+        cache.segments_valid && cache.segment_count == segment_count &&
         cache.selected_segment == input.selection_wheel_selected_segment &&
         cache.hovered_segment == input.selection_wheel_hovered_segment;
-    if (!ring_cache_matches) {
+    if (!cache_match) {
+        float const half_slot_deg =
+            kWheelAngleHalfCircleDeg / static_cast<float>(segment_count);
         auto const build_segment_path =
             [&](core::SelectionWheelSegmentGeometry const &geo, float segment_outer_r,
                 float segment_inner_r,
@@ -2606,15 +3192,10 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         };
 
         cache.segments.clear();
-        cache.segments.reserve(input.selection_wheel_segment_count);
-        for (size_t seg = 0; seg < input.selection_wheel_segment_count; ++seg) {
-            if (input.selection_wheel_clamp_nav &&
-                seg + 1 == input.selection_wheel_segment_count) {
-                continue;
-            }
+        cache.segments.reserve(segment_count);
+        for (size_t seg = 0; seg < segment_count; ++seg) {
             core::SelectionWheelSegmentGeometry const geo =
-                core::Get_selection_wheel_segment_geometry(
-                    seg, input.selection_wheel_segment_count, ring_angle_offset);
+                core::Get_selection_wheel_segment_geometry(seg, segment_count);
             core::SelectionWheelSegmentVisualMetrics const metrics =
                 core::Get_selection_wheel_segment_visual_metrics(
                     seg, input.selection_wheel_selected_segment,
@@ -2649,9 +3230,6 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
 
             D2DOverlayResources::SelectionWheelCache::CachedSegment entry{};
             entry.seg = seg;
-            float const mid_r =
-                (metrics.outer_radius_px + metrics.inner_radius_px) / 2.f;
-            entry.label_center = arc_pt_origin(mid_r, geo.center_angle_degrees);
             if (black_inner_path) {
                 entry.fill_geometry = black_inner_path;
             } else if (gray_inner_path) {
@@ -2668,59 +3246,24 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             }
             cache.segments.push_back(std::move(entry));
         }
-        cache.segment_count = input.selection_wheel_segment_count;
-        cache.clamp_nav = input.selection_wheel_clamp_nav;
-        cache.ring_angle_offset = ring_angle_offset;
+        cache.segment_count = segment_count;
         cache.selected_segment = input.selection_wheel_selected_segment;
         cache.hovered_segment = input.selection_wheel_hovered_segment;
         cache.segments_valid = true;
     }
 
-    // Draw all wheel parts in wheel-local coordinates (centered at origin).
     D2D1_MATRIX_3X2_F old_transform{};
     rt->GetTransform(&old_transform);
     rt->SetTransform(Compose_translation_before(old_transform, cx, cy));
-    if (res.checker_brush) {
-        res.checker_brush->SetTransform(D2D1::Matrix3x2F::Identity());
-    }
 
-    // --- Ring segments ---
     for (auto const &cached_seg : cache.segments) {
         size_t const seg = cached_seg.seg;
         ID2D1Geometry *const fill_geometry = cached_seg.fill_geometry.Get();
-        if (fill_geometry == nullptr) {
+        if (fill_geometry == nullptr || seg >= segment_count) {
             continue;
         }
-
-        if (font_ring) {
-            res.solid_brush->SetColor(kOverlayButtonFillColor);
-            rt->FillGeometry(fill_geometry, res.solid_brush.Get());
-        } else if (opacity_ring) {
-            if (res.checker_brush) {
-                rt->FillGeometry(fill_geometry, res.checker_brush.Get());
-            }
-            if (seg < core::kHighlighterOpacityPresets.size()) {
-                res.solid_brush->SetColor(Colorref_to_d2d(
-                    input.highlighter_wheel_current_color,
-                    Alpha_from_opacity_percent(core::kHighlighterOpacityPresets[seg])));
-                rt->FillGeometry(fill_geometry, res.solid_brush.Get());
-            }
-        } else if (has_highlighter_hub) {
-            if (seg < input.selection_wheel_colors.size()) {
-                res.solid_brush->SetColor(
-                    Colorref_to_d2d(input.selection_wheel_colors[seg], 1.0f));
-                rt->FillGeometry(fill_geometry, res.solid_brush.Get());
-            } else {
-                continue;
-            }
-        } else if (seg < input.selection_wheel_colors.size()) {
-            res.solid_brush->SetColor(
-                Colorref_to_d2d(input.selection_wheel_colors[seg]));
-            rt->FillGeometry(fill_geometry, res.solid_brush.Get());
-        } else {
-            continue;
-        }
-
+        res.solid_brush->SetColor(Colorref_to_d2d(input.selection_wheel_colors[seg]));
+        rt->FillGeometry(fill_geometry, res.solid_brush.Get());
         if (cached_seg.gray_band) {
             res.solid_brush->SetColor(
                 Colorref_to_d2d(core::kSelectionWheelRingOuterBorderColor, 1.0f));
@@ -2730,318 +3273,8 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
             rt->FillGeometry(cached_seg.black_band.Get(), res.solid_brush.Get());
         }
-
-        if (font_ring && seg < input.selection_wheel_font_families.size()) {
-            std::wstring_view const family =
-                input.selection_wheel_font_families[seg].empty()
-                    ? core::kDefaultTextFontFamilies[seg]
-                    : input.selection_wheel_font_families[seg];
-            if (auto const *const preview =
-                    Find_or_create_wheel_font_preview(res, family);
-                preview != nullptr && preview->layout) {
-                res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
-                rt->DrawTextLayout(
-                    D2D1::Point2F(cached_seg.label_center.x - preview->width / 2.f,
-                                  cached_seg.label_center.y - preview->height / 2.f),
-                    preview->layout.Get(), res.solid_brush.Get());
-            }
-        }
     }
 
-    // --- Hub (text tool / highlighter) ---
-    if (has_hub || has_highlighter_hub) {
-        float const half_gap = core::kTextWheelHubHalfGapPx;
-
-        auto const make_hub_path = [&](bool is_left, float hub_radius,
-                                       float hub_half_gap =
-                                           core::kTextWheelHubHalfGapPx)
-            -> Microsoft::WRL::ComPtr<ID2D1PathGeometry> {
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
-            if (hub_radius <= hub_half_gap) {
-                return path;
-            }
-            float const chord_h =
-                std::sqrtf(hub_radius * hub_radius - hub_half_gap * hub_half_gap);
-            if (FAILED(res.factory->CreatePathGeometry(path.GetAddressOf()))) {
-                return nullptr;
-            }
-            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
-            if (FAILED(path->Open(sink.GetAddressOf()))) {
-                return nullptr;
-            }
-            if (is_left) {
-                D2D1_POINT_2F const p_top = D2D1::Point2F(-hub_half_gap, -chord_h);
-                D2D1_POINT_2F const p_bot = D2D1::Point2F(-hub_half_gap, chord_h);
-                sink->BeginFigure(p_top, D2D1_FIGURE_BEGIN_FILLED);
-                sink->AddArc(D2D1::ArcSegment(
-                    p_bot, D2D1::SizeF(hub_radius, hub_radius), 0.f,
-                    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-                sink->AddLine(p_top);
-            } else {
-                D2D1_POINT_2F const p_top = D2D1::Point2F(hub_half_gap, -chord_h);
-                D2D1_POINT_2F const p_bot = D2D1::Point2F(hub_half_gap, chord_h);
-                sink->BeginFigure(p_top, D2D1_FIGURE_BEGIN_FILLED);
-                sink->AddArc(D2D1::ArcSegment(
-                    p_bot, D2D1::SizeF(hub_radius, hub_radius), 0.f,
-                    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-                sink->AddLine(p_top);
-            }
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-            return path;
-        };
-
-        auto const ensure_hub =
-            [&](D2DOverlayResources::SelectionWheelCache::CachedHub &hub, bool is_left,
-                float radius_px)
-            -> D2DOverlayResources::SelectionWheelCache::CachedHub const & {
-            if (hub.valid && hub.is_left == is_left &&
-                Float_equal(hub.radius_px, radius_px)) {
-                return hub;
-            }
-            hub = {};
-            hub.is_left = is_left;
-            hub.radius_px = radius_px;
-            hub.glyph_center_x =
-                is_left ? -(radius_px + half_gap) / 2.f : +(radius_px + half_gap) / 2.f;
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> outer_path =
-                make_hub_path(is_left, radius_px);
-            if (!outer_path) {
-                return hub;
-            }
-            if (!core::kTextWheelHubDrawBorder) {
-                hub.fill_geometry = outer_path;
-                hub.valid = true;
-                return hub;
-            }
-
-            float const gray_inner_radius =
-                radius_px - core::kSelectionWheelRingOuterBorderWidthPx;
-            float const gray_half_gap =
-                half_gap + core::kSelectionWheelRingOuterBorderWidthPx;
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> gray_inner_path;
-            if (gray_inner_radius > gray_half_gap) {
-                gray_inner_path =
-                    make_hub_path(is_left, gray_inner_radius, gray_half_gap);
-            }
-
-            float const black_inner_radius =
-                gray_inner_radius - core::kSelectionWheelRingInnerBorderWidthPx;
-            float const black_half_gap =
-                gray_half_gap + core::kSelectionWheelRingInnerBorderWidthPx;
-            Microsoft::WRL::ComPtr<ID2D1PathGeometry> black_inner_path;
-            if (black_inner_radius > black_half_gap) {
-                black_inner_path =
-                    make_hub_path(is_left, black_inner_radius, black_half_gap);
-            }
-
-            if (black_inner_path) {
-                hub.fill_geometry = black_inner_path;
-            } else if (gray_inner_path) {
-                hub.fill_geometry = gray_inner_path;
-            } else {
-                hub.fill_geometry = outer_path;
-            }
-            if (gray_inner_path) {
-                hub.gray_band =
-                    build_segment_band(outer_path.Get(), gray_inner_path.Get());
-            }
-            if (gray_inner_path && black_inner_path) {
-                hub.black_band =
-                    build_segment_band(gray_inner_path.Get(), black_inner_path.Get());
-            }
-            hub.valid = true;
-            return hub;
-        };
-
-        auto const hub_fill_color =
-            [](core::SelectionWheelHubVisualMetrics const &metrics) noexcept {
-                if (metrics.is_active) {
-                    return kSelectionWheelHubActiveFill;
-                }
-                switch (metrics.state) {
-                case core::SelectionWheelHubVisualState::Normal:
-                    return kSelectionWheelHubInactiveFill;
-                case core::SelectionWheelHubVisualState::Selected:
-                    return kSelectionWheelHubActiveFill;
-                case core::SelectionWheelHubVisualState::Hovered:
-                    return kSelectionWheelHubHoverFill;
-                }
-                return kSelectionWheelHubInactiveFill;
-            };
-
-        auto const hub_content_color =
-            [&](core::SelectionWheelHubVisualMetrics const &metrics,
-                D2D1_COLOR_F active_color) noexcept {
-                switch (metrics.state) {
-                case core::SelectionWheelHubVisualState::Normal:
-                    return Blend_colors(active_color, hub_fill_color(metrics),
-                                        kSelectionWheelHubContentDimBlendAlpha);
-                case core::SelectionWheelHubVisualState::Selected:
-                case core::SelectionWheelHubVisualState::Hovered:
-                    return active_color;
-                }
-                return active_color;
-            };
-
-        auto const hub_opacity_swipe_opacity =
-            [](core::SelectionWheelHubVisualState state) noexcept {
-                switch (state) {
-                case core::SelectionWheelHubVisualState::Normal:
-                    return kSelectionWheelHubInactiveOpacitySwipeOpacity;
-                case core::SelectionWheelHubVisualState::Selected:
-                case core::SelectionWheelHubVisualState::Hovered:
-                    return 1.0f;
-                }
-                return 1.0f;
-            };
-
-        auto const draw_hub_half =
-            [&](D2DOverlayResources::SelectionWheelCache::CachedHub const &hub,
-                core::SelectionWheelHubVisualMetrics const &metrics) {
-                if (!hub.valid || !hub.fill_geometry) {
-                    return;
-                }
-                res.solid_brush->SetColor(hub_fill_color(metrics));
-                rt->FillGeometry(hub.fill_geometry.Get(), res.solid_brush.Get());
-                if (hub.gray_band) {
-                    res.solid_brush->SetColor(Colorref_to_d2d(
-                        core::kSelectionWheelRingOuterBorderColor, 1.0f));
-                    rt->FillGeometry(hub.gray_band.Get(), res.solid_brush.Get());
-                }
-                if (hub.black_band) {
-                    res.solid_brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f));
-                    rt->FillGeometry(hub.black_band.Get(), res.solid_brush.Get());
-                }
-            };
-
-        auto const draw_hue_glyph =
-            [&](D2DOverlayResources::SelectionWheelCache::CachedHub const &hub,
-                core::SelectionWheelHubVisualMetrics const &metrics) {
-                if (!res.text_wheel_hue_brush) {
-                    return;
-                }
-                float const glyph_w = core::kTextWheelHubGlyphRectWidthPx;
-                float const glyph_h = core::kTextWheelHubGlyphRectHeightPx;
-                D2D1_RECT_F const glyph_rect =
-                    D2D1::RectF(hub.glyph_center_x - glyph_w / 2.f, -glyph_h / 2.f,
-                                hub.glyph_center_x + glyph_w / 2.f, glyph_h / 2.f);
-                res.text_wheel_hue_brush->SetStartPoint(
-                    D2D1::Point2F(glyph_rect.left, 0.f));
-                res.text_wheel_hue_brush->SetEndPoint(
-                    D2D1::Point2F(glyph_rect.right, 0.f));
-                rt->FillRectangle(glyph_rect, res.text_wheel_hue_brush.Get());
-                if (metrics.state == core::SelectionWheelHubVisualState::Normal) {
-                    res.solid_brush->SetColor(
-                        With_alpha(hub_fill_color(metrics),
-                                   kSelectionWheelHubContentDimBlendAlpha));
-                    rt->FillRectangle(glyph_rect, res.solid_brush.Get());
-                }
-                res.solid_brush->SetColor(hub_content_color(metrics, kBrandInkSoft));
-                rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.f);
-            };
-
-        auto const draw_opacity_swipe_glyph =
-            [&](D2DOverlayResources::SelectionWheelCache::CachedHub const &hub,
-                core::SelectionWheelHubVisualMetrics const &metrics) {
-                float const glyph_w = core::kTextWheelHubGlyphRectWidthPx;
-                float const glyph_h = core::kTextWheelHubGlyphRectHeightPx;
-                D2D1_RECT_F const glyph_rect =
-                    D2D1::RectF(hub.glyph_center_x - glyph_w / 2.f, -glyph_h / 2.f,
-                                hub.glyph_center_x + glyph_w / 2.f, glyph_h / 2.f);
-                float const swipe_opacity = hub_opacity_swipe_opacity(metrics.state);
-                constexpr float band_position_divisor =
-                    static_cast<float>(kSelectionWheelHubOpacitySwipeBandCount - 1u);
-                float const band_width =
-                    (glyph_rect.right - glyph_rect.left) /
-                    static_cast<float>(kSelectionWheelHubOpacitySwipeBandCount);
-                for (size_t i = 0; i < kSelectionWheelHubOpacitySwipeBandCount; ++i) {
-                    float const t = static_cast<float>(i) / band_position_divisor;
-                    float const alpha =
-                        (kSelectionWheelHubOpacitySwipeLeadingAlpha * (1.0f - t) +
-                         kSelectionWheelHubOpacitySwipeTrailingAlpha * t) *
-                        swipe_opacity;
-                    float const band_left =
-                        glyph_rect.left + band_width * static_cast<float>(i);
-                    float const band_right = band_left + band_width + 1.0f;
-                    res.solid_brush->SetColor(With_alpha(kBrandInkSoft, alpha));
-                    rt->FillRectangle(D2D1::RectF(band_left, glyph_rect.top, band_right,
-                                                  glyph_rect.bottom),
-                                      res.solid_brush.Get());
-                }
-                res.solid_brush->SetColor(With_alpha(kBrandInkSoft, swipe_opacity));
-                rt->DrawRectangle(glyph_rect, res.solid_brush.Get(), 1.0f);
-            };
-
-        if (has_hub) {
-            bool const left_active =
-                (input.text_wheel_active_mode == core::TextWheelMode::Color);
-            bool const left_hovered =
-                input.text_wheel_hovered_hub ==
-                std::optional<core::TextWheelHubSide>{core::TextWheelHubSide::Color};
-            bool const right_hovered =
-                input.text_wheel_hovered_hub ==
-                std::optional<core::TextWheelHubSide>{core::TextWheelHubSide::Font};
-            core::SelectionWheelHubVisualMetrics const left_metrics =
-                core::Get_selection_wheel_hub_visual_metrics(left_active, left_hovered);
-            core::SelectionWheelHubVisualMetrics const right_metrics =
-                core::Get_selection_wheel_hub_visual_metrics(!left_active,
-                                                             right_hovered);
-            auto const &left_hub =
-                ensure_hub(cache.left_hub, true, left_metrics.radius_px);
-            auto const &right_hub =
-                ensure_hub(cache.right_hub, false, right_metrics.radius_px);
-
-            draw_hub_half(left_hub, left_metrics);
-            draw_hub_half(right_hub, right_metrics);
-            if (left_hub.valid) {
-                draw_hue_glyph(left_hub, left_metrics);
-            }
-            if (right_hub.valid && !input.text_wheel_hub_font_family.empty()) {
-                if (auto const *const preview = Find_or_create_wheel_font_preview(
-                        res, input.text_wheel_hub_font_family);
-                    preview != nullptr && preview->layout) {
-                    res.solid_brush->SetColor(
-                        hub_content_color(right_metrics, kBrandInkSoft));
-                    rt->DrawTextLayout(
-                        D2D1::Point2F(right_hub.glyph_center_x - preview->width / 2.f,
-                                      -preview->height / 2.f),
-                        preview->layout.Get(), res.solid_brush.Get());
-                }
-            }
-        }
-
-        if (has_highlighter_hub) {
-            bool const left_active = (input.highlighter_wheel_active_mode ==
-                                      core::HighlighterWheelMode::Color);
-            bool const left_hovered = input.highlighter_wheel_hovered_hub ==
-                                      std::optional<core::HighlighterWheelHubSide>{
-                                          core::HighlighterWheelHubSide::Color};
-            bool const right_hovered = input.highlighter_wheel_hovered_hub ==
-                                       std::optional<core::HighlighterWheelHubSide>{
-                                           core::HighlighterWheelHubSide::Opacity};
-            core::SelectionWheelHubVisualMetrics const left_metrics =
-                core::Get_selection_wheel_hub_visual_metrics(left_active, left_hovered);
-            core::SelectionWheelHubVisualMetrics const right_metrics =
-                core::Get_selection_wheel_hub_visual_metrics(!left_active,
-                                                             right_hovered);
-            auto const &left_hub =
-                ensure_hub(cache.left_hub, true, left_metrics.radius_px);
-            auto const &right_hub =
-                ensure_hub(cache.right_hub, false, right_metrics.radius_px);
-
-            draw_hub_half(left_hub, left_metrics);
-            draw_hub_half(right_hub, right_metrics);
-            if (left_hub.valid) {
-                draw_hue_glyph(left_hub, left_metrics);
-            }
-            if (right_hub.valid) {
-                draw_opacity_swipe_glyph(right_hub, right_metrics);
-            }
-        }
-    }
-
-    // --- Dual outer curved action tabs hugging the 6 o'clock custom slot (H-9) ---
     if (input.selection_wheel_has_custom_tabs) {
         constexpr std::array<core::CustomWheelActionTab, 2> custom_tabs = {
             {core::CustomWheelActionTab::ColorPicker,
@@ -3087,7 +3320,7 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             float const mid_r = (black_outer_r + black_inner_r) / 2.f;
 
             if (tab == core::CustomWheelActionTab::ColorPicker) {
-                if (res.text_wheel_hue_brush) {
+                if (res.hue_spectrum_brush) {
                     float const fill_gap_deg =
                         core::Selection_wheel_gap_half_angle_degrees(mid_r,
                                                                      black_half_gap);
@@ -3097,9 +3330,9 @@ void Draw_selection_wheel(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                         arc_pt_origin(mid_r, metrics.center_angle_degrees + half_span);
                     D2D1_POINT_2F const end_pt =
                         arc_pt_origin(mid_r, metrics.center_angle_degrees - half_span);
-                    res.text_wheel_hue_brush->SetStartPoint(start_pt);
-                    res.text_wheel_hue_brush->SetEndPoint(end_pt);
-                    rt->FillGeometry(effective_fill, res.text_wheel_hue_brush.Get());
+                    res.hue_spectrum_brush->SetStartPoint(start_pt);
+                    res.hue_spectrum_brush->SetEndPoint(end_pt);
+                    rt->FillGeometry(effective_fill, res.hue_spectrum_brush.Get());
                 }
             } else {
                 res.solid_brush->SetColor(metrics.is_hovered ? kBrandCallout
@@ -3825,13 +4058,6 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             input.show_offscreen_capture_note);
     }
 
-    // Transient center label (e.g. brush size overlay).
-    if (!input.transient_center_label_text.empty() &&
-        !input.final_selection.Is_empty()) {
-        Draw_transient_center_label(rt, res, input.final_selection,
-                                    input.transient_center_label_text);
-    }
-
     // Eyedropper mode: undimmed view with the exact selection magnifier loupe +
     // live color swatch & hex tooltip, hiding region handles/toolbar/wheel.
     if (input.eyedropper_active && vd_width > 0 && vd_height > 0) {
@@ -3883,7 +4109,10 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                                          input.selected_annotation_marquee_phase_px);
         if (input.selected_annotation != nullptr) {
             Draw_annotation_handles(rt, res, input.selected_annotation,
-                                    input.highlighted_line_control_point_index);
+                                    input.highlighted_line_control_point_index,
+                                    /*show_line_arrow_caps=*/!input.annotation_editing,
+                                    input.line_arrow_cap_clamp_bounds,
+                                    input.hovered_line_arrow_cap);
         }
         if (input.line_rail_preview_px.has_value()) {
             Draw_spline_rail_preview(rt, res, *input.line_rail_preview_px);
@@ -3921,7 +4150,7 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             if (input.text_cursor_preview_style.has_value()) {
                 Draw_text_cursor_preview(rt, res, input.cursor_client_px,
                                          *input.text_cursor_preview_style,
-                                         input.selection_wheel_font_families);
+                                         input.preset_font_families);
             }
 
             if (has_clip) {
@@ -3933,7 +4162,10 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     // Toolbar buttons + tooltip.
     Draw_toolbar(rt, res, input);
 
-    // Color wheel.
+    // Unified property pill, swatch strip, font combo dropdown, and radial color wheel.
+    Draw_property_pill(rt, res, input);
+    Draw_swatch_strip(rt, res, input);
+    Draw_font_dropdown(rt, res, input);
     Draw_selection_wheel(rt, res, input);
 }
 
@@ -5144,16 +5376,6 @@ Compute_cursor_preview_bounds(D2DPaintInput const &input) noexcept {
     return bounds;
 }
 
-[[nodiscard]] core::RectPx Compute_wheel_dirty_bounds(core::PointPx center) noexcept {
-    int32_t const r = static_cast<int32_t>(std::ceil(
-        static_cast<float>(core::kSelectionWheelOuterDiameterPx) / 2.f +
-        core::kSelectionWheelHoverOuterInflationPx + core::kCustomWheelTabGapPx +
-        core::kCustomWheelTabThicknessPx + core::kCustomWheelTabHoverOuterInflationPx +
-        kWheelDirtyExtraMarginPx));
-    return core::RectPx::From_ltrb(center.x - r, center.y - r, center.x + r,
-                                   center.y + r);
-}
-
 [[nodiscard]] core::RectPx
 Compute_draft_text_bounds(D2DOverlayResources const &res,
                           D2DPaintInput const &input) noexcept {
@@ -5177,6 +5399,16 @@ Compute_draft_text_bounds(D2DOverlayResources const &res,
         bounds = Union_non_empty(bounds, text_box);
     }
     return bounds;
+}
+
+[[nodiscard]] core::RectPx Compute_wheel_dirty_bounds(core::PointPx center) noexcept {
+    int32_t const r = static_cast<int32_t>(std::ceil(
+        static_cast<float>(core::kSelectionWheelOuterDiameterPx) / 2.f +
+        core::kSelectionWheelHoverOuterInflationPx + core::kCustomWheelTabGapPx +
+        core::kCustomWheelTabThicknessPx + core::kCustomWheelTabHoverOuterInflationPx +
+        kWheelDirtyExtraMarginPx));
+    return core::RectPx::From_ltrb(center.x - r, center.y - r, center.x + r,
+                                   center.y + r);
 }
 
 [[nodiscard]] D2DOverlayResources::LastFrameSnapshot
@@ -5210,7 +5442,6 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
     snap.show_selection_size_center_label = input.show_selection_size_center_label;
     snap.show_offscreen_capture_note = input.show_offscreen_capture_note;
     snap.selection_size_override = input.selection_size_override;
-    snap.transient_center_label_text.assign(input.transient_center_label_text);
     snap.cursor_client_px = input.cursor_client_px;
     core::PointPx const raw_guide =
         input.dragging && input.selection_drag_corner_guide_px.has_value()
@@ -5276,26 +5507,27 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
     }
     snap.toolbar_tooltip_text.assign(input.toolbar_tooltip_text);
     snap.hovered_toolbar_bounds = input.hovered_toolbar_bounds;
+    if (input.property_pill != nullptr && input.property_pill->visible) {
+        snap.property_pill = *input.property_pill;
+    }
+    snap.property_pill_hovered_item = input.property_pill_hovered_item;
+    if (input.swatch_strip != nullptr && input.swatch_strip->visible) {
+        snap.swatch_strip = *input.swatch_strip;
+    }
+    snap.swatch_strip_hovered_item = input.swatch_strip_hovered_item;
+    if (input.font_dropdown != nullptr && input.font_dropdown->visible) {
+        snap.font_dropdown = *input.font_dropdown;
+    }
     snap.show_selection_wheel = input.show_selection_wheel;
-    snap.wheel_center_px = input.selection_wheel_center_px;
-    snap.wheel_segment_count = input.selection_wheel_segment_count;
-    snap.wheel_selected_segment = input.selection_wheel_selected_segment;
-    snap.wheel_hovered_segment = input.selection_wheel_hovered_segment;
-    snap.wheel_ring_angle_offset = input.selection_wheel_ring_angle_offset;
-    snap.wheel_colors_hash = Hash_color_span(input.selection_wheel_colors);
-    snap.selection_wheel_has_style_hub = input.selection_wheel_has_style_hub;
-    snap.selection_wheel_has_highlighter_hub =
-        input.selection_wheel_has_highlighter_hub;
+    snap.selection_wheel_center_px = input.selection_wheel_center_px;
+    snap.selection_wheel_segment_count = input.selection_wheel_colors.size();
+    snap.selection_wheel_selected_segment = input.selection_wheel_selected_segment;
+    snap.selection_wheel_hovered_segment = input.selection_wheel_hovered_segment;
     snap.selection_wheel_has_custom_tabs = input.selection_wheel_has_custom_tabs;
-    snap.selection_wheel_clamp_nav = input.selection_wheel_clamp_nav;
-    snap.text_wheel_active_mode = input.text_wheel_active_mode;
-    snap.highlighter_wheel_active_mode = input.highlighter_wheel_active_mode;
-    snap.text_wheel_hovered_hub = input.text_wheel_hovered_hub;
-    snap.highlighter_wheel_hovered_hub = input.highlighter_wheel_hovered_hub;
     snap.custom_wheel_hovered_tab = input.custom_wheel_hovered_tab;
-    snap.highlighter_wheel_color = input.highlighter_wheel_current_color;
-    snap.highlighter_wheel_opacity_percent =
-        input.highlighter_wheel_current_opacity_percent;
+    snap.selection_wheel_colors_hash = Hash_color_span(input.selection_wheel_colors);
+    snap.hovered_line_arrow_cap = input.hovered_line_arrow_cap;
+    snap.line_arrow_cap_clamp_bounds = input.line_arrow_cap_clamp_bounds;
     snap.had_freehand_draft = plan.freehand_draft;
     snap.freehand_live_clips = plan.freehand_live.clips;
     snap.had_frozen_draft = plan.frozen_draft != nullptr;
@@ -5315,9 +5547,8 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
         snap.draft_text_origin = input.draft_text_annotation->origin;
         snap.draft_text_point_size = input.draft_text_annotation->base_style.point_size;
         snap.draft_text_color = input.draft_text_annotation->base_style.color;
-        snap.draft_text_font_family.assign(
-            Resolve_text_font_family(input.draft_text_annotation->base_style,
-                                     input.selection_wheel_font_families));
+        snap.draft_text_font_family.assign(Resolve_text_font_family(
+            input.draft_text_annotation->base_style, input.preset_font_families));
         snap.draft_text_runs = input.draft_text_annotation->runs;
         snap.draft_text_selection_rects = input.draft_text_selection_rects;
         snap.draft_text_spell_errors = input.draft_text_spell_errors;
@@ -5470,9 +5701,6 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
         mark_rect(Grow_rect_px(prev.live_rect, kSelectionChromeDirtyMarginPx));
         mark_rect(Grow_rect_px(cur.live_rect, kSelectionChromeDirtyMarginPx));
     }
-    if (prev.transient_center_label_text != cur.transient_center_label_text) {
-        mark_rect(Grow_rect_px(cur.final_selection, kSelectionChromeDirtyMarginPx));
-    }
 
     // Eyedropper mode (undimmed view + crosshair + magnifier + hex tooltip).
     if (cur.eyedropper_active) {
@@ -5547,22 +5775,24 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
         mark_rect(Grow_rect_px(disp_sel, kHandleHighlightDirtyMarginPx));
     }
 
-    // Selected annotation marquee + handles + marquee selection rect.
+    // Selected annotation marquee + handles + endpoint arrow caps + marquee rect.
     if (prev.selected_annotation_bounds != cur.selected_annotation_bounds ||
         prev.selected_annotation_id != cur.selected_annotation_id ||
         prev.selected_line_control_points_hash !=
             cur.selected_line_control_points_hash ||
         prev.highlighted_line_control_point_index !=
             cur.highlighted_line_control_point_index ||
+        prev.hovered_line_arrow_cap != cur.hovered_line_arrow_cap ||
+        prev.line_arrow_cap_clamp_bounds != cur.line_arrow_cap_clamp_bounds ||
         (cur.selected_annotation_bounds.has_value() &&
          prev.marquee_phase_px != cur.marquee_phase_px)) {
+        int32_t const handle_margin =
+            core::kLineArrowCapOffsetPx + core::kLineArrowCapDiameterPx;
         if (prev.selected_annotation_bounds.has_value()) {
-            mark_rect(Grow_rect_px(*prev.selected_annotation_bounds,
-                                   core::kAnnotationHandleOuterSizePx));
+            mark_rect(Grow_rect_px(*prev.selected_annotation_bounds, handle_margin));
         }
         if (cur.selected_annotation_bounds.has_value()) {
-            mark_rect(Grow_rect_px(*cur.selected_annotation_bounds,
-                                   core::kAnnotationHandleOuterSizePx));
+            mark_rect(Grow_rect_px(*cur.selected_annotation_bounds, handle_margin));
         }
     }
     if (prev.line_rail_preview_px != cur.line_rail_preview_px) {
@@ -5623,35 +5853,55 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
         mark_tooltip(cur.hovered_toolbar_bounds);
     }
 
-    // Selection wheel.
-    bool const wheel_changed =
-        prev.show_selection_wheel != cur.show_selection_wheel ||
-        (cur.show_selection_wheel &&
-         (prev.wheel_center_px != cur.wheel_center_px ||
-          prev.wheel_segment_count != cur.wheel_segment_count ||
-          prev.wheel_selected_segment != cur.wheel_selected_segment ||
-          prev.wheel_hovered_segment != cur.wheel_hovered_segment ||
-          !Float_equal(prev.wheel_ring_angle_offset, cur.wheel_ring_angle_offset) ||
-          prev.wheel_colors_hash != cur.wheel_colors_hash ||
-          prev.selection_wheel_has_style_hub != cur.selection_wheel_has_style_hub ||
-          prev.selection_wheel_has_highlighter_hub !=
-              cur.selection_wheel_has_highlighter_hub ||
-          prev.selection_wheel_has_custom_tabs != cur.selection_wheel_has_custom_tabs ||
-          prev.selection_wheel_clamp_nav != cur.selection_wheel_clamp_nav ||
-          prev.text_wheel_active_mode != cur.text_wheel_active_mode ||
-          prev.highlighter_wheel_active_mode != cur.highlighter_wheel_active_mode ||
-          prev.text_wheel_hovered_hub != cur.text_wheel_hovered_hub ||
-          prev.highlighter_wheel_hovered_hub != cur.highlighter_wheel_hovered_hub ||
-          prev.custom_wheel_hovered_tab != cur.custom_wheel_hovered_tab ||
-          prev.highlighter_wheel_color != cur.highlighter_wheel_color ||
-          prev.highlighter_wheel_opacity_percent !=
-              cur.highlighter_wheel_opacity_percent));
-    if (wheel_changed) {
-        if (prev.show_selection_wheel) {
-            mark_rect(Compute_wheel_dirty_bounds(prev.wheel_center_px));
+    // Property pill, swatch strip, and font dropdown.
+    if (prev.property_pill != cur.property_pill ||
+        prev.property_pill_hovered_item != cur.property_pill_hovered_item) {
+        if (prev.property_pill.visible) {
+            mark_rect(
+                Grow_rect_px(prev.property_pill.bounds, kPropertyUiDirtyMarginPx));
         }
-        if (cur.show_selection_wheel) {
-            mark_rect(Compute_wheel_dirty_bounds(cur.wheel_center_px));
+        if (cur.property_pill.visible) {
+            mark_rect(Grow_rect_px(cur.property_pill.bounds, kPropertyUiDirtyMarginPx));
+        }
+    }
+    if (prev.swatch_strip != cur.swatch_strip ||
+        prev.swatch_strip_hovered_item != cur.swatch_strip_hovered_item) {
+        if (prev.swatch_strip.visible) {
+            mark_rect(Grow_rect_px(prev.swatch_strip.bounds, kPropertyUiDirtyMarginPx));
+        }
+        if (cur.swatch_strip.visible) {
+            mark_rect(Grow_rect_px(cur.swatch_strip.bounds, kPropertyUiDirtyMarginPx));
+        }
+    }
+    if (prev.font_dropdown != cur.font_dropdown) {
+        if (prev.font_dropdown.visible) {
+            mark_rect(
+                Grow_rect_px(prev.font_dropdown.bounds, kPropertyUiDirtyMarginPx));
+        }
+        if (cur.font_dropdown.visible) {
+            mark_rect(Grow_rect_px(cur.font_dropdown.bounds, kPropertyUiDirtyMarginPx));
+        }
+    }
+    if (prev.show_selection_wheel || cur.show_selection_wheel) {
+        bool const wheel_changed =
+            prev.show_selection_wheel != cur.show_selection_wheel ||
+            prev.selection_wheel_center_px != cur.selection_wheel_center_px ||
+            prev.selection_wheel_segment_count != cur.selection_wheel_segment_count ||
+            prev.selection_wheel_selected_segment !=
+                cur.selection_wheel_selected_segment ||
+            prev.selection_wheel_hovered_segment !=
+                cur.selection_wheel_hovered_segment ||
+            prev.selection_wheel_has_custom_tabs !=
+                cur.selection_wheel_has_custom_tabs ||
+            prev.custom_wheel_hovered_tab != cur.custom_wheel_hovered_tab ||
+            prev.selection_wheel_colors_hash != cur.selection_wheel_colors_hash;
+        if (wheel_changed) {
+            if (prev.show_selection_wheel) {
+                mark_rect(Compute_wheel_dirty_bounds(prev.selection_wheel_center_px));
+            }
+            if (cur.show_selection_wheel) {
+                mark_rect(Compute_wheel_dirty_bounds(cur.selection_wheel_center_px));
+            }
         }
     }
 

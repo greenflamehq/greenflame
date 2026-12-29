@@ -80,6 +80,36 @@ class UpdateAnnotationCommand final : public ICommand {
     std::string_view description_ = {};
 };
 
+struct AnnotationUpdateEntry final {
+    size_t index = 0;
+    Annotation before = {};
+    Annotation after = {};
+};
+
+class EditAnnotationsCommand final : public ICommand {
+  public:
+    EditAnnotationsCommand(AnnotationController *controller,
+                           std::vector<AnnotationUpdateEntry> primary_updates,
+                           std::vector<AnnotationUpdateEntry> reactive_updates,
+                           AnnotationSelection selection_before,
+                           AnnotationSelection selection_after,
+                           std::string_view description, uint64_t coalesce_id = 0);
+
+    void Undo() override;
+    void Redo() override;
+    [[nodiscard]] bool Try_merge(ICommand &newer) override;
+    std::string_view Description() const override { return description_; }
+
+  private:
+    AnnotationController *controller_ = nullptr;
+    std::vector<AnnotationUpdateEntry> primary_updates_ = {};
+    std::vector<AnnotationUpdateEntry> reactive_updates_ = {};
+    AnnotationSelection selection_before_ = {};
+    AnnotationSelection selection_after_ = {};
+    std::string_view description_ = {};
+    uint64_t coalesce_id_ = 0;
+};
+
 class AddBubbleAnnotationCommand final : public ICommand {
   public:
     AddBubbleAnnotationCommand(AnnotationController *controller, size_t index,

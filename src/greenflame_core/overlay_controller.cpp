@@ -243,6 +243,7 @@ bool OverlayController::Step_history(bool redo) {
     if (redo ? !undo_stack_.Can_redo() : !undo_stack_.Can_undo()) {
         return true;
     }
+    annotation_controller_.Break_style_edit_coalescing();
     std::vector<Annotation> const before(annotation_controller_.Annotations().begin(),
                                          annotation_controller_.Annotations().end());
     uint64_t const full_recomputes =
@@ -301,6 +302,28 @@ bool OverlayController::Set_line_arrow_mode(LineArrowMode mode) noexcept {
         return false;
     }
     return annotation_controller_.Set_line_arrow_mode(mode);
+}
+
+bool OverlayController::Rect_filled() const noexcept {
+    return annotation_controller_.Rect_filled();
+}
+
+bool OverlayController::Set_rect_filled(bool filled) noexcept {
+    if (Is_manipulating() || Has_active_text_edit()) {
+        return false;
+    }
+    return annotation_controller_.Set_rect_filled(filled);
+}
+
+bool OverlayController::Ellipse_filled() const noexcept {
+    return annotation_controller_.Ellipse_filled();
+}
+
+bool OverlayController::Set_ellipse_filled(bool filled) noexcept {
+    if (Is_manipulating() || Has_active_text_edit()) {
+        return false;
+    }
+    return annotation_controller_.Set_ellipse_filled(filled);
 }
 
 OverlayAction OverlayController::On_delete_selected_annotation() {
@@ -404,6 +427,10 @@ TextEditController *OverlayController::Active_text_edit() noexcept {
     return annotation_controller_.Active_text_edit();
 }
 
+TextEditController const *OverlayController::Active_text_edit() const noexcept {
+    return annotation_controller_.Active_text_edit();
+}
+
 int32_t OverlayController::Text_point_size() const noexcept {
     return annotation_controller_.Text_point_size();
 }
@@ -420,6 +447,18 @@ bool OverlayController::Set_text_current_font(TextFontChoice choice) noexcept {
     return true;
 }
 
+std::wstring_view OverlayController::Text_current_font_family() const noexcept {
+    return annotation_controller_.Text_current_font_family();
+}
+
+bool OverlayController::Set_text_current_font_family(std::wstring_view font_family) {
+    if (Blocks_style_change()) {
+        return false;
+    }
+    annotation_controller_.Set_text_current_font_family(font_family);
+    return true;
+}
+
 TextFontChoice OverlayController::Bubble_current_font() const noexcept {
     return annotation_controller_.Bubble_current_font();
 }
@@ -430,6 +469,55 @@ bool OverlayController::Set_bubble_current_font(TextFontChoice choice) noexcept 
     }
     annotation_controller_.Set_bubble_current_font(choice);
     return true;
+}
+
+std::wstring_view OverlayController::Bubble_current_font_family() const noexcept {
+    return annotation_controller_.Bubble_current_font_family();
+}
+
+bool OverlayController::Set_bubble_current_font_family(std::wstring_view font_family) {
+    if (Blocks_style_change()) {
+        return false;
+    }
+    annotation_controller_.Set_bubble_current_font_family(font_family);
+    return true;
+}
+
+bool OverlayController::Set_active_text_draft_color(COLORREF color) {
+    if (Is_manipulating() || !Has_active_text_edit()) {
+        return false;
+    }
+    return annotation_controller_.Set_active_text_draft_color(color);
+}
+
+bool OverlayController::Set_active_text_draft_font(TextFontChoice choice) {
+    if (Is_manipulating() || !Has_active_text_edit()) {
+        return false;
+    }
+    return annotation_controller_.Set_active_text_draft_font(choice);
+}
+
+bool OverlayController::Set_active_text_draft_font_family(
+    std::wstring_view font_family) {
+    if (Is_manipulating() || !Has_active_text_edit()) {
+        return false;
+    }
+    return annotation_controller_.Set_active_text_draft_font_family(font_family);
+}
+
+std::optional<int32_t>
+OverlayController::Adjust_active_text_draft_size(int32_t delta_steps) {
+    if (Is_manipulating() || !Has_active_text_edit()) {
+        return std::nullopt;
+    }
+    return annotation_controller_.Adjust_active_text_draft_size(delta_steps);
+}
+
+bool OverlayController::Toggle_active_text_draft_style(TextStyleToggle which) {
+    if (Is_manipulating() || !Has_active_text_edit()) {
+        return false;
+    }
+    return annotation_controller_.Toggle_active_text_draft_style(which);
 }
 
 bool OverlayController::Commit_active_text_edit() {
@@ -743,6 +831,125 @@ std::optional<int32_t> OverlayController::Adjust_tool_size(int32_t delta_steps) 
         return std::nullopt;
     }
     return annotation_controller_.Tool_physical_size(*active_tool);
+}
+
+bool OverlayController::Can_edit_selected_annotation() const noexcept {
+    return !state_.final_selection.Is_empty() && !Blocks_style_change() &&
+           annotation_controller_.Can_edit_selected_annotation();
+}
+
+std::optional<int32_t>
+OverlayController::Selected_annotation_size_step() const noexcept {
+    if (!Can_edit_selected_annotation()) {
+        return std::nullopt;
+    }
+    return annotation_controller_.Selected_annotation_size_step();
+}
+
+void OverlayController::Break_selected_annotation_style_coalescing() noexcept {
+    annotation_controller_.Break_style_edit_coalescing();
+}
+
+OverlayAction OverlayController::Edit_selected_annotation_style(
+    SelectedAnnotationStyleMutation const &mutation) {
+    if (!Can_edit_selected_annotation()) {
+        return OverlayAction::None;
+    }
+    if (annotation_controller_.Apply_style_mutation_to_annotations(
+            undo_stack_, annotation_controller_.Selected_annotation_ids(), mutation)) {
+        return OverlayAction::InvalidateFrozenCache;
+    }
+    return annotation_controller_.Obfuscate_rebuild_failed() ? OverlayAction::FailClose
+                                                             : OverlayAction::None;
+}
+
+OverlayAction OverlayController::Set_selected_annotation_color(COLORREF color) {
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.color = color;
+    mutation.description = "Change annotation color";
+    return Edit_selected_annotation_style(mutation);
+}
+
+OverlayAction OverlayController::Set_selected_line_arrow_mode(LineArrowMode mode) {
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.line_arrow_mode = mode;
+    mutation.description = "Change line arrowheads";
+    return Edit_selected_annotation_style(mutation);
+}
+
+OverlayAction OverlayController::Toggle_selected_line_endpoint_arrow(
+    AnnotationLineEndpoint endpoint) {
+    if (!Can_edit_selected_annotation()) {
+        return OverlayAction::None;
+    }
+    Annotation const *const selected = annotation_controller_.Selected_annotation();
+    if (selected == nullptr) {
+        return OverlayAction::None;
+    }
+    LineAnnotation const *const line = std::get_if<LineAnnotation>(&selected->data);
+    if (line == nullptr) {
+        return OverlayAction::None;
+    }
+    bool const next_start = endpoint == AnnotationLineEndpoint::Start
+                                ? !line->arrow_start
+                                : line->arrow_start;
+    bool const next_end =
+        endpoint == AnnotationLineEndpoint::End ? !line->arrow_end : line->arrow_end;
+    return Set_selected_line_arrow_mode(
+        Line_arrow_mode_from_ends(next_start, next_end));
+}
+
+OverlayAction OverlayController::Set_selected_shape_filled(bool filled) {
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.shape_filled = filled;
+    mutation.description =
+        filled ? "Fill shape annotation" : "Outline shape annotation";
+    return Edit_selected_annotation_style(mutation);
+}
+
+OverlayAction
+OverlayController::Set_selected_highlighter_opacity_percent(int32_t opacity_percent) {
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.highlighter_opacity_percent = opacity_percent;
+    mutation.description = "Change highlighter opacity";
+    return Edit_selected_annotation_style(mutation);
+}
+
+OverlayAction OverlayController::Set_selected_obfuscate_blur_mode(bool blur) {
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.obfuscate_blur_mode = blur;
+    mutation.description =
+        blur ? "Switch obfuscate to blur" : "Switch obfuscate to pixelate";
+    return Edit_selected_annotation_style(mutation);
+}
+
+OverlayAction OverlayController::Set_selected_text_font(TextFontChoice choice) {
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.text_font_choice = choice;
+    mutation.description = "Change text font";
+    return Edit_selected_annotation_style(mutation);
+}
+
+OverlayAction
+OverlayController::Set_selected_text_font_family(std::wstring_view font_family) {
+    if (font_family.empty()) {
+        return OverlayAction::None;
+    }
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.text_font_family = std::wstring(font_family);
+    mutation.description = "Change text font";
+    return Edit_selected_annotation_style(mutation);
+}
+
+OverlayAction OverlayController::Adjust_selected_annotation_size(int32_t delta_steps) {
+    if (delta_steps == 0 || !Can_edit_selected_annotation()) {
+        return OverlayAction::None;
+    }
+    SelectedAnnotationStyleMutation mutation{};
+    mutation.size_delta_steps = delta_steps;
+    mutation.coalesce_undo = true;
+    mutation.description = "Resize annotation style";
+    return Edit_selected_annotation_style(mutation);
 }
 
 bool OverlayController::Should_show_annotation_toolbar() const noexcept {

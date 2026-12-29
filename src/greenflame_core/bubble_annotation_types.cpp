@@ -1,6 +1,6 @@
 #include "greenflame_core/bubble_annotation_types.h"
 
-#include "greenflame_core/selection_wheel.h"
+#include "greenflame_core/annotation_palette.h"
 
 namespace greenflame::core {
 

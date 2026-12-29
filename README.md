@@ -87,19 +87,31 @@ Press a hotkey or use the toolbar to toggle a tool on or off.
 | **T** | Text |
 | **N** | Bubble |
 
-**Line / Arrow:** Clicking the unified Line / Arrow button on the toolbar expands it inline into four grouped preset buttons — plain line, end arrow, start arrow, and double-headed arrow — and arms the last-used preset (default: end arrow). Click another preset to switch immediately, or click the active preset again to disarm and collapse the group.
+**Line / Arrow, Rectangle, and Ellipse inline rails:** Clicking the unified **Line / Arrow** button expands inline into four grouped presets (plain line, end arrow, start arrow, both arrows). Clicking **Rectangle** or **Ellipse** expands inline into two grouped presets (outlined and filled). Each remembers its last-used variant across sessions; click the active preset again to disarm and collapse the rail.
 
-**Bubble:** Left-click inside the selection to place a numbered circle. The number auto-increments with each placement and decrements on undo. Right-click opens a style wheel; a central hub switches it between 8 color slots and 4 font choices. The number color is chosen automatically for contrast (black on light fills, white on dark fills).
+**Bubble:** Left-click inside the selection to place a numbered circle. The number auto-increments with each placement and decrements on undo. Use the docked creation pill (color swatch strip and font combo box) to style bubbles before placement. The number color is chosen automatically for contrast (black on light fills, white on dark fills). Committed bubbles can be moved and deleted, but cannot be style-edited after placement.
 
 **Highlighter:** While drawing, holding the mouse still for 800 ms snaps the stroke to a straight bar from the start point to the cursor. After snapping, the end of the bar tracks the mouse live until release — the snap is one-way and cannot be reverted to freehand. The wait time is configurable via `tools.highlighter.pause_straighten_ms` (see [Configuration](#configuration)); setting it to `0` makes every stroke start as a straight bar immediately.
 
 **Obfuscate:** Drag out a rectangle to blur or pixelate the content underneath it. `tools.obfuscate.block_size = 1` uses blur mode; `2..50` uses block pixelation. Obfuscates can be moved and resized later, and they recompute when lower overlapping annotations change.
 
-### Tool options
+### Tool options and editing committed annotations
 
-**Color:** With an annotation tool other than **Obfuscate** active, **right-click** anywhere (or press **Tab**) to open that tool's **selection wheel** at the cursor. Left-click a segment or press **Enter** to select it. Use **mouse-wheel up/down** or **↑ / ↓** to navigate between segments without the mouse. Press **Escape** to dismiss without selecting. For Brush, Line / Arrow, Rectangle, Filled Rectangle, Ellipse, Filled Ellipse, Text, and Bubble, the color ring shows the 8 configured preset slots plus a **9th persisted custom-color slot** anchored at 6 o'clock, with two curved action tabs beneath it: the **left rainbow tab** opens the in-overlay Direct2D color picker (SV/Hue picker, editable `#RRGGBB` hex, switchable editable **RGB** / **HSL** fields with `Tab` / `↑` `↓`, `Enter` applies, `Esc` cancels, `Ctrl+V` pastes `#rrggbb` / `rgb(...)` / `hsl(...)`), and the **right eyedropper tab** samples any color directly from the undimmed screen using the selection magnifier loupe (`Esc` or right-click cancels). For Text and Bubble, the wheel also has a central hub that switches between the color ring and 4 font choices; pressing **Tab** while the wheel is open cycles between the color and font views. Highlighter keeps its 6-slot palette and opacity wheel.
+**Unified property pill:** A compact Paper & Ink property pill exposes the relevant controls for both creation mode and selection editing:
 
-**Size:** With **Brush**, **Highlighter**, **Line / Arrow**, **Rectangle**, **Ellipse**, **Bubble**, **Obfuscate**, or **Text** active, use **mouse-wheel up/down** or **Ctrl+= / Ctrl+-** to change that tool's size step (1–50). Each tool has its own independent persisted setting. For Obfuscate, the setting is `block_size`: `1` means blur and `2..50` means block pixelation.
+- **Creation mode (tool armed):** Docks outside the capture border on the dimmed margin (keeping the capture uncluttered) and updates persisted tool defaults.
+- **Selection edit mode (single editable annotation selected, no tool armed):** Floats above the selected annotation's marquee (left-anchored so controls never shift when modes change, flipping below on clip/toolbar overlap, auto-docking on narrow `< 280 px` crops, and hiding during drags). Editing a selected annotation is **strictly scoped** to that annotation and never mutates persisted tool defaults.
+- **Editable properties:** Brush (color, width), Highlighter (6-slot palette, `25/33/50/66/75%` opacity, width), Line / Arrow (color, `None / End / Start / Both` arrowheads, direct clickable endpoint arrowhead caps, width), Rectangle & Ellipse (color, `Outline` ↔ `Filled`, width when outlined), Obfuscate (`Blur` ↔ `Pixelate`, block size), and Text (color, font combo box, point size).
+
+**Color wheel & swatch strip:** Two complementary ways to pick a color while a non-Obfuscate tool is armed, a single editable non-Obfuscate annotation is selected, or a live text draft is open:
+
+- **Radial color wheel (Right-click or Tab):** Opens centered on the cursor for fast radial flicking with minimal travel. Standard tools and editable non-highlighter annotations show a 9-slot color ring (8 configured presets plus a persisted custom-color slot at 6 o'clock) with dual curved outer action tabs below 6 o'clock: the rainbow **Color Picker** tab and the **Eyedropper** tab. Highlighter shows its 6 configured palette slots (opacity presets live directly on the pill). Navigate with the pointer, **Up / Down / Left / Right**, or **mouse-wheel** (with live canvas preview when editing an existing annotation or live text draft), confirm with a click or **Enter**, and dismiss with **Escape** or **Tab** (reverting any preview).
+- **Compact swatch strip (click the pill's color dot):** Opens a single-row Paper & Ink swatch strip aligned to the pill's color dot, exposing the same palette slots plus Color Picker and Eyedropper buttons (`1`–`9`, arrow keys, mouse-wheel, **Enter** to confirm, **Escape** to revert and dismiss).
+- **Color Picker & Eyedropper:** The in-overlay Direct2D color picker provides an SV/Hue picker, editable `#RRGGBB` hex, and switchable editable **RGB** / **HSL** fields (`Tab` / `↑` `↓`, `Enter` applies, `Esc` cancels, `Ctrl+V` pastes `#rrggbb` / `rgb(...)` / `hsl(...)`). The Eyedropper samples any color directly from the undimmed screen using the selection magnifier loupe (`Esc` or right-click cancels).
+
+**Font combo box:** Inside the Text pill (and creation-mode Bubble pill), click **`[Font ▾]`** to open a classic font dropdown that opens away from the text. It lists the 4 configured `tools.font.*` defaults at the top, followed by a divider and installed Windows fonts sorted A–Z with type-to-filter, scrolling, and live preview.
+
+**Size:** With an annotation tool armed, a single size-editable annotation selected, or a live text draft open, use **mouse-wheel up/down**, **Ctrl+= / Ctrl+-**, or the pill's **`−` / `+`** stepper to adjust the size step (1–50). The current size displays live in the property pill. Consecutive scroll or keyboard ticks on a selected annotation coalesce into a single Undo step. For Obfuscate, `1` means blur and `2..50` means block pixelation.
 
 **Cursor previews:**
 
@@ -114,10 +126,9 @@ Press a hotkey or use the toolbar to toggle a tool on or off.
 With the Text tool active and no draft open:
 
 - **Left-click inside the selection** to start a text annotation at the click point.
-- **Right-click** (or **Tab**) to open the selection wheel. A central hub switches between 8 annotation-color slots and 4 font choices.
-- **Mouse-wheel up/down** or **Ctrl+= / Ctrl+-** to change text size step (1–50, mapped to 5–288 pt). The chosen step is persisted.
+- Use the docked creation pill (color dot swatch strip, **`[Font ▾]`** combo box, and **`−` / `+`** stepper), **right-click** / **Tab** (radial color wheel), or **mouse-wheel** / **Ctrl+= / Ctrl+-** to adjust default color, font family, and text size step (1–50, mapped to 5–288 pt).
 
-While editing a draft:
+While editing a draft (either a new draft or a double-clicked existing text annotation), the Text pill stays pinned overhead with live **`B I U S`** toggles, color dot swatch strip (or **right-click** radial color wheel), **`[Font ▾]`** combo box, and size stepper (**mouse-wheel** or **Ctrl+= / Ctrl+-**):
 
 | Shortcut | Action |
 |----------|--------|
@@ -371,7 +382,6 @@ Greenflame reads `~/.config/greenflame/greenflame.json` (i.e. `%USERPROFILE%\.co
 | `ui.show_balloons` | `true` | Show tray toast notifications after copy/save actions. |
 | `ui.show_selection_size_side_labels` | `true` | Show selection-size labels outside the selection (width on top/bottom and height on left/right). |
 | `ui.show_selection_size_center_label` | `true` | Show centered `W x H` selection-size label inside the selection. |
-| `ui.tool_size_overlay_duration_ms` | `800` | How long the centered tool-size overlay stays visible after a stroke-width change. `0` disables it. |
 | `ui.overlay_window_per_monitor` | `true` | Show the capture overlay as one window per monitor, which keeps drawing fast on desks with several monitors or GPUs. `false` uses one window over the whole desktop. Read each time the overlay opens. |
 
 ### Tool settings (`tools.*`)
@@ -384,26 +394,30 @@ Greenflame reads `~/.config/greenflame/greenflame.json` (i.e. `%USERPROFILE%\.co
 | `tools.line.arrow_start` | `false` | Last-used start-endpoint arrowhead setting for the unified Line / Arrow tool. |
 | `tools.line.arrow_end` | `true` | Last-used end-endpoint arrowhead setting for the unified Line / Arrow tool. |
 | `tools.rect.size` | `2` | Rectangle tool size step (1–50). |
+| `tools.rect.filled` | `false` | Last-used filled vs. outlined state for the inline-expanding Rectangle tool rail. |
 | `tools.ellipse.size` | `2` | Ellipse tool size step (1–50). |
-| `tools.colors` | Object with slot index keys (e.g. `{"4": "#ff00ff"}`) | Annotation selection wheel preset slots (indices 0–7). Only non-default slots are written. Values use `#rrggbb`. |
-| `tools.custom_color` | `#ff8000` | Persisted custom color shown in the 9th annotation wheel slot (6 o'clock). Only written when non-default. Uses `#rrggbb`. |
+| `tools.ellipse.filled` | `false` | Last-used filled vs. outlined state for the inline-expanding Ellipse tool rail. |
+| `tools.colors` | Object with slot index keys (e.g. `{"4": "#ff00ff"}`) | Annotation color wheel and swatch strip preset slots (indices 0–7). Only non-default slots are written. Values use `#rrggbb`. |
+| `tools.custom_color` | `#ff8000` | Persisted custom color shown in the color wheel's 6 o'clock slot and the swatch strip's custom slot. Only written when non-default. Uses `#rrggbb`. |
 | `tools.current_color` | `0` | Current annotation color slot: preset index `0..7` or `"custom"`. |
-| `tools.font.sans` | `Arial` | Font family for the `sans` slot (shared by Text and Bubble tools). |
-| `tools.font.serif` | `Times New Roman` | Font family for the `serif` slot. |
-| `tools.font.mono` | `Courier New` | Font family for the `mono` slot. |
-| `tools.font.art` | `Comic Sans MS` | Font family for the `art` slot. |
+| `tools.font.sans` | `Arial` | Pinned default font family for the `sans` slot (shown at the top of the font combo box). |
+| `tools.font.serif` | `Times New Roman` | Pinned default font family for the `serif` slot. |
+| `tools.font.mono` | `Courier New` | Pinned default font family for the `mono` slot. |
+| `tools.font.art` | `Comic Sans MS` | Pinned default font family for the `art` slot. |
 | `tools.highlighter.size` | `10` | Highlighter size step (1–50). |
-| `tools.highlighter.colors` | Object with slot index keys (e.g. `{"2": "#ffb44d"}`) | Highlighter selection wheel slots (indices 0–5). Only non-default slots are written. Values use `#rrggbb`. |
+| `tools.highlighter.colors` | Object with slot index keys (e.g. `{"2": "#ffb44d"}`) | Highlighter color wheel and swatch strip slots (indices 0–5). Only non-default slots are written. Values use `#rrggbb`. |
 | `tools.highlighter.current_color` | `0` | Current Highlighter color slot index, clamped to `0..5`. |
 | `tools.highlighter.opacity_percent` | `33` | Default Highlighter opacity for live preview, save output, and clipboard output. Values are clamped to `0..100`. |
 | `tools.highlighter.smoothing_mode` | `smooth` | Freehand Highlighter smoothing mode. Accepted values: `off`, `smooth`. Straightened highlighter bars bypass this setting and stay explicit `start`/`end` segments. |
 | `tools.highlighter.pause_straighten_ms` | `800` | After the mouse is still for this many milliseconds during a highlighter stroke, the stroke snaps to a straight bar (start to cursor). `0` means always straight. |
 | `tools.highlighter.pause_straighten_deadzone_px` | `0` | Mouse must move more than this many physical pixels from the last timer-reset position before the pause timer resets. `0` means any movement resets the timer. |
 | `tools.text.size` | `10` | Text tool size step (1–50). |
-| `tools.text.current_font` | `sans` | Active font slot for the Text tool. Accepted values: `sans`, `serif`, `mono`, `art`. |
+| `tools.text.current_font` | `sans` | Active pinned font slot for the Text tool (`sans`, `serif`, `mono`, `art`) when `tools.text.font_family` is empty. |
+| `tools.text.font_family` | `""` | Explicit system font family name for the Text tool (overrides `tools.text.current_font` when non-empty; omitted when empty). |
 | `tools.text.spell_check_languages` | `[]` | List of BCP-47 language tags (e.g. `["en-US"]` or `["en-US", "fr-CA"]`) for live spell-check squiggles during text editing. Empty list disables spell checking. A word is only underlined if **all** listed checkers agree it is misspelled, so mixing languages avoids false positives. Unsupported tags trigger a tray warning and are silently skipped. Changes take effect without restarting the app. |
 | `tools.bubble.size` | `10` | Bubble size step (1–50). |
-| `tools.bubble.current_font` | `sans` | Active font slot for the Bubble tool. Accepted values: `sans`, `serif`, `mono`, `art`. |
+| `tools.bubble.current_font` | `sans` | Active pinned font slot for the Bubble tool (`sans`, `serif`, `mono`, `art`) when `tools.bubble.font_family` is empty. |
+| `tools.bubble.font_family` | `""` | Explicit system font family name for the Bubble tool (overrides `tools.bubble.current_font` when non-empty; omitted when empty). |
 | `tools.obfuscate.block_size` | `10` | Obfuscate tool block size (1–50). `1` uses blur mode; `2..50` uses block pixelation. |
 | `tools.obfuscate.risk_acknowledged` | `false` | Whether the Obfuscate warning has been explicitly accepted. CLI obfuscate usage requires this to be `true`. |
 
@@ -431,7 +445,6 @@ Greenflame reads `~/.config/greenflame/greenflame.json` (i.e. `%USERPROFILE%\.co
     "show_balloons": true,
     "show_selection_size_side_labels": true,
     "show_selection_size_center_label": true,
-    "tool_size_overlay_duration_ms": 800,
     "overlay_window_per_monitor": true
   },
   "tools": {

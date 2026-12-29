@@ -244,7 +244,7 @@ TEST(annotation_controller, ToolbarViews_ExposeAnnotationTools) {
     std::vector<AnnotationToolbarButtonView> const views =
         controller.Build_toolbar_button_views();
 
-    ASSERT_EQ(views.size(), 10u);
+    ASSERT_EQ(views.size(), 8u);
     EXPECT_EQ(views[0].id, AnnotationToolId::Freehand);
     EXPECT_EQ(views[0].label, L"B");
     EXPECT_EQ(views[0].tooltip, L"Brush (B)");
@@ -265,39 +265,31 @@ TEST(annotation_controller, ToolbarViews_ExposeAnnotationTools) {
     EXPECT_FALSE(views[2].active);
     EXPECT_EQ(views[3].id, AnnotationToolId::Rectangle);
     EXPECT_EQ(views[3].label, L"R");
-    EXPECT_EQ(views[3].tooltip, L"Rectangle (R)");
+    EXPECT_EQ(views[3].tooltip, L"Rectangle (R / Shift+R)");
     EXPECT_EQ(views[3].glyph, AnnotationToolbarGlyph::Rectangle);
+    EXPECT_EQ(views[3].inline_group_id, kNoInlineToolbarGroup);
     EXPECT_FALSE(views[3].active);
-    EXPECT_EQ(views[4].id, AnnotationToolId::FilledRectangle);
-    EXPECT_EQ(views[4].label, L"\u21e7R");
-    EXPECT_EQ(views[4].tooltip, L"Filled rectangle (Shift+R)");
-    EXPECT_EQ(views[4].glyph, AnnotationToolbarGlyph::FilledRectangle);
+    EXPECT_EQ(views[4].id, AnnotationToolId::Ellipse);
+    EXPECT_EQ(views[4].label, L"E");
+    EXPECT_EQ(views[4].tooltip, L"Ellipse (E / Shift+E)");
+    EXPECT_EQ(views[4].glyph, AnnotationToolbarGlyph::Ellipse);
+    EXPECT_EQ(views[4].inline_group_id, kNoInlineToolbarGroup);
     EXPECT_FALSE(views[4].active);
-    EXPECT_EQ(views[5].id, AnnotationToolId::Ellipse);
-    EXPECT_EQ(views[5].label, L"E");
-    EXPECT_EQ(views[5].tooltip, L"Ellipse (E)");
-    EXPECT_EQ(views[5].glyph, AnnotationToolbarGlyph::Ellipse);
+    EXPECT_EQ(views[5].id, AnnotationToolId::Obfuscate);
+    EXPECT_EQ(views[5].label, L"O");
+    EXPECT_EQ(views[5].tooltip, L"Obfuscate (O)");
+    EXPECT_EQ(views[5].glyph, AnnotationToolbarGlyph::Obfuscate);
     EXPECT_FALSE(views[5].active);
-    EXPECT_EQ(views[6].id, AnnotationToolId::FilledEllipse);
-    EXPECT_EQ(views[6].label, L"\u21e7E");
-    EXPECT_EQ(views[6].tooltip, L"Filled ellipse (Shift+E)");
-    EXPECT_EQ(views[6].glyph, AnnotationToolbarGlyph::FilledEllipse);
+    EXPECT_EQ(views[6].id, AnnotationToolId::Text);
+    EXPECT_EQ(views[6].label, L"T");
+    EXPECT_EQ(views[6].tooltip, L"Text (T)");
+    EXPECT_EQ(views[6].glyph, AnnotationToolbarGlyph::Text);
     EXPECT_FALSE(views[6].active);
-    EXPECT_EQ(views[7].id, AnnotationToolId::Obfuscate);
-    EXPECT_EQ(views[7].label, L"O");
-    EXPECT_EQ(views[7].tooltip, L"Obfuscate (O)");
-    EXPECT_EQ(views[7].glyph, AnnotationToolbarGlyph::Obfuscate);
+    EXPECT_EQ(views[7].id, AnnotationToolId::Bubble);
+    EXPECT_EQ(views[7].label, L"N");
+    EXPECT_EQ(views[7].tooltip, L"Bubble (N)");
+    EXPECT_EQ(views[7].glyph, AnnotationToolbarGlyph::Bubble);
     EXPECT_FALSE(views[7].active);
-    EXPECT_EQ(views[8].id, AnnotationToolId::Text);
-    EXPECT_EQ(views[8].label, L"T");
-    EXPECT_EQ(views[8].tooltip, L"Text (T)");
-    EXPECT_EQ(views[8].glyph, AnnotationToolbarGlyph::Text);
-    EXPECT_FALSE(views[8].active);
-    EXPECT_EQ(views[9].id, AnnotationToolId::Bubble);
-    EXPECT_EQ(views[9].label, L"N");
-    EXPECT_EQ(views[9].tooltip, L"Bubble (N)");
-    EXPECT_EQ(views[9].glyph, AnnotationToolbarGlyph::Bubble);
-    EXPECT_FALSE(views[9].active);
 }
 
 TEST(annotation_controller, ToolbarViews_ExpandLineInlineGroupWhenLineToolActive) {
@@ -308,7 +300,7 @@ TEST(annotation_controller, ToolbarViews_ExpandLineInlineGroupWhenLineToolActive
     std::vector<AnnotationToolbarButtonView> const expanded =
         controller.Build_toolbar_button_views();
 
-    ASSERT_EQ(expanded.size(), 13u);
+    ASSERT_EQ(expanded.size(), 11u);
     EXPECT_EQ(expanded[1].id, AnnotationToolId::Highlighter);
     EXPECT_EQ(expanded[1].inline_group_id, kNoInlineToolbarGroup);
 
@@ -354,15 +346,15 @@ TEST(annotation_controller, ToolbarViews_ExpandLineInlineGroupWhenLineToolActive
     EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::Start);
     std::vector<AnnotationToolbarButtonView> const switched =
         controller.Build_toolbar_button_views();
-    ASSERT_EQ(switched.size(), 13u);
+    ASSERT_EQ(switched.size(), 11u);
     EXPECT_FALSE(switched[3].active);
     EXPECT_TRUE(switched[4].active);
 
-    // Clicking the active preset toggles the tool off and collapses back to 10 buttons.
+    // Clicking the active preset toggles the tool off and collapses back to 8 buttons.
     EXPECT_TRUE(controller.Select_line_arrow_preset(LineArrowMode::Start));
     EXPECT_EQ(controller.Active_tool(), std::nullopt);
     EXPECT_EQ(controller.Line_arrow_mode(), LineArrowMode::Start);
-    EXPECT_EQ(controller.Build_toolbar_button_views().size(), 10u);
+    EXPECT_EQ(controller.Build_toolbar_button_views().size(), 8u);
 }
 
 TEST(annotation_controller, ToolIdFromHotkey_MapsShiftVariantsAndRejectsUnknown) {

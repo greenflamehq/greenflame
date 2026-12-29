@@ -42,6 +42,7 @@ Use the tables below to find the right secondary document quickly.
 
 | Area | Document | Use when |
 | --- | --- | --- |
+| Overlay interaction | [design/annotation_editing_ux.md](design/annotation_editing_ux.md) | You need the minimal annotation-editing UX contract, scoped mutation engine, or phased rollout plan |
 | Overlay interaction | [design/undo_command_system.md](design/undo_command_system.md) | You need undo-stack ownership, command boundaries, or revert behavior |
 | Overlay interaction | [design/wheel_keyboard_navigation.md](design/wheel_keyboard_navigation.md) | You need wheel keyboard navigation behavior or focus and hover rules |
 | Overlay interaction | [design/highlighter_opacity_wheel_design.md](design/highlighter_opacity_wheel_design.md) | You need highlighter opacity wheel semantics or preset behavior |

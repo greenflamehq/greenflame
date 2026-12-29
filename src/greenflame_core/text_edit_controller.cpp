@@ -444,6 +444,85 @@ void TextEditController::Toggle_style(TextStyleToggle which) {
     Push_snapshot_if_changed();
 }
 
+TextStyleFlags TextEditController::Active_style_flags() const noexcept {
+    if (!Has_selection(buffer_.selection)) {
+        return buffer_.typing_style.flags;
+    }
+
+    std::vector<StyledCodeUnit> const code_units = Expand_runs(buffer_.runs);
+    int32_t const start = std::clamp(Selection_start(buffer_.selection), 0,
+                                     static_cast<int32_t>(code_units.size()));
+    int32_t const end = std::clamp(Selection_end(buffer_.selection), 0,
+                                   static_cast<int32_t>(code_units.size()));
+    if (start >= end) {
+        return buffer_.typing_style.flags;
+    }
+
+    TextStyleFlags result{
+        .bold = true,
+        .italic = true,
+        .underline = true,
+        .strikethrough = true,
+    };
+    for (int32_t offset = start; offset < end; ++offset) {
+        TextStyleFlags const &flags = code_units[static_cast<size_t>(offset)].flags;
+        result.bold = result.bold && flags.bold;
+        result.italic = result.italic && flags.italic;
+        result.underline = result.underline && flags.underline;
+        result.strikethrough = result.strikethrough && flags.strikethrough;
+    }
+    return result;
+}
+
+bool TextEditController::Set_base_color(COLORREF color) {
+    if (buffer_.base_style.color == color) {
+        return false;
+    }
+    buffer_.base_style.color = color;
+    Rebuild_layout();
+    Refresh_preferred_x_from_layout();
+    Push_snapshot_if_changed();
+    return true;
+}
+
+bool TextEditController::Set_base_font(TextFontChoice choice,
+                                       std::wstring_view font_family) {
+    TextFontChoice const normalized = Normalize_text_font_choice(choice);
+    std::wstring next_family(font_family);
+    if (buffer_.base_style.font_choice == normalized &&
+        buffer_.base_style.font_family == next_family) {
+        return false;
+    }
+    buffer_.base_style.font_choice = normalized;
+    buffer_.base_style.font_family = std::move(next_family);
+    Rebuild_layout();
+    Refresh_preferred_x_from_layout();
+    Push_snapshot_if_changed();
+    return true;
+}
+
+bool TextEditController::Set_base_point_size(int32_t point_size) {
+    int32_t const clamped =
+        std::clamp(point_size, kTextSizePtTable.front(), kTextSizePtTable.back());
+    if (buffer_.base_style.point_size == clamped) {
+        return false;
+    }
+    buffer_.base_style.point_size = clamped;
+    Rebuild_layout();
+    Refresh_preferred_x_from_layout();
+    Push_snapshot_if_changed();
+    return true;
+}
+
+void TextEditController::Preview_base_style(TextAnnotationBaseStyle const &style) {
+    if (buffer_.base_style == style) {
+        return;
+    }
+    buffer_.base_style = style;
+    Rebuild_layout();
+    Refresh_preferred_x_from_layout();
+}
+
 void TextEditController::Toggle_insert_mode() noexcept {
     buffer_.overwrite_mode = !buffer_.overwrite_mode;
     Rebuild_layout();

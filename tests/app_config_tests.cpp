@@ -15,7 +15,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMinimum) {
     config.current_annotation_color_index = -4;
     config.current_highlighter_color_index = -3;
     config.highlighter_opacity_percent = -10;
-    config.tool_size_overlay_duration_ms = -25;
 
     config.Normalize();
 
@@ -29,7 +28,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMinimum) {
     EXPECT_EQ(config.current_annotation_color_index, 0);
     EXPECT_EQ(config.current_highlighter_color_index, 0);
     EXPECT_EQ(config.highlighter_opacity_percent, 0);
-    EXPECT_EQ(config.tool_size_overlay_duration_ms, 0);
 }
 
 TEST(app_config, Normalize_ClampsToolSizesToMaximum) {
@@ -44,7 +42,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMaximum) {
     config.current_annotation_color_index = 400;
     config.current_highlighter_color_index = 400;
     config.highlighter_opacity_percent = 400;
-    config.tool_size_overlay_duration_ms = 2500;
 
     config.Normalize();
 
@@ -58,7 +55,6 @@ TEST(app_config, Normalize_ClampsToolSizesToMaximum) {
     EXPECT_EQ(config.current_annotation_color_index, 7);
     EXPECT_EQ(config.current_highlighter_color_index, 5);
     EXPECT_EQ(config.highlighter_opacity_percent, 100);
-    EXPECT_EQ(config.tool_size_overlay_duration_ms, 2500);
 }
 
 TEST(app_config, Defaults_LineArrowModeDefaultsToEnd) {
@@ -735,8 +731,10 @@ TEST(app_config_json,
                 R"json({"tools":{"line":{"arrow_start":"true"}}})json");
         EXPECT_TRUE(invalid_bool.Has_error());
         ASSERT_TRUE(invalid_bool.diagnostic.has_value());
-        EXPECT_THAT(invalid_bool.diagnostic->message,
-                    testing::HasSubstr(L"tools.line.arrow_start"));
+        if (invalid_bool.diagnostic.has_value()) {
+            EXPECT_THAT(invalid_bool.diagnostic->message,
+                        testing::HasSubstr(L"tools.line.arrow_start"));
+        }
     }
 }
 
@@ -946,7 +944,6 @@ TEST(app_config_json, Serialize_WritesUiAndToolSizeOverridesWhenNonDefault) {
     config.show_balloons = false;
     config.show_selection_size_side_labels = false;
     config.show_selection_size_center_label = false;
-    config.tool_size_overlay_duration_ms = 750;
     config.brush_size = 7;
     config.highlighter_size = 8;
     config.highlighter_opacity_percent = 91;
@@ -972,7 +969,6 @@ TEST(app_config_json, Serialize_WritesUiAndToolSizeOverridesWhenNonDefault) {
     EXPECT_FALSE(parsed_value.show_balloons);
     EXPECT_FALSE(parsed_value.show_selection_size_side_labels);
     EXPECT_FALSE(parsed_value.show_selection_size_center_label);
-    EXPECT_EQ(parsed_value.tool_size_overlay_duration_ms, 750);
     EXPECT_EQ(parsed_value.brush_size, 7);
     EXPECT_EQ(parsed_value.highlighter_size, 8);
     EXPECT_EQ(parsed_value.highlighter_opacity_percent, 91);
@@ -980,6 +976,15 @@ TEST(app_config_json, Serialize_WritesUiAndToolSizeOverridesWhenNonDefault) {
     EXPECT_EQ(parsed_value.highlighter_pause_straighten_deadzone_px, 11);
     EXPECT_EQ(parsed_value.text_size, 9);
     EXPECT_EQ(parsed_value.bubble_size, 11);
+}
+
+TEST(app_config_json, Parse_LegacyToolSizeOverlayDurationIsAcceptedSilently) {
+    AppConfigParseResult const parsed = Parse_app_config_json_with_diagnostics(
+        R"json({"ui":{"tool_size_overlay_duration_ms":750}})json");
+    EXPECT_FALSE(parsed.Has_error());
+    EXPECT_EQ(
+        Serialize_app_config_json(parsed.config).find("tool_size_overlay_duration_ms"),
+        std::string::npos);
 }
 
 TEST(app_config, Defaults_UseOneOverlayWindowPerMonitor) {

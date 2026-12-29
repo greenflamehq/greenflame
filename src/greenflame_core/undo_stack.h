@@ -7,6 +7,7 @@ namespace greenflame::core {
 class UndoStack {
   public:
     void Push(std::unique_ptr<ICommand> cmd);
+    void Push_coalescable(std::unique_ptr<ICommand> cmd);
 
     bool Can_undo() const;
     bool Can_redo() const;

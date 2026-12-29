@@ -12,11 +12,9 @@ constexpr float kStrokeMiterLimit = 10.f;
 constexpr float kDimTextFormatSizePt = 12.f;
 constexpr float kCenterTextFormatSizePt = 27.f;
 constexpr float kHintTextFormatSizePt = 12.f;
-constexpr size_t kTextWheelHueStopCount = 7;
-constexpr float kTextWheelHuePositionDivisor =
-    static_cast<float>(kTextWheelHueStopCount - 1);
-constexpr UINT32 kCheckerCellPx = 8;
-constexpr UINT32 kCheckerBitmapPx = kCheckerCellPx * 2;
+constexpr size_t kHueSpectrumStopCount = 7;
+constexpr float kHueSpectrumPositionDivisor =
+    static_cast<float>(kHueSpectrumStopCount - 1);
 constexpr UINT32 kMagnifierCheckerCellPx = 16;
 constexpr UINT32 kMagnifierCheckerBitmapPx = kMagnifierCheckerCellPx * 2;
 constexpr float kMagnifierClipRadiusPx = 128.f;
@@ -614,7 +612,7 @@ bool D2DOverlayResources::Create_shared_resources() {
     }
 
     {
-        std::array<D2D1_COLOR_F, kTextWheelHueStopCount> const stop_colors = {{
+        std::array<D2D1_COLOR_F, kHueSpectrumStopCount> const stop_colors = {{
             D2D1::ColorF(1.f, 0.f, 0.f), // Red
             D2D1::ColorF(1.f, 1.f, 0.f), // Yellow
             D2D1::ColorF(0.f, 1.f, 0.f), // Green
@@ -623,10 +621,10 @@ bool D2DOverlayResources::Create_shared_resources() {
             D2D1::ColorF(1.f, 0.f, 1.f), // Magenta
             D2D1::ColorF(1.f, 0.f, 0.f), // Red (wrap)
         }};
-        std::array<D2D1_GRADIENT_STOP, kTextWheelHueStopCount> stops{};
+        std::array<D2D1_GRADIENT_STOP, kHueSpectrumStopCount> stops{};
         for (size_t index = 0; index < stop_colors.size(); ++index) {
             stops[index].position =
-                static_cast<float>(index) / kTextWheelHuePositionDivisor;
+                static_cast<float>(index) / kHueSpectrumPositionDivisor;
             stops[index].color = stop_colors[index];
         }
         Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stop_coll;
@@ -639,44 +637,7 @@ bool D2DOverlayResources::Create_shared_resources() {
         hr = hwnd_rt->CreateLinearGradientBrush(
             D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.f, 0.f),
                                                 D2D1::Point2F(1.f, 0.f)),
-            stop_coll.Get(), text_wheel_hue_brush.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) {
-            return false;
-        }
-    }
-
-    // Checker brush for highlighter opacity ring segments.
-    // 16×16 bitmap (two 8×8 cells): TL=dark, TR=light, BL=light, BR=dark.
-    {
-        constexpr UINT32 dark_color = 0xFF666666u;  // 0xAARRGGBB: opaque mid-dark grey
-        constexpr UINT32 light_color = 0xFF999999u; // 0xAARRGGBB: opaque mid-light grey
-        std::array<UINT32, static_cast<size_t>(kCheckerBitmapPx) * kCheckerBitmapPx>
-            pixels{};
-        for (UINT32 y = 0; y < kCheckerBitmapPx; ++y) {
-            for (UINT32 x = 0; x < kCheckerBitmapPx; ++x) {
-                bool const left_half = x < kCheckerCellPx;
-                bool const top_half = y < kCheckerCellPx;
-                pixels[y * kCheckerBitmapPx + x] =
-                    ((left_half == top_half) ? dark_color : light_color);
-            }
-        }
-        D2D1_BITMAP_PROPERTIES checker_props{};
-        checker_props.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        checker_props.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
-        float const dpi = Target_dpi();
-        checker_props.dpiX = dpi;
-        checker_props.dpiY = dpi;
-        Microsoft::WRL::ComPtr<ID2D1Bitmap> checker_bmp;
-        hr = hwnd_rt->CreateBitmap(D2D1::SizeU(kCheckerBitmapPx, kCheckerBitmapPx),
-                                   pixels.data(), kCheckerBitmapPx * sizeof(UINT32),
-                                   checker_props, checker_bmp.ReleaseAndGetAddressOf());
-        if (FAILED(hr)) {
-            return false;
-        }
-        D2D1_BITMAP_BRUSH_PROPERTIES const brush_props =
-            D2D1::BitmapBrushProperties(D2D1_EXTEND_MODE_WRAP, D2D1_EXTEND_MODE_WRAP);
-        hr = hwnd_rt->CreateBitmapBrush(checker_bmp.Get(), brush_props,
-                                        checker_brush.ReleaseAndGetAddressOf());
+            stop_coll.Get(), hue_spectrum_brush.ReleaseAndGetAddressOf());
         if (FAILED(hr)) {
             return false;
         }
@@ -982,13 +943,13 @@ void D2DOverlayResources::Release_device_resources() {
     text_box_layouts = {};
     measured_text_use_counter = 0;
     text_box_layout_use_counter = 0;
-    text_wheel_hue_brush.Reset();
-    checker_brush.Reset();
+    hue_spectrum_brush.Reset();
     for (auto &glyph : toolbar_glyphs) {
         glyph.Reset();
     }
     Clear_annotation_bitmap_caches();
-    selection_wheel_cache = {};
+    font_dropdown_previews = {};
+    font_dropdown_preview_use_counter = 0;
     draft_text_cache = {};
     last_frame_snapshot = {};
     cache_width = 0;
@@ -1007,6 +968,7 @@ void D2DOverlayResources::Release_all() {
     magnifier_clip_geometry.Reset();
     text_cursor_preview_cache.reset();
     arrow_cursor_preview_cache = {};
+    selection_wheel_cache = {};
     dwrite_factory.Reset();
     factory.Reset();
 }

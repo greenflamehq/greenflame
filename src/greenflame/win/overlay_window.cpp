@@ -66,11 +66,12 @@ constexpr int kPinToolGlyphResourceId = 116;
 constexpr int kLineArrowToolGlyphResourceId = 117;
 constexpr int kLineStartToolGlyphResourceId = 118;
 constexpr int kLineBothToolGlyphResourceId = 119;
-constexpr UINT_PTR kBrushSizeOverlayTimerId = 1;
+constexpr UINT_PTR kStyleCoalesceTimeoutTimerId = 1;
 constexpr UINT_PTR kCaretBlinkTimerId = 2;
 constexpr UINT_PTR kHighlighterStraightenTimerId = 3;
 constexpr UINT_PTR kSelectedAnnotationMarqueeTimerId = 4;
 constexpr UINT_PTR kConfigSaveDebounceTimerId = 5;
+constexpr UINT kStyleCoalesceTimeoutMs = 800;
 constexpr UINT kSelectedAnnotationMarqueeTimerIntervalMs = 60;
 constexpr UINT kConfigSaveDebounceMs = 500;
 // Longest wait for the swap chains to take a frame. A frame that waits this long is
@@ -110,9 +111,7 @@ constexpr wchar_t kCopyToClipboardFailedMessage[] =
 
 constexpr int kThumbnailMaxWidth = 320;
 constexpr int kThumbnailMaxHeight = 120;
-constexpr std::array<greenflame::core::TextFontChoice, 4> kTextWheelFontChoices = {
-    {greenflame::core::TextFontChoice::Sans, greenflame::core::TextFontChoice::Serif,
-     greenflame::core::TextFontChoice::Mono, greenflame::core::TextFontChoice::Art}};
+constexpr int kFontDropdownScrollRowsPerTick = 3;
 
 // Adds new_delta to remainder and drains full WHEEL_DELTA ticks, returning
 // the count (negative = downward/clockwise on screen).
@@ -128,20 +127,6 @@ constexpr std::array<greenflame::core::TextFontChoice, 4> kTextWheelFontChoices 
         remainder += WHEEL_DELTA;
     }
     return ticks;
-}
-
-[[nodiscard]] size_t Closest_opacity_preset_index(int32_t opacity_percent) noexcept {
-    size_t best = 0;
-    int32_t min_diff = INT32_MAX;
-    for (size_t i = 0; i < greenflame::core::kHighlighterOpacityPresets.size(); ++i) {
-        int32_t const diff =
-            std::abs(opacity_percent - greenflame::core::kHighlighterOpacityPresets[i]);
-        if (diff < min_diff) {
-            min_diff = diff;
-            best = i;
-        }
-    }
-    return best;
 }
 
 struct ToolbarGlyphResourceSpec final {
@@ -1785,7 +1770,12 @@ void OverlayWindow::Refresh_pointer_visual_overlays(core::PointPx cursor_client)
     }
 
     bool const toolbar_hover_changed = Update_toolbar_hover_states(cursor_client);
-    if (toolbar_hover_changed) {
+    bool const pill_hover_changed = Update_property_pill_hover(cursor_client);
+    std::optional<core::AnnotationLineEndpoint> const next_cap_hover =
+        Hit_test_selected_line_arrow_cap(cursor_client);
+    bool const cap_hover_changed = next_cap_hover != hovered_line_arrow_cap_;
+    hovered_line_arrow_cap_ = next_cap_hover;
+    if (toolbar_hover_changed || pill_hover_changed || cap_hover_changed) {
         Request_repaint();
     }
 
@@ -1913,8 +1903,7 @@ void OverlayWindow::Show_obfuscate_warning_at_cursor() {
     Update_selected_annotation_marquee_timer();
     Update_caret_blink_timer();
     (void)Clear_toolbar_hover_states();
-    selection_wheel_.mouse_hovered_segment = std::nullopt;
-    selection_wheel_.hovered_hub = std::nullopt;
+    Dismiss_property_popups(/*revert_preview=*/true, /*repaint=*/false);
     Refresh_cursor();
     Request_repaint();
 }
@@ -1967,16 +1956,18 @@ bool OverlayWindow::Maybe_show_obfuscate_warning() {
     return true;
 }
 
-void OverlayWindow::Show_color_picker_at_cursor() {
-    COLORREF const initial = config_ != nullptr ? config_->custom_annotation_color
-                                                : core::kDefaultCustomAnnotationColor;
+void OverlayWindow::Show_color_picker_at_cursor(ColorEditTarget target,
+                                                COLORREF initial_color) {
+    color_picker_target_ = target;
     core::RectPx const overlay_screen_rect = Desktop_rect_screen();
-    color_picker_dialog_.Show_at_cursor(initial, Get_cursor_pos_px(),
+    color_picker_dialog_.Show_at_cursor(initial_color, Get_cursor_pos_px(),
                                         controller_.State().cached_monitors,
                                         overlay_screen_rect);
     Update_selected_annotation_marquee_timer();
     Update_caret_blink_timer();
     (void)Clear_toolbar_hover_states();
+    property_pill_hovered_item_ = std::nullopt;
+    hovered_line_arrow_cap_ = std::nullopt;
     last_hover_handle_ = std::nullopt;
     Refresh_cursor();
     Request_repaint();
@@ -1998,22 +1989,20 @@ void OverlayWindow::Hide_color_picker(bool suppress_next_lbutton_up) {
     Request_repaint();
 }
 
-void OverlayWindow::Apply_custom_color(COLORREF color) {
-    (void)controller_.Set_brush_annotation_color(color);
-    if (config_ != nullptr) {
-        config_->custom_annotation_color = color;
-        config_->current_annotation_color_is_custom = true;
-        config_->Normalize();
-        Save_config_now();
-    }
+void OverlayWindow::Apply_custom_color(COLORREF color, ColorEditTarget target) {
+    Commit_color_for_target(color, target, /*is_highlighter=*/false, std::nullopt,
+                            /*is_custom_slot=*/true);
 }
 
-void OverlayWindow::Start_eyedropper(EyedropperOrigin origin) {
+void OverlayWindow::Start_eyedropper(EyedropperOrigin origin, ColorEditTarget target) {
     eyedropper_origin_ = origin;
+    eyedropper_target_ = target;
     eyedropper_sampled_color_ = Sample_composited_pixel_color(Cursor_client_px());
     Update_selected_annotation_marquee_timer();
     Update_caret_blink_timer();
     (void)Clear_toolbar_hover_states();
+    property_pill_hovered_item_ = std::nullopt;
+    hovered_line_arrow_cap_ = std::nullopt;
     last_hover_handle_ = std::nullopt;
     Refresh_cursor();
     Request_repaint();
@@ -2042,6 +2031,7 @@ void OverlayWindow::Cancel_eyedropper(bool suppress_next_lbutton_up) {
 
 void OverlayWindow::Commit_eyedropper_at(core::PointPx cursor_client) {
     EyedropperOrigin const origin = eyedropper_origin_;
+    ColorEditTarget const target = eyedropper_target_;
     if (origin == EyedropperOrigin::None) {
         return;
     }
@@ -2053,7 +2043,7 @@ void OverlayWindow::Commit_eyedropper_at(core::PointPx cursor_client) {
         color_picker_dialog_.Set_color(sampled);
         color_picker_dialog_.Show_existing_layout();
     } else {
-        Apply_custom_color(sampled);
+        Apply_custom_color(sampled, target);
         (void)Refresh_hover_handle();
         (void)Update_toolbar_hover_states(cursor_client);
     }
@@ -2260,7 +2250,9 @@ void OverlayWindow::Rebuild_toolbar_buttons() {
     }
     // New buttons start unhovered: restore hover under the cursor, so a keyboard
     // action does not drop the tooltip until the next mouse move.
-    if (!selection_wheel_.visible && !obfuscate_warning_dialog_.Is_visible() &&
+    Refresh_property_pill_layout();
+    if (!selection_wheel_.visible && !swatch_strip_.visible &&
+        !font_dropdown_.model.Is_open() && !obfuscate_warning_dialog_.Is_visible() &&
         !color_picker_dialog_.Is_visible() && !Is_eyedropper_active() &&
         !hotkey_help_overlay_.Is_visible() &&
         Update_toolbar_hover_states(Cursor_client_px())) {
@@ -2297,14 +2289,20 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
     hinstance_ = hinstance;
     resources_->Reset();
     mouse_wheel_delta_remainder_ = 0;
-    transient_center_label_text_.clear();
-    transient_center_label_deadline_qpc_ = 0;
     caret_blink_visible_ = true;
     last_painted_cursor_px_ = std::nullopt;
     last_hover_handle_ = std::nullopt;
     suppress_next_lbutton_up_ = false;
     last_press_on_overlay_ui_ = false;
+    property_pill_layout_ = {};
+    property_pill_anchor_.reset();
+    property_pill_hovered_item_ = std::nullopt;
     selection_wheel_ = {};
+    swatch_strip_ = {};
+    font_dropdown_ = {};
+    style_preview_patch_ = std::nullopt;
+    color_ui_live_text_before_preview_ = std::nullopt;
+    hovered_line_arrow_cap_ = std::nullopt;
     eyedropper_origin_ = EyedropperOrigin::None;
     eyedropper_sampled_color_ = core::kDefaultCustomAnnotationColor;
     hotkey_help_overlay_.Hide();
@@ -2393,7 +2391,13 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
             text_layout_engine_ = std::make_unique<D2DTextLayoutEngine>(
                 d2d_resources_->factory.Get(), d2d_resources_->dwrite_factory.Get());
             text_layout_engine_->Set_font_families(Resolve_text_font_families(config_));
+            system_font_families_ =
+                text_layout_engine_->Enumerate_system_font_families();
+        } else {
+            system_font_families_.clear();
         }
+        font_dropdown_.model.Set_fonts(Resolve_text_font_families(config_),
+                                       system_font_families_);
         // Defer COM spell-check initialization until the Text tool is entered or a
         // text annotation is edited.
         spell_check_ready_ = false;
@@ -2416,7 +2420,9 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
         (void)controller_.Set_line_arrow_mode(core::Line_arrow_mode_from_ends(
             config_->line_arrow_start, config_->line_arrow_end));
         tool_step(core::AnnotationToolId::Rectangle, config_->rect_size);
+        (void)controller_.Set_rect_filled(config_->rect_filled);
         tool_step(core::AnnotationToolId::Ellipse, config_->ellipse_size);
+        (void)controller_.Set_ellipse_filled(config_->ellipse_filled);
         tool_step(core::AnnotationToolId::Highlighter, config_->highlighter_size);
         tool_step(core::AnnotationToolId::Bubble, config_->bubble_size);
         tool_step(core::AnnotationToolId::Obfuscate, config_->obfuscate_block_size);
@@ -2459,8 +2465,14 @@ bool OverlayWindow::Create_and_show(HINSTANCE hinstance) {
                            : core::kDefaultHighlighterOpacityPercent);
     (void)controller_.Set_text_current_font(
         config_ != nullptr ? config_->text_current_font : core::TextFontChoice::Sans);
+    if (config_ != nullptr && !config_->text_font_family.empty()) {
+        (void)controller_.Set_text_current_font_family(config_->text_font_family);
+    }
     (void)controller_.Set_bubble_current_font(
         config_ != nullptr ? config_->bubble_current_font : core::TextFontChoice::Sans);
+    if (config_ != nullptr && !config_->bubble_font_family.empty()) {
+        (void)controller_.Set_bubble_current_font_family(config_->bubble_font_family);
+    }
     // The others first, without activation; the primary last takes focus.
     for (OverlaySurface const &surface : surfaces_) {
         if (surface.hwnd != primary_hwnd_) {
@@ -2892,6 +2904,13 @@ void OverlayWindow::Ensure_spell_check_service() {
 }
 
 void OverlayWindow::On_config_updated(bool spell_check_changed) {
+    if (Is_open()) {
+        if (text_layout_engine_ != nullptr) {
+            text_layout_engine_->Set_font_families(Resolve_text_font_families(config_));
+        }
+        font_dropdown_.model.Set_fonts(Resolve_text_font_families(config_),
+                                       system_font_families_);
+    }
     if (!spell_check_changed) {
         return;
     }
@@ -2969,8 +2988,15 @@ OverlayWindow::Refresh_pointer_for_modifier_keys(core::OverlayModifierState mods
 
 bool OverlayWindow::Press_lands_on_overlay_ui(core::PointPx cursor) const {
     if (obfuscate_warning_dialog_.Is_visible() || color_picker_dialog_.Is_visible() ||
-        Is_eyedropper_active() || selection_wheel_.visible ||
-        hotkey_help_overlay_.Is_visible()) {
+        Is_eyedropper_active() || selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || hotkey_help_overlay_.Is_visible()) {
+        return true;
+    }
+    if (property_pill_layout_.visible &&
+        property_pill_layout_.bounds.Contains(cursor)) {
+        return true;
+    }
+    if (Hit_test_selected_line_arrow_cap(cursor).has_value()) {
         return true;
     }
     return std::ranges::any_of(
@@ -3060,17 +3086,47 @@ void OverlayWindow::Log_stroke_input() const {
 }
 
 bool OverlayWindow::Handle_tool_size_delta(int32_t delta_steps) {
+    if (controller_.Has_active_text_edit()) {
+        std::optional<int32_t> const next_pt =
+            controller_.Adjust_active_text_draft_size(delta_steps);
+        if (next_pt.has_value()) {
+            if (!controller_.Editing_annotation_id().has_value() &&
+                config_ != nullptr) {
+                config_->text_size =
+                    controller_.Tool_size_step(core::AnnotationToolId::Text);
+                config_->Normalize();
+                Schedule_tool_size_config_save();
+            }
+            Reset_caret_blink();
+            Refresh_property_pill_layout();
+            Request_repaint();
+        }
+        return true;
+    }
     std::optional<core::AnnotationToolId> const active_tool =
         controller_.Active_annotation_tool();
     if (!active_tool.has_value()) {
-        return false;
+        if (!controller_.Selected_annotation_size_step().has_value()) {
+            return false;
+        }
+        core::OverlayAction const action =
+            controller_.Adjust_selected_annotation_size(delta_steps);
+        if (action == core::OverlayAction::FailClose) {
+            Apply_action(action, false);
+            return true;
+        }
+        if (action != core::OverlayAction::None) {
+            Apply_action(action, false);
+            Refresh_cursor();
+        }
+        Schedule_style_coalesce_break();
+        return true;
     }
     int32_t const step = controller_.Tool_size_step(*active_tool);
-    // step == 0 means this tool does not have a size. Also skip, with no size label,
-    // when there's no selection, a manipulation is in progress or text is being typed:
-    // the controller refuses size changes then.
+    // step == 0 means this tool does not have a size. Also skip when there's no
+    // selection or a manipulation is in progress.
     if (step == 0 || controller_.State().final_selection.Is_empty() ||
-        controller_.Is_manipulating() || controller_.Has_active_text_edit()) {
+        controller_.Is_manipulating()) {
         return false;
     }
     bool const changed = controller_.Adjust_tool_size(delta_steps).has_value();
@@ -3108,7 +3164,8 @@ bool OverlayWindow::Handle_tool_size_delta(int32_t delta_steps) {
         config_->Normalize();
         Schedule_tool_size_config_save();
     }
-    Show_tool_size_overlay(controller_.Tool_size_step(*active_tool));
+    Refresh_property_pill_layout();
+    Request_repaint();
     return true;
 }
 
@@ -3125,6 +3182,22 @@ void OverlayWindow::Sync_line_arrow_config_from_controller() {
     }
     config_->line_arrow_start = arrow_start;
     config_->line_arrow_end = arrow_end;
+    config_->Normalize();
+    Save_config_now();
+}
+
+void OverlayWindow::Sync_shape_filled_config_from_controller() {
+    if (config_ == nullptr) {
+        return;
+    }
+    bool const rect_filled = controller_.Rect_filled();
+    bool const ellipse_filled = controller_.Ellipse_filled();
+    if (config_->rect_filled == rect_filled &&
+        config_->ellipse_filled == ellipse_filled) {
+        return;
+    }
+    config_->rect_filled = rect_filled;
+    config_->ellipse_filled = ellipse_filled;
     config_->Normalize();
     Save_config_now();
 }
@@ -3160,34 +3233,18 @@ void OverlayWindow::Save_config_now() {
     }
 }
 
-void OverlayWindow::Show_tool_size_overlay(int32_t step) {
-    int32_t const duration_ms =
-        (config_ != nullptr) ? config_->tool_size_overlay_duration_ms
-                             : core::AppConfig::kDefaultToolSizeOverlayDurationMs;
-    if (duration_ms <= 0) {
-        Clear_transient_center_label(true);
-        return;
+void OverlayWindow::Schedule_style_coalesce_break() noexcept {
+    if (primary_hwnd_ != nullptr) {
+        (void)SetTimer(primary_hwnd_, kStyleCoalesceTimeoutTimerId,
+                       kStyleCoalesceTimeoutMs, nullptr);
     }
-
-    transient_center_label_text_ = std::to_wstring(step);
-    transient_center_label_deadline_qpc_ =
-        Now_qpc() + Qpc_ticks_from_ms(static_cast<uint32_t>(duration_ms));
-    (void)SetTimer(primary_hwnd_, kBrushSizeOverlayTimerId,
-                   static_cast<UINT>(duration_ms), nullptr);
-    Request_repaint();
 }
 
-void OverlayWindow::Clear_transient_center_label(bool repaint) {
+void OverlayWindow::Cancel_style_coalesce_break() noexcept {
     if (primary_hwnd_ != nullptr) {
-        (void)KillTimer(primary_hwnd_, kBrushSizeOverlayTimerId);
+        (void)KillTimer(primary_hwnd_, kStyleCoalesceTimeoutTimerId);
     }
-    if (transient_center_label_text_.empty()) {
-        return;
-    }
-    transient_center_label_text_.clear();
-    if (repaint) {
-        Request_repaint();
-    }
+    controller_.Break_selected_annotation_style_coalescing();
 }
 
 bool OverlayWindow::Read_clipboard_text(std::wstring &out) const {
@@ -3542,47 +3599,539 @@ void OverlayWindow::Catch_up_timed_visuals() noexcept {
         caret_blink_clock_.Step_on_paint(now, caret_blink_step_qpc_)) {
         caret_blink_visible_ = !caret_blink_visible_;
     }
-    if (!transient_center_label_text_.empty() &&
-        now >= transient_center_label_deadline_qpc_) {
-        Clear_transient_center_label(false);
-    }
 }
 
-bool OverlayWindow::Can_show_selection_wheel() const noexcept {
+std::wstring
+OverlayWindow::Resolve_effective_font_family(core::TextFontChoice choice,
+                                             std::wstring_view explicit_family) const {
+    if (!explicit_family.empty()) {
+        return std::wstring(explicit_family);
+    }
+    std::array<std::wstring_view, 4> const families =
+        Resolve_text_font_families(config_);
+    return std::wstring(families[core::Text_font_choice_index(choice)]);
+}
+
+std::optional<core::RectPx> OverlayWindow::Toolbar_union_bounds() const noexcept {
+    if (toolbar_buttons_.empty()) {
+        return std::nullopt;
+    }
+    std::optional<core::RectPx> bounds = std::nullopt;
+    for (ToolbarButtonEntry const &entry : toolbar_buttons_) {
+        if (entry.button == nullptr) {
+            continue;
+        }
+        core::RectPx const r = entry.button->Bounds().Normalized();
+        if (r.Is_empty()) {
+            continue;
+        }
+        if (!bounds.has_value()) {
+            bounds = r;
+        } else {
+            bounds = core::RectPx::From_ltrb(
+                std::min(bounds->left, r.left), std::min(bounds->top, r.top),
+                std::max(bounds->right, r.right), std::max(bounds->bottom, r.bottom));
+        }
+    }
+    return bounds;
+}
+
+core::RectPx OverlayWindow::Desktop_client_bounds() const noexcept {
+    core::RectPx const desktop = Desktop_rect_screen();
+    return core::RectPx::From_ltrb(0, 0, desktop.Width(), desktop.Height());
+}
+
+std::optional<core::AnnotationLineEndpoint>
+OverlayWindow::Hit_test_selected_line_arrow_cap(core::PointPx cursor) const {
+    if (obfuscate_warning_dialog_.Is_visible() || color_picker_dialog_.Is_visible() ||
+        Is_eyedropper_active() || hotkey_help_overlay_.Is_visible() ||
+        selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || controller_.Has_active_text_edit() ||
+        controller_.Line_rail_preview_point().has_value() ||
+        !controller_.Should_show_selected_annotation_handles() ||
+        controller_.Selected_annotation_count() != 1) {
+        return std::nullopt;
+    }
+    if (std::optional<core::AnnotationEditTarget> const handle =
+            controller_.Selected_annotation_edit_target_at(cursor);
+        handle.has_value() &&
+        (handle->kind == core::AnnotationEditTargetKind::LineStartHandle ||
+         handle->kind == core::AnnotationEditTargetKind::LineEndHandle ||
+         handle->kind == core::AnnotationEditTargetKind::LineControlPointHandle)) {
+        return std::nullopt;
+    }
+    core::Annotation const *const selected = controller_.Selected_annotation();
+    if (selected == nullptr) {
+        return std::nullopt;
+    }
+    auto const *const line = std::get_if<core::LineAnnotation>(&selected->data);
+    if (line == nullptr) {
+        return std::nullopt;
+    }
+    return core::Hit_test_line_arrow_caps(*line, cursor, Desktop_client_bounds());
+}
+
+void OverlayWindow::Refresh_property_pill_layout() {
     auto const &s = controller_.State();
-    std::optional<core::AnnotationToolId> const active_tool =
-        controller_.Active_annotation_tool();
-    return active_tool.has_value() &&
-           *active_tool != core::AnnotationToolId::Obfuscate &&
-           !s.final_selection.Is_empty() && !s.dragging && !s.handle_dragging &&
-           !s.move_dragging && !s.modifier_preview &&
-           !controller_.Has_active_annotation_gesture() &&
-           !controller_.Is_manipulating() && !obfuscate_warning_dialog_.Is_visible() &&
-           !color_picker_dialog_.Is_visible() && !Is_eyedropper_active() &&
-           !hotkey_help_overlay_.Is_visible();
+    bool const blocked =
+        s.final_selection.Is_empty() || s.dragging || s.handle_dragging ||
+        s.move_dragging || s.modifier_preview || s.annotation_selection_dragging ||
+        controller_.Has_active_annotation_gesture() ||
+        controller_.Has_active_annotation_edit() ||
+        obfuscate_warning_dialog_.Is_visible() || color_picker_dialog_.Is_visible() ||
+        Is_eyedropper_active() || hotkey_help_overlay_.Is_visible();
+    if (blocked) {
+        property_pill_layout_ = {};
+        property_pill_anchor_.reset();
+        property_pill_hovered_item_ = std::nullopt;
+        return;
+    }
+
+    std::vector<core::RectPx> const monitor_client_rects =
+        core::Monitor_rects_in_client(s.cached_monitors, Desktop_origin_px());
+
+    core::PillBuildParams params{};
+    params.selection = s.final_selection;
+    params.toolbar_bounds = Toolbar_union_bounds();
+    params.available_monitors = monitor_client_rects;
+    params.font_dropdown_open = font_dropdown_.model.Is_open();
+    params.font_filter_text = std::wstring(font_dropdown_.model.Filter());
+    std::optional<uint64_t> current_annotation_id = std::nullopt;
+    uint64_t current_geometry_signature = 0;
+    core::PointPx current_live_text_origin = {};
+
+    if (core::TextEditController *const text_edit = controller_.Active_text_edit();
+        text_edit != nullptr) {
+        core::TextDraftView const view = text_edit->Build_view();
+        core::TextAnnotationBaseStyle const base = text_edit->Base_style();
+        core::RectPx target = view.annotation != nullptr
+                                  ? view.annotation->visual_bounds
+                                  : core::RectPx{};
+        if (target.Is_empty()) {
+            target = view.caret_rect;
+        }
+        current_annotation_id = controller_.Editing_annotation_id();
+        if (view.annotation != nullptr) {
+            current_live_text_origin = view.annotation->origin;
+        }
+        params.subject = core::PropertyPillSubjectKind::LiveTextEdit;
+        params.target_bounds = target;
+        params.active_color = base.color;
+        params.size_step = core::Text_size_step_from_point_size(base.point_size);
+        params.display_size_value = base.point_size;
+        params.font_family_label =
+            Resolve_effective_font_family(base.font_choice, base.font_family);
+        params.live_text_style_flags = text_edit->Active_style_flags();
+    } else if (controller_.Can_edit_selected_annotation()) {
+        core::Annotation const *const selected = controller_.Selected_annotation();
+        if (selected != nullptr) {
+            current_annotation_id = selected->id;
+            params.subject = core::PropertyPillSubjectKind::SelectedAnnotation;
+            params.target_bounds =
+                controller_.Selected_annotation_bounds().value_or(core::RectPx{});
+            params.selected_kind = selected->Kind();
+            params.size_step = controller_.Selected_annotation_size_step().value_or(0);
+            std::visit(
+                core::Overloaded{
+                    [&](core::FreehandStrokeAnnotation const &freehand) {
+                        params.selected_is_highlighter =
+                            core::Annotation_is_highlighter(freehand);
+                        params.active_color = freehand.style.color;
+                        params.display_size_value = freehand.style.width_px;
+                        params.highlighter_opacity_percent =
+                            freehand.style.opacity_percent;
+                    },
+                    [&](core::LineAnnotation const &line) {
+                        params.active_color = line.style.color;
+                        params.display_size_value = line.style.width_px;
+                        params.selected_line_arrow_mode =
+                            core::Line_arrow_mode_from_ends(line.arrow_start,
+                                                            line.arrow_end);
+                        constexpr uint64_t fnv_offset = 14695981039346656037ull;
+                        constexpr uint64_t fnv_prime = 1099511628211ull;
+                        auto const mix_pt = [&](uint64_t &h, core::PointPx p) {
+                            h ^= static_cast<uint64_t>(static_cast<uint32_t>(p.x));
+                            h *= fnv_prime;
+                            h ^= static_cast<uint64_t>(static_cast<uint32_t>(p.y));
+                            h *= fnv_prime;
+                        };
+                        uint64_t hash = fnv_offset;
+                        mix_pt(hash, line.start);
+                        mix_pt(hash, line.end);
+                        hash ^= static_cast<uint64_t>(line.control_points.size());
+                        hash *= fnv_prime;
+                        for (core::PointPx const &pt : line.control_points) {
+                            mix_pt(hash, pt);
+                        }
+                        current_geometry_signature = hash;
+                    },
+                    [&](core::RectangleAnnotation const &rect) {
+                        params.active_color = rect.style.color;
+                        params.display_size_value = rect.style.width_px;
+                        params.selected_shape_filled = rect.filled;
+                    },
+                    [&](core::EllipseAnnotation const &ellipse) {
+                        params.active_color = ellipse.style.color;
+                        params.display_size_value = ellipse.style.width_px;
+                        params.selected_shape_filled = ellipse.filled;
+                    },
+                    [&](core::ObfuscateAnnotation const &obfuscate) {
+                        params.obfuscate_blur_mode =
+                            obfuscate.block_size <= core::kObfuscateMinBlockSize;
+                        params.display_size_value = obfuscate.block_size;
+                    },
+                    [&](core::TextAnnotation const &text) {
+                        params.active_color = text.base_style.color;
+                        params.display_size_value = text.base_style.point_size;
+                        params.font_family_label = Resolve_effective_font_family(
+                            text.base_style.font_choice, text.base_style.font_family);
+                    },
+                    [&](core::BubbleAnnotation const &) {},
+                },
+                selected->data);
+        }
+    } else if (std::optional<core::AnnotationToolId> const tool =
+                   controller_.Active_annotation_tool();
+               tool.has_value()) {
+        params.subject = core::PropertyPillSubjectKind::CreationTool;
+        params.creation_tool = *tool;
+        params.size_step = controller_.Tool_size_step(*tool);
+        params.display_size_value = (*tool == core::AnnotationToolId::Text)
+                                        ? controller_.Text_point_size()
+                                        : controller_.Tool_physical_size(*tool);
+        if (*tool == core::AnnotationToolId::Highlighter) {
+            params.active_color = controller_.Highlighter_color();
+            params.highlighter_opacity_percent =
+                controller_.Highlighter_opacity_percent();
+        } else if (*tool == core::AnnotationToolId::Obfuscate) {
+            params.obfuscate_blur_mode =
+                params.size_step <= core::kObfuscateMinBlockSize;
+        } else {
+            params.active_color = controller_.Annotation_color();
+        }
+        if (*tool == core::AnnotationToolId::Text) {
+            params.font_family_label =
+                Resolve_effective_font_family(controller_.Text_current_font(),
+                                              controller_.Text_current_font_family());
+        } else if (*tool == core::AnnotationToolId::Bubble) {
+            params.font_family_label =
+                Resolve_effective_font_family(controller_.Bubble_current_font(),
+                                              controller_.Bubble_current_font_family());
+        }
+    }
+
+    bool const is_edit_subject =
+        params.subject == core::PropertyPillSubjectKind::SelectedAnnotation ||
+        params.subject == core::PropertyPillSubjectKind::LiveTextEdit;
+    if (is_edit_subject && property_pill_anchor_.has_value() &&
+        property_pill_anchor_->subject == params.subject &&
+        property_pill_anchor_->annotation_id == current_annotation_id &&
+        property_pill_anchor_->geometry_signature == current_geometry_signature &&
+        property_pill_anchor_->live_text_origin == current_live_text_origin &&
+        property_pill_anchor_->selection == params.selection &&
+        property_pill_anchor_->toolbar_bounds == params.toolbar_bounds) {
+        params.locked_anchor = property_pill_anchor_->anchor;
+    }
+
+    property_pill_layout_ = core::Compute_pill_layout(params);
+    if (is_edit_subject && property_pill_layout_.visible) {
+        property_pill_anchor_ = PropertyPillAnchorState{
+            .annotation_id = current_annotation_id,
+            .geometry_signature = current_geometry_signature,
+            .toolbar_bounds = params.toolbar_bounds,
+            .selection = params.selection,
+            .anchor =
+                core::PillAnchor{
+                    .left = property_pill_layout_.bounds.left,
+                    .top = property_pill_layout_.bounds.top,
+                    .placement = property_pill_layout_.placement,
+                },
+            .live_text_origin = current_live_text_origin,
+            .subject = params.subject,
+        };
+    } else {
+        property_pill_anchor_.reset();
+    }
+    if (!property_pill_layout_.visible ||
+        (property_pill_hovered_item_.has_value() &&
+         *property_pill_hovered_item_ >= property_pill_layout_.items.size())) {
+        property_pill_hovered_item_ = std::nullopt;
+    }
 }
 
-bool OverlayWindow::Selection_wheel_has_custom_tabs() const noexcept {
-    auto const tool = controller_.Active_annotation_tool();
-    if (!tool.has_value() || *tool == core::AnnotationToolId::Obfuscate ||
-        *tool == core::AnnotationToolId::Highlighter) {
+void OverlayWindow::Dismiss_property_popups(bool revert_preview, bool repaint) {
+    bool const had_popup = selection_wheel_.visible || swatch_strip_.visible ||
+                           font_dropdown_.model.Is_open();
+    Dismiss_font_dropdown(revert_preview, /*repaint=*/false);
+    Dismiss_swatch_strip(revert_preview, /*repaint=*/false);
+    Dismiss_selection_wheel(revert_preview, /*repaint=*/false);
+    if (repaint && had_popup) {
+        Request_repaint();
+    }
+}
+
+void OverlayWindow::Clear_style_preview_patch(bool invalidate_cache) {
+    if (!style_preview_patch_.has_value()) {
+        return;
+    }
+    style_preview_patch_.reset();
+    if (invalidate_cache && d2d_resources_ != nullptr) {
+        d2d_resources_->Invalidate_annotations();
+    }
+}
+
+void OverlayWindow::Apply_live_color_preview(COLORREF color, ColorEditTarget target) {
+    if (target == ColorEditTarget::ToolDefault) {
+        return;
+    }
+    if (target == ColorEditTarget::LiveTextNewDraft ||
+        target == ColorEditTarget::LiveTextReEdit) {
+        core::TextEditController *const text_edit = controller_.Active_text_edit();
+        if (text_edit == nullptr) {
+            return;
+        }
+        if (!color_ui_live_text_before_preview_.has_value()) {
+            color_ui_live_text_before_preview_ = text_edit->Base_style();
+        }
+        core::TextAnnotationBaseStyle preview_style =
+            *color_ui_live_text_before_preview_;
+        preview_style.color = color;
+        text_edit->Preview_base_style(preview_style);
+        Request_repaint();
+        return;
+    }
+
+    core::Annotation const *const selected = controller_.Selected_annotation();
+    if (selected == nullptr) {
+        return;
+    }
+    std::span<const core::Annotation> const annotations = controller_.Annotations();
+    size_t selected_index = annotations.size();
+    for (size_t i = 0; i < annotations.size(); ++i) {
+        if (annotations[i].id == selected->id) {
+            selected_index = i;
+            break;
+        }
+    }
+    if (selected_index >= annotations.size()) {
+        return;
+    }
+
+    core::Annotation preview = *selected;
+    bool applicable = true;
+    std::visit(
+        core::Overloaded{
+            [&](core::FreehandStrokeAnnotation &freehand) {
+                freehand.style.color = color;
+            },
+            [&](core::LineAnnotation &line) { line.style.color = color; },
+            [&](core::RectangleAnnotation &rect) { rect.style.color = color; },
+            [&](core::EllipseAnnotation &ellipse) { ellipse.style.color = color; },
+            [&](core::TextAnnotation &text) {
+                text.base_style.color = color;
+                if (text_layout_engine_ != nullptr) {
+                    text_layout_engine_->Rasterize(text);
+                }
+            },
+            [&](core::ObfuscateAnnotation &) { applicable = false; },
+            [&](core::BubbleAnnotation &) { applicable = false; },
+        },
+        preview.data);
+    if (!applicable) {
+        return;
+    }
+    style_preview_patch_ = core::AnnotationPreviewPatch{
+        .index = selected_index,
+        .annotation = std::move(preview),
+    };
+    if (d2d_resources_ != nullptr) {
+        d2d_resources_->Invalidate_annotations();
+    }
+    Request_repaint();
+}
+
+void OverlayWindow::Apply_live_font_preview(std::wstring_view font_family,
+                                            ColorEditTarget target) {
+    if (target == ColorEditTarget::ToolDefault || font_family.empty()) {
+        return;
+    }
+    if (target == ColorEditTarget::LiveTextNewDraft ||
+        target == ColorEditTarget::LiveTextReEdit) {
+        core::TextEditController *const text_edit = controller_.Active_text_edit();
+        if (text_edit == nullptr) {
+            return;
+        }
+        if (!font_dropdown_.live_text_before_preview.has_value()) {
+            font_dropdown_.live_text_before_preview = text_edit->Base_style();
+        }
+        core::TextAnnotationBaseStyle preview_style =
+            *font_dropdown_.live_text_before_preview;
+        preview_style.font_family = std::wstring(font_family);
+        text_edit->Preview_base_style(preview_style);
+        Request_repaint();
+        return;
+    }
+
+    if (text_layout_engine_ == nullptr) {
+        return;
+    }
+    core::Annotation const *const selected = controller_.Selected_annotation();
+    if (selected == nullptr ||
+        !std::holds_alternative<core::TextAnnotation>(selected->data)) {
+        return;
+    }
+    std::span<const core::Annotation> const annotations = controller_.Annotations();
+    size_t selected_index = annotations.size();
+    for (size_t i = 0; i < annotations.size(); ++i) {
+        if (annotations[i].id == selected->id) {
+            selected_index = i;
+            break;
+        }
+    }
+    if (selected_index >= annotations.size()) {
+        return;
+    }
+
+    core::Annotation preview = *selected;
+    auto &text = std::get<core::TextAnnotation>(preview.data);
+    text.base_style.font_family = std::wstring(font_family);
+    core::TextDraftBuffer layout_buffer{};
+    layout_buffer.base_style = text.base_style;
+    layout_buffer.runs = text.runs;
+    core::DraftTextLayoutResult const layout =
+        text_layout_engine_->Build_draft_layout(layout_buffer, text.origin);
+    if (!layout.visual_bounds.Is_empty()) {
+        text.visual_bounds = layout.visual_bounds;
+    }
+    text_layout_engine_->Rasterize(text);
+
+    style_preview_patch_ = core::AnnotationPreviewPatch{
+        .index = selected_index,
+        .annotation = std::move(preview),
+    };
+    if (d2d_resources_ != nullptr) {
+        d2d_resources_->Invalidate_annotations();
+    }
+    Request_repaint();
+}
+
+void OverlayWindow::Revert_live_style_preview() {
+    bool changed = style_preview_patch_.has_value();
+    Clear_style_preview_patch(/*invalidate_cache=*/true);
+    if (color_ui_live_text_before_preview_.has_value()) {
+        if (core::TextEditController *const text_edit = controller_.Active_text_edit();
+            text_edit != nullptr) {
+            text_edit->Preview_base_style(*color_ui_live_text_before_preview_);
+            changed = true;
+        }
+    }
+    if (font_dropdown_.live_text_before_preview.has_value()) {
+        if (core::TextEditController *const text_edit = controller_.Active_text_edit();
+            text_edit != nullptr) {
+            text_edit->Preview_base_style(*font_dropdown_.live_text_before_preview);
+            changed = true;
+        }
+    }
+    if (changed) {
+        Request_repaint();
+    }
+}
+
+bool OverlayWindow::Can_open_color_ui(ColorEditTarget &target_out,
+                                      bool &is_highlighter_out) const noexcept {
+    auto const &s = controller_.State();
+    if (s.final_selection.Is_empty() || s.dragging || s.handle_dragging ||
+        s.move_dragging || s.modifier_preview ||
+        controller_.Has_active_annotation_gesture() || controller_.Is_manipulating() ||
+        obfuscate_warning_dialog_.Is_visible() || color_picker_dialog_.Is_visible() ||
+        Is_eyedropper_active() || hotkey_help_overlay_.Is_visible()) {
         return false;
     }
-    if ((*tool == core::AnnotationToolId::Text ||
-         *tool == core::AnnotationToolId::Bubble) &&
-        selection_wheel_.text_mode != core::TextWheelMode::Color) {
+    if (controller_.Has_active_text_edit()) {
+        target_out = controller_.Editing_annotation_id().has_value()
+                         ? ColorEditTarget::LiveTextReEdit
+                         : ColorEditTarget::LiveTextNewDraft;
+        is_highlighter_out = false;
+        return true;
+    }
+    if (controller_.Can_edit_selected_annotation()) {
+        core::Annotation const *const selected = controller_.Selected_annotation();
+        if (selected == nullptr ||
+            selected->Kind() == core::AnnotationKind::Obfuscate ||
+            selected->Kind() == core::AnnotationKind::Bubble) {
+            return false;
+        }
+        target_out = ColorEditTarget::SelectedAnnotation;
+        auto const *const freehand =
+            std::get_if<core::FreehandStrokeAnnotation>(&selected->data);
+        is_highlighter_out =
+            freehand != nullptr && core::Annotation_is_highlighter(*freehand);
+        return true;
+    }
+    std::optional<core::AnnotationToolId> const tool =
+        controller_.Active_annotation_tool();
+    if (!tool.has_value() || *tool == core::AnnotationToolId::Obfuscate) {
         return false;
     }
+    target_out = ColorEditTarget::ToolDefault;
+    is_highlighter_out = (*tool == core::AnnotationToolId::Highlighter);
     return true;
 }
 
-std::span<const COLORREF> OverlayWindow::Current_tool_color_palette(
-    core::AnnotationWheelColorPalette &scratch) const noexcept {
-    if (controller_.Active_annotation_tool() == core::AnnotationToolId::Highlighter) {
-        if (config_ != nullptr) {
-            return std::span<const COLORREF>(config_->highlighter_colors);
+COLORREF
+OverlayWindow::Resolve_target_committed_color(ColorEditTarget target,
+                                              bool is_highlighter) const noexcept {
+    if (target == ColorEditTarget::ToolDefault) {
+        return is_highlighter ? controller_.Highlighter_color()
+                              : controller_.Annotation_color();
+    }
+    if (target == ColorEditTarget::LiveTextNewDraft ||
+        target == ColorEditTarget::LiveTextReEdit) {
+        if (color_ui_live_text_before_preview_.has_value()) {
+            return color_ui_live_text_before_preview_->color;
         }
-        return std::span<const COLORREF>(core::kDefaultHighlighterColorPalette);
+        if (core::TextEditController const *const text_edit =
+                controller_.Active_text_edit();
+            text_edit != nullptr) {
+            return text_edit->Base_style().color;
+        }
+        return controller_.Annotation_color();
+    }
+    if (core::Annotation const *const selected = controller_.Selected_annotation();
+        selected != nullptr) {
+        COLORREF color = controller_.Annotation_color();
+        std::visit(
+            core::Overloaded{
+                [&](core::FreehandStrokeAnnotation const &fh) {
+                    color = fh.style.color;
+                },
+                [&](core::LineAnnotation const &line) { color = line.style.color; },
+                [&](core::RectangleAnnotation const &rect) {
+                    color = rect.style.color;
+                },
+                [&](core::EllipseAnnotation const &ellipse) {
+                    color = ellipse.style.color;
+                },
+                [&](core::TextAnnotation const &text) {
+                    color = text.base_style.color;
+                },
+                [&](core::ObfuscateAnnotation const &) {},
+                [&](core::BubbleAnnotation const &) {},
+            },
+            selected->data);
+        return color;
+    }
+    return is_highlighter ? controller_.Highlighter_color()
+                          : controller_.Annotation_color();
+}
+
+std::span<const COLORREF> OverlayWindow::Selection_wheel_palette(
+    core::AnnotationWheelColorPalette &scratch) const noexcept {
+    if (selection_wheel_.is_highlighter) {
+        core::HighlighterColorPalette const &hl =
+            config_ != nullptr ? config_->highlighter_colors
+                               : core::kDefaultHighlighterColorPalette;
+        return std::span<const COLORREF>(hl.data(), hl.size());
     }
     core::AnnotationColorPalette const &base =
         config_ != nullptr ? config_->annotation_colors
@@ -3590,158 +4139,121 @@ std::span<const COLORREF> OverlayWindow::Current_tool_color_palette(
     COLORREF const custom = config_ != nullptr ? config_->custom_annotation_color
                                                : core::kDefaultCustomAnnotationColor;
     scratch = core::Build_annotation_wheel_colors(base, custom);
-    return std::span<const COLORREF>(scratch);
+    return std::span<const COLORREF>(scratch.data(), scratch.size());
 }
 
-size_t OverlayWindow::Current_annotation_color_index() const noexcept {
-    if (controller_.Active_annotation_tool() == core::AnnotationToolId::Highlighter) {
-        if (config_ != nullptr) {
-            return static_cast<size_t>(core::Clamp_highlighter_color_index(
-                config_->current_highlighter_color_index));
-        }
-        return static_cast<size_t>(core::kDefaultHighlighterColorIndex);
+std::optional<size_t> OverlayWindow::Selection_wheel_selected_segment() const noexcept {
+    if (!selection_wheel_.visible) {
+        return std::nullopt;
     }
-    if (config_ != nullptr) {
-        if (config_->current_annotation_color_is_custom) {
+    if (selection_wheel_.target == ColorEditTarget::ToolDefault) {
+        if (selection_wheel_.is_highlighter) {
+            int32_t const idx = config_ != nullptr
+                                    ? core::Clamp_highlighter_color_index(
+                                          config_->current_highlighter_color_index)
+                                    : core::kDefaultHighlighterColorIndex;
+            return static_cast<size_t>(idx);
+        }
+        if (config_ != nullptr && config_->current_annotation_color_is_custom) {
             return core::kAnnotationWheelCustomSlotIndex;
         }
+        int32_t const idx = config_ != nullptr
+                                ? core::Clamp_annotation_color_index(
+                                      config_->current_annotation_color_index)
+                                : core::kDefaultAnnotationColorIndex;
         return core::Annotation_palette_index_to_wheel_visual_index(
-            static_cast<size_t>(core::Clamp_annotation_color_index(
-                config_->current_annotation_color_index)));
+            static_cast<size_t>(idx));
     }
-    return core::Annotation_palette_index_to_wheel_visual_index(
-        static_cast<size_t>(core::kDefaultAnnotationColorIndex));
-}
 
-size_t OverlayWindow::Current_selection_wheel_segment_count() const noexcept {
-    auto const tool = controller_.Active_annotation_tool();
-    if (tool == core::AnnotationToolId::Text ||
-        tool == core::AnnotationToolId::Bubble) {
-        return (selection_wheel_.text_mode == core::TextWheelMode::Color)
-                   ? core::kAnnotationWheelSegmentCount
-                   : kTextWheelFontChoices.size();
-    }
-    if (tool == core::AnnotationToolId::Highlighter) {
-        return (selection_wheel_.highlighter_mode == core::HighlighterWheelMode::Color)
-                   ? core::kHighlighterColorSlotCount
-                   : core::kHighlighterOpacityPresets.size() + 1; // +1 phantom slot
-    }
-    return core::kAnnotationWheelSegmentCount;
-}
-
-size_t OverlayWindow::Nav_segment_count() const noexcept {
-    size_t const layout = Current_selection_wheel_segment_count();
-    return (selection_wheel_.clamp_nav && layout > 0) ? layout - 1 : layout;
-}
-
-float OverlayWindow::Effective_ring_angle_offset() const noexcept {
-    return selection_wheel_.clamp_nav
-               ? core::Clamped_wheel_ring_angle_offset(Nav_segment_count())
-               : 0.0f;
-}
-
-void OverlayWindow::Set_highlighter_mode(core::HighlighterWheelMode mode) noexcept {
-    selection_wheel_.highlighter_mode = mode;
-    selection_wheel_.clamp_nav = (mode == core::HighlighterWheelMode::Opacity);
-}
-
-std::optional<size_t>
-OverlayWindow::Current_selection_wheel_selected_segment() const noexcept {
-    auto const tool = controller_.Active_annotation_tool();
-    if (tool == core::AnnotationToolId::Text ||
-        tool == core::AnnotationToolId::Bubble) {
-        if (selection_wheel_.text_mode == core::TextWheelMode::Font) {
-            core::TextFontChoice const font_choice =
-                (tool == core::AnnotationToolId::Bubble)
-                    ? controller_.Bubble_current_font()
-                    : controller_.Text_current_font();
-            return core::Text_font_choice_index(font_choice);
+    COLORREF const active = Resolve_target_committed_color(
+        selection_wheel_.target, selection_wheel_.is_highlighter);
+    core::AnnotationWheelColorPalette scratch{};
+    std::span<const COLORREF> const palette = Selection_wheel_palette(scratch);
+    if (selection_wheel_.is_highlighter) {
+        for (size_t i = 0; i < palette.size(); ++i) {
+            if (palette[i] == active) {
+                return i;
+            }
         }
-        return Current_annotation_color_index();
+        return std::nullopt;
     }
-    if (tool == core::AnnotationToolId::Highlighter &&
-        selection_wheel_.highlighter_mode == core::HighlighterWheelMode::Opacity) {
-        return Closest_opacity_preset_index(controller_.Highlighter_opacity_percent());
+    for (size_t i = 0; i < palette.size(); ++i) {
+        if (i == core::kAnnotationWheelCustomSlotIndex) {
+            continue;
+        }
+        if (palette[i] == active) {
+            return i;
+        }
     }
-    return Current_annotation_color_index();
-}
-
-bool OverlayWindow::Selection_wheel_has_multiple_views() const noexcept {
-    auto const tool = controller_.Active_annotation_tool();
-    return tool == core::AnnotationToolId::Text ||
-           tool == core::AnnotationToolId::Bubble ||
-           tool == core::AnnotationToolId::Highlighter;
-}
-
-std::optional<size_t> OverlayWindow::Explicit_wheel_segment_hover() const noexcept {
-    if (selection_wheel_.nav_hovered_segment.has_value()) {
-        return selection_wheel_.nav_hovered_segment;
-    }
-    if (selection_wheel_.mouse_hovered_segment.has_value()) {
-        return selection_wheel_.mouse_hovered_segment;
+    if (core::kAnnotationWheelCustomSlotIndex < palette.size() &&
+        palette[core::kAnnotationWheelCustomSlotIndex] == active) {
+        return core::kAnnotationWheelCustomSlotIndex;
     }
     return std::nullopt;
 }
 
-std::optional<size_t> OverlayWindow::Effective_wheel_segment_hover() const noexcept {
-    if (std::optional<size_t> const explicit_hover = Explicit_wheel_segment_hover();
+std::optional<size_t> OverlayWindow::Explicit_selection_wheel_hover() const noexcept {
+    if (selection_wheel_.nav_hovered_segment.has_value()) {
+        return selection_wheel_.nav_hovered_segment;
+    }
+    return selection_wheel_.mouse_hovered_segment;
+}
+
+std::optional<size_t> OverlayWindow::Effective_selection_wheel_hover() const noexcept {
+    if (std::optional<size_t> const explicit_hover = Explicit_selection_wheel_hover();
         explicit_hover.has_value()) {
         return explicit_hover;
     }
-    if (Nav_segment_count() == 0) {
-        return std::nullopt;
-    }
-    return Current_selection_wheel_selected_segment();
+    return Selection_wheel_selected_segment();
 }
 
-void OverlayWindow::Navigate_wheel(int steps) {
-    if (!selection_wheel_.visible || steps == 0) {
+void OverlayWindow::Open_selection_wheel_at_cursor(core::PointPx cursor) {
+    ColorEditTarget target = ColorEditTarget::ToolDefault;
+    bool is_highlighter = false;
+    if (!Can_open_color_ui(target, is_highlighter)) {
         return;
     }
-    size_t const count = Nav_segment_count();
-    if (count == 0) {
-        return;
+    Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/false);
+    Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/false);
+    if (selection_wheel_.visible) {
+        Revert_live_style_preview();
+        color_ui_live_text_before_preview_.reset();
     }
-    size_t const current = Effective_wheel_segment_hover().value_or(0);
-    int64_t idx = static_cast<int64_t>(current) + steps;
-    if (selection_wheel_.clamp_nav) {
-        idx = std::clamp(idx, int64_t{0}, static_cast<int64_t>(count) - 1);
-    } else {
-        int64_t const n = static_cast<int64_t>(count);
-        idx = ((idx % n) + n) % n;
-    }
-    selection_wheel_.nav_hovered_segment = static_cast<size_t>(idx);
-    selection_wheel_.hovered_hub = std::nullopt;
-    selection_wheel_.highlighter_hovered_hub = std::nullopt;
-    selection_wheel_.hovered_custom_tab = std::nullopt;
-    Request_repaint();
-}
-
-void OverlayWindow::Show_selection_wheel(core::PointPx center) {
-    if (!Can_show_selection_wheel()) {
-        return;
-    }
-    Clear_transient_center_label(false);
+    Cancel_style_coalesce_break();
     selection_wheel_.visible = true;
-    selection_wheel_.center = center;
+    selection_wheel_.target = target;
+    selection_wheel_.is_highlighter = is_highlighter;
+    selection_wheel_.center = cursor;
     selection_wheel_.mouse_hovered_segment = std::nullopt;
     selection_wheel_.nav_hovered_segment = std::nullopt;
-    selection_wheel_.hovered_hub = std::nullopt;
-    selection_wheel_.highlighter_hovered_hub = std::nullopt;
     selection_wheel_.hovered_custom_tab = std::nullopt;
     selection_wheel_.scroll_delta_remainder = 0;
+    if (target == ColorEditTarget::LiveTextNewDraft ||
+        target == ColorEditTarget::LiveTextReEdit) {
+        if (core::TextEditController *const text_edit = controller_.Active_text_edit();
+            text_edit != nullptr) {
+            color_ui_live_text_before_preview_ = text_edit->Base_style();
+        }
+    }
     last_hover_handle_ = std::nullopt;
+    hovered_line_arrow_cap_ = std::nullopt;
+    property_pill_hovered_item_ = std::nullopt;
     (void)Clear_toolbar_hover_states();
     Refresh_cursor();
     Request_repaint();
 }
 
-void OverlayWindow::Dismiss_selection_wheel(bool repaint) {
+void OverlayWindow::Dismiss_selection_wheel(bool revert_preview, bool repaint) {
     if (!selection_wheel_.visible) {
         return;
     }
-    selection_wheel_ =
-        {}; // text_mode, highlighter_mode, clamp_nav all reset to defaults
+    if (revert_preview) {
+        Revert_live_style_preview();
+    } else {
+        Clear_style_preview_patch(/*invalidate_cache=*/false);
+    }
+    color_ui_live_text_before_preview_.reset();
+    selection_wheel_ = {};
     if (primary_hwnd_ != nullptr) {
         Refresh_cursor();
     }
@@ -3754,192 +4266,744 @@ bool OverlayWindow::Update_selection_wheel_hover(core::PointPx cursor) {
     if (!selection_wheel_.visible) {
         return false;
     }
-    if (Selection_wheel_has_custom_tabs()) {
+    std::optional<size_t> const selected = Selection_wheel_selected_segment();
+    std::optional<size_t> const prev_explicit = Explicit_selection_wheel_hover();
+    if (!selection_wheel_.is_highlighter) {
         std::optional<core::CustomWheelActionTab> const tab_hit =
-            core::Hit_test_custom_wheel_tab(selection_wheel_.center, cursor,
-                                            Current_selection_wheel_selected_segment(),
-                                            Explicit_wheel_segment_hover(),
+            core::Hit_test_custom_wheel_tab(selection_wheel_.center, cursor, selected,
+                                            prev_explicit,
                                             selection_wheel_.hovered_custom_tab);
         if (tab_hit.has_value()) {
-            bool const changed = (tab_hit != selection_wheel_.hovered_custom_tab ||
-                                  selection_wheel_.mouse_hovered_segment.has_value() ||
-                                  selection_wheel_.hovered_hub.has_value());
+            bool const changed = tab_hit != selection_wheel_.hovered_custom_tab ||
+                                 selection_wheel_.mouse_hovered_segment.has_value();
             selection_wheel_.hovered_custom_tab = tab_hit;
             selection_wheel_.mouse_hovered_segment = std::nullopt;
-            selection_wheel_.hovered_hub = std::nullopt;
-            // Outer action tab hits do not clear nav_hovered_segment (matches hub).
+            if (changed) {
+                Revert_live_style_preview();
+            }
             return changed;
         }
     }
-    bool tab_cleared = selection_wheel_.hovered_custom_tab.has_value();
+
+    bool const tab_cleared = selection_wheel_.hovered_custom_tab.has_value();
     selection_wheel_.hovered_custom_tab = std::nullopt;
 
-    auto const active_tool = controller_.Active_annotation_tool();
-    bool const is_style_hub = active_tool == core::AnnotationToolId::Text ||
-                              active_tool == core::AnnotationToolId::Bubble;
-    if (is_style_hub) {
-        auto hub_hit = core::Hit_test_text_wheel_hub(selection_wheel_.center, cursor,
-                                                     selection_wheel_.text_mode,
-                                                     selection_wheel_.hovered_hub);
-        if (hub_hit.has_value()) {
-            bool const changed =
-                (tab_cleared || hub_hit != selection_wheel_.hovered_hub ||
-                 selection_wheel_.mouse_hovered_segment.has_value());
-            selection_wheel_.hovered_hub = hub_hit;
-            selection_wheel_.mouse_hovered_segment = std::nullopt;
-            // Hub hits do not clear nav_hovered_segment.
-            return changed;
-        }
-        bool changed = tab_cleared || selection_wheel_.hovered_hub.has_value();
-        selection_wheel_.hovered_hub = std::nullopt;
-        std::optional<size_t> const ring = core::Hit_test_selection_wheel_segment(
-            selection_wheel_.center, cursor, Current_selection_wheel_segment_count(),
-            /*ring_angle_offset=*/0.0f, Current_selection_wheel_selected_segment(),
-            Explicit_wheel_segment_hover());
-        if (ring != selection_wheel_.mouse_hovered_segment) {
-            selection_wheel_.mouse_hovered_segment = ring;
-            changed = true;
-        }
-        // Entering any ring segment clears nav hover.
-        if (ring.has_value() && selection_wheel_.nav_hovered_segment.has_value()) {
-            selection_wheel_.nav_hovered_segment = std::nullopt;
-            changed = true;
-        }
-        return changed;
-    }
-    bool const is_highlighter_hub = active_tool == core::AnnotationToolId::Highlighter;
-    if (is_highlighter_hub) {
-        auto hub_hit = core::Hit_test_highlighter_wheel_hub(
-            selection_wheel_.center, cursor, selection_wheel_.highlighter_mode,
-            selection_wheel_.highlighter_hovered_hub);
-        if (hub_hit.has_value()) {
-            bool const changed = (hub_hit != selection_wheel_.highlighter_hovered_hub ||
-                                  selection_wheel_.mouse_hovered_segment.has_value());
-            selection_wheel_.highlighter_hovered_hub = hub_hit;
-            selection_wheel_.mouse_hovered_segment = std::nullopt;
-            return changed;
-        }
-        bool changed = selection_wheel_.highlighter_hovered_hub.has_value();
-        selection_wheel_.highlighter_hovered_hub = std::nullopt;
-        float const ring_offset = Effective_ring_angle_offset();
-        size_t const layout_count = Current_selection_wheel_segment_count();
-        std::optional<size_t> raw_ring = core::Hit_test_selection_wheel_segment(
-            selection_wheel_.center, cursor, layout_count, ring_offset,
-            Current_selection_wheel_selected_segment(), Explicit_wheel_segment_hover());
-        if (selection_wheel_.clamp_nav && raw_ring.has_value() &&
-            *raw_ring + 1 == layout_count) {
-            raw_ring = std::nullopt;
-        }
-        std::optional<size_t> const ring = raw_ring;
-        if (ring != selection_wheel_.mouse_hovered_segment) {
-            selection_wheel_.mouse_hovered_segment = ring;
-            changed = true;
-        }
-        if (ring.has_value() && selection_wheel_.nav_hovered_segment.has_value()) {
-            selection_wheel_.nav_hovered_segment = std::nullopt;
-            changed = true;
-        }
-        return changed;
-    }
-    // Non-hub tool.
-    std::optional<size_t> const hovered = core::Hit_test_selection_wheel_segment(
-        selection_wheel_.center, cursor, Current_selection_wheel_segment_count(),
-        /*ring_angle_offset=*/0.0f, Current_selection_wheel_selected_segment(),
-        Explicit_wheel_segment_hover());
-    bool changed = tab_cleared || (hovered != selection_wheel_.mouse_hovered_segment);
-    if (hovered != selection_wheel_.mouse_hovered_segment) {
-        selection_wheel_.mouse_hovered_segment = hovered;
-    }
-    // Entering any ring segment clears nav hover.
-    if (hovered.has_value() && selection_wheel_.nav_hovered_segment.has_value()) {
+    core::AnnotationWheelColorPalette scratch{};
+    std::span<const COLORREF> const palette = Selection_wheel_palette(scratch);
+    std::optional<size_t> const seg_hit = core::Hit_test_selection_wheel_segment(
+        selection_wheel_.center, cursor, palette.size(), selected, prev_explicit);
+
+    bool changed = tab_cleared || seg_hit != selection_wheel_.mouse_hovered_segment;
+    selection_wheel_.mouse_hovered_segment = seg_hit;
+    if (seg_hit.has_value() && selection_wheel_.nav_hovered_segment.has_value()) {
         selection_wheel_.nav_hovered_segment = std::nullopt;
         changed = true;
+    }
+    if (changed) {
+        if (std::optional<size_t> const explicit_hover =
+                Explicit_selection_wheel_hover();
+            explicit_hover.has_value() && *explicit_hover < palette.size()) {
+            Apply_live_color_preview(palette[*explicit_hover], selection_wheel_.target);
+        } else {
+            Revert_live_style_preview();
+        }
     }
     return changed;
 }
 
-void OverlayWindow::Select_wheel_segment(size_t index) {
+void OverlayWindow::Navigate_selection_wheel_by(int steps) {
+    if (!selection_wheel_.visible || steps == 0) {
+        return;
+    }
     core::AnnotationWheelColorPalette scratch{};
-    std::span<const COLORREF> const palette = Current_tool_color_palette(scratch);
-    auto const active_tool = controller_.Active_annotation_tool();
-    auto const select_annotation_visual_color = [&](size_t visual_index) {
-        if (visual_index >= palette.size()) {
-            return;
-        }
-        (void)controller_.Set_brush_annotation_color(palette[visual_index]);
-        if (config_ == nullptr) {
-            return;
-        }
-        if (visual_index == core::kAnnotationWheelCustomSlotIndex) {
-            config_->current_annotation_color_is_custom = true;
-        } else if (std::optional<size_t> const palette_idx =
-                       core::Annotation_wheel_visual_index_to_palette_index(
-                           visual_index);
-                   palette_idx.has_value()) {
-            config_->current_annotation_color_index =
-                static_cast<int32_t>(*palette_idx);
-            config_->current_annotation_color_is_custom = false;
-        } else {
-            return;
-        }
-        config_->Normalize();
-        Save_config_now();
-    };
+    std::span<const COLORREF> const palette = Selection_wheel_palette(scratch);
+    if (palette.empty()) {
+        return;
+    }
+    size_t const current = Effective_selection_wheel_hover().value_or(0);
+    int64_t const n = static_cast<int64_t>(palette.size());
+    int64_t const idx = (((static_cast<int64_t>(current) + steps) % n) + n) % n;
+    selection_wheel_.nav_hovered_segment = static_cast<size_t>(idx);
+    selection_wheel_.hovered_custom_tab = std::nullopt;
+    Apply_live_color_preview(palette[static_cast<size_t>(idx)],
+                             selection_wheel_.target);
+    Request_repaint();
+}
 
-    if (active_tool == core::AnnotationToolId::Text ||
-        active_tool == core::AnnotationToolId::Bubble) {
-        if (selection_wheel_.text_mode == core::TextWheelMode::Color) {
-            select_annotation_visual_color(index);
+void OverlayWindow::Select_selection_wheel_segment(size_t index) {
+    if (!selection_wheel_.visible) {
+        return;
+    }
+    core::AnnotationWheelColorPalette scratch{};
+    std::span<const COLORREF> const palette = Selection_wheel_palette(scratch);
+    if (index >= palette.size()) {
+        return;
+    }
+    COLORREF const chosen_color = palette[index];
+    ColorEditTarget const target = selection_wheel_.target;
+    bool const is_highlighter = selection_wheel_.is_highlighter;
+
+    Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/false);
+
+    if (is_highlighter) {
+        Commit_color_for_target(chosen_color, target, /*is_highlighter=*/true, index,
+                                /*is_custom_slot=*/false);
+        return;
+    }
+    if (index == core::kAnnotationWheelCustomSlotIndex) {
+        Commit_color_for_target(chosen_color, target, /*is_highlighter=*/false,
+                                std::nullopt, /*is_custom_slot=*/true);
+        return;
+    }
+    std::optional<size_t> const preset_index =
+        core::Annotation_wheel_visual_index_to_palette_index(index);
+    Commit_color_for_target(chosen_color, target, /*is_highlighter=*/false,
+                            preset_index, /*is_custom_slot=*/false);
+}
+
+void OverlayWindow::Toggle_swatch_strip_from_pill() {
+    if (swatch_strip_.visible && swatch_strip_.anchored_to_pill) {
+        Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/true);
+        return;
+    }
+    ColorEditTarget target = ColorEditTarget::ToolDefault;
+    bool is_highlighter = false;
+    if (!Can_open_color_ui(target, is_highlighter)) {
+        return;
+    }
+    Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/false);
+    Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/false);
+    if (swatch_strip_.visible) {
+        Revert_live_style_preview();
+        color_ui_live_text_before_preview_.reset();
+    }
+    Cancel_style_coalesce_break();
+    swatch_strip_.visible = true;
+    swatch_strip_.anchored_to_pill = true;
+    swatch_strip_.target = target;
+    swatch_strip_.is_highlighter = is_highlighter;
+    swatch_strip_.anchor_cursor = Cursor_client_px();
+    swatch_strip_.mouse_hovered_item = std::nullopt;
+    swatch_strip_.nav_hovered_item = std::nullopt;
+    swatch_strip_.scroll_delta_remainder = 0;
+    if (target == ColorEditTarget::LiveTextNewDraft ||
+        target == ColorEditTarget::LiveTextReEdit) {
+        if (core::TextEditController *const text_edit = controller_.Active_text_edit();
+            text_edit != nullptr) {
+            color_ui_live_text_before_preview_ = text_edit->Base_style();
+        }
+    }
+    Refresh_swatch_strip_layout();
+    last_hover_handle_ = std::nullopt;
+    hovered_line_arrow_cap_ = std::nullopt;
+    (void)Clear_toolbar_hover_states();
+    Refresh_cursor();
+    Request_repaint();
+}
+
+void OverlayWindow::Dismiss_swatch_strip(bool revert_preview, bool repaint) {
+    if (!swatch_strip_.visible) {
+        return;
+    }
+    if (revert_preview) {
+        Revert_live_style_preview();
+    } else {
+        Clear_style_preview_patch(/*invalidate_cache=*/false);
+    }
+    color_ui_live_text_before_preview_.reset();
+    swatch_strip_ = {};
+    if (primary_hwnd_ != nullptr) {
+        Refresh_cursor();
+    }
+    if (repaint) {
+        Request_repaint();
+    }
+}
+
+void OverlayWindow::Refresh_swatch_strip_layout() {
+    if (!swatch_strip_.visible) {
+        swatch_strip_.layout = {};
+        return;
+    }
+    auto const &s = controller_.State();
+    std::vector<core::RectPx> const monitor_client_rects =
+        core::Monitor_rects_in_client(s.cached_monitors, Desktop_origin_px());
+
+    core::SwatchStripBuildParams params{};
+    params.is_highlighter = swatch_strip_.is_highlighter;
+    params.annotation_colors = config_ != nullptr
+                                   ? config_->annotation_colors
+                                   : core::kDefaultAnnotationColorPalette;
+    params.custom_color = config_ != nullptr ? config_->custom_annotation_color
+                                             : core::kDefaultCustomAnnotationColor;
+    params.highlighter_colors = config_ != nullptr
+                                    ? config_->highlighter_colors
+                                    : core::kDefaultHighlighterColorPalette;
+    params.available_monitors = monitor_client_rects;
+    params.anchor_cursor = swatch_strip_.anchor_cursor;
+
+    if (swatch_strip_.target == ColorEditTarget::ToolDefault) {
+        if (swatch_strip_.is_highlighter) {
+            params.active_color = controller_.Highlighter_color();
+            params.active_preset_index = static_cast<size_t>(
+                config_ != nullptr ? core::Clamp_highlighter_color_index(
+                                         config_->current_highlighter_color_index)
+                                   : core::kDefaultHighlighterColorIndex);
         } else {
-            if (index < kTextWheelFontChoices.size()) {
-                if (active_tool == core::AnnotationToolId::Text) {
-                    if (controller_.Set_text_current_font(
-                            kTextWheelFontChoices[index]) &&
-                        config_ != nullptr) {
-                        config_->text_current_font = kTextWheelFontChoices[index];
-                        config_->Normalize();
-                        Save_config_now();
-                    }
-                } else {
-                    if (controller_.Set_bubble_current_font(
-                            kTextWheelFontChoices[index]) &&
-                        config_ != nullptr) {
-                        config_->bubble_current_font = kTextWheelFontChoices[index];
-                        config_->Normalize();
-                        Save_config_now();
-                    }
-                }
+            params.active_color = controller_.Annotation_color();
+            if (config_ != nullptr && config_->current_annotation_color_is_custom) {
+                params.active_is_custom = true;
+            } else {
+                params.active_preset_index = static_cast<size_t>(
+                    config_ != nullptr ? core::Clamp_annotation_color_index(
+                                             config_->current_annotation_color_index)
+                                       : core::kDefaultAnnotationColorIndex);
             }
         }
+    } else {
+        params.active_color = Resolve_target_committed_color(
+            swatch_strip_.target, swatch_strip_.is_highlighter);
+    }
+
+    if (swatch_strip_.anchored_to_pill && property_pill_layout_.visible) {
+        params.anchor_pill_bounds = property_pill_layout_.bounds;
+        if (core::PillControlItem const *const color_btn =
+                property_pill_layout_.Find_control(core::PillControlKind::ColorSwatch);
+            color_btn != nullptr) {
+            params.anchor_button_bounds = color_btn->bounds;
+        }
+        params.prefer_above_anchor =
+            property_pill_layout_.placement == core::PillPlacementMode::FloatingAbove ||
+            property_pill_layout_.placement == core::PillPlacementMode::DockedBottom;
+    }
+
+    swatch_strip_.layout = core::Compute_swatch_strip_layout(params);
+}
+
+std::optional<size_t> OverlayWindow::Effective_swatch_strip_hover() const noexcept {
+    if (swatch_strip_.nav_hovered_item.has_value()) {
+        return swatch_strip_.nav_hovered_item;
+    }
+    return swatch_strip_.mouse_hovered_item;
+}
+
+bool OverlayWindow::Update_swatch_strip_hover(core::PointPx cursor) {
+    if (!swatch_strip_.visible) {
+        return false;
+    }
+    std::optional<size_t> const hit = swatch_strip_.layout.Hit_test(cursor);
+    bool changed = hit != swatch_strip_.mouse_hovered_item;
+    swatch_strip_.mouse_hovered_item = hit;
+    if (hit.has_value() && swatch_strip_.nav_hovered_item.has_value()) {
+        swatch_strip_.nav_hovered_item = std::nullopt;
+        changed = true;
+    }
+    if (changed) {
+        if (std::optional<size_t> const eff = Effective_swatch_strip_hover();
+            eff.has_value() && *eff < swatch_strip_.layout.items.size()) {
+            core::SwatchStripItem const &item = swatch_strip_.layout.items[*eff];
+            if (item.kind == core::SwatchStripItemKind::PresetColor ||
+                item.kind == core::SwatchStripItemKind::CustomColor) {
+                Apply_live_color_preview(item.color, swatch_strip_.target);
+            } else {
+                Revert_live_style_preview();
+            }
+        } else {
+            Revert_live_style_preview();
+        }
+    }
+    return changed;
+}
+
+void OverlayWindow::Navigate_swatch_strip_by(int steps) {
+    if (!swatch_strip_.visible || steps == 0 || swatch_strip_.layout.items.empty()) {
+        return;
+    }
+    std::optional<size_t> current = Effective_swatch_strip_hover();
+    if (!current.has_value()) {
+        for (size_t i = 0; i < swatch_strip_.layout.items.size(); ++i) {
+            if (swatch_strip_.layout.items[i].selected) {
+                current = i;
+                break;
+            }
+        }
+    }
+    swatch_strip_.nav_hovered_item =
+        core::Navigate_swatch_strip(swatch_strip_.layout.items.size(), current, steps);
+    if (swatch_strip_.nav_hovered_item.has_value()) {
+        core::SwatchStripItem const &item =
+            swatch_strip_.layout.items[*swatch_strip_.nav_hovered_item];
+        if (item.kind == core::SwatchStripItemKind::PresetColor ||
+            item.kind == core::SwatchStripItemKind::CustomColor) {
+            Apply_live_color_preview(item.color, swatch_strip_.target);
+        } else {
+            Revert_live_style_preview();
+        }
+    }
+    Request_repaint();
+}
+
+void OverlayWindow::Activate_swatch_strip_item(size_t index) {
+    if (!swatch_strip_.visible || index >= swatch_strip_.layout.items.size()) {
+        return;
+    }
+    core::SwatchStripItem const item = swatch_strip_.layout.items[index];
+    ColorEditTarget const target = swatch_strip_.target;
+    bool const is_highlighter = swatch_strip_.is_highlighter;
+
+    COLORREF const initial_picker_color =
+        (target == ColorEditTarget::ToolDefault)
+            ? (config_ != nullptr ? config_->custom_annotation_color
+                                  : core::kDefaultCustomAnnotationColor)
+            : Resolve_target_committed_color(target, is_highlighter);
+
+    Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/false);
+
+    switch (item.kind) {
+    case core::SwatchStripItemKind::PresetColor:
+        Commit_color_for_target(item.color, target, is_highlighter, item.slot_index,
+                                /*is_custom_slot=*/false);
+        break;
+    case core::SwatchStripItemKind::CustomColor:
+        Commit_color_for_target(item.color, target, is_highlighter, std::nullopt,
+                                /*is_custom_slot=*/true);
+        break;
+    case core::SwatchStripItemKind::ColorPicker:
+        Show_color_picker_at_cursor(target, initial_picker_color);
+        break;
+    case core::SwatchStripItemKind::Eyedropper:
+        Start_eyedropper(EyedropperOrigin::FromSwatchStrip, target);
+        break;
+    }
+}
+
+void OverlayWindow::Commit_color_for_target(COLORREF color, ColorEditTarget target,
+                                            bool is_highlighter,
+                                            std::optional<size_t> preset_index,
+                                            bool is_custom_slot) {
+    switch (target) {
+    case ColorEditTarget::ToolDefault:
+        if (is_highlighter) {
+            if (controller_.Set_highlighter_color(color) && config_ != nullptr &&
+                preset_index.has_value()) {
+                config_->current_highlighter_color_index =
+                    static_cast<int32_t>(*preset_index);
+                config_->Normalize();
+                Save_config_now();
+            }
+        } else {
+            (void)controller_.Set_brush_annotation_color(color);
+            if (config_ != nullptr) {
+                if (is_custom_slot) {
+                    config_->custom_annotation_color = color;
+                    config_->current_annotation_color_is_custom = true;
+                } else if (preset_index.has_value()) {
+                    config_->current_annotation_color_index =
+                        static_cast<int32_t>(*preset_index);
+                    config_->current_annotation_color_is_custom = false;
+                }
+                config_->Normalize();
+                Save_config_now();
+            }
+        }
+        Refresh_property_pill_layout();
+        Request_repaint();
+        break;
+    case ColorEditTarget::SelectedAnnotation: {
+        core::OverlayAction const action =
+            controller_.Set_selected_annotation_color(color);
+        Apply_action(action, /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        break;
+    }
+    case ColorEditTarget::LiveTextNewDraft:
+        if (controller_.Set_active_text_draft_color(color) && config_ != nullptr) {
+            if (is_custom_slot) {
+                config_->custom_annotation_color = color;
+                config_->current_annotation_color_is_custom = true;
+            } else if (preset_index.has_value()) {
+                config_->current_annotation_color_index =
+                    static_cast<int32_t>(*preset_index);
+                config_->current_annotation_color_is_custom = false;
+            }
+            config_->Normalize();
+            Save_config_now();
+        }
+        Reset_caret_blink();
+        Refresh_property_pill_layout();
+        Request_repaint();
+        break;
+    case ColorEditTarget::LiveTextReEdit:
+        (void)controller_.Set_active_text_draft_color(color);
+        Reset_caret_blink();
+        Refresh_property_pill_layout();
+        Request_repaint();
+        break;
+    }
+}
+
+void OverlayWindow::Toggle_font_dropdown_from_pill() {
+    if (font_dropdown_.model.Is_open()) {
+        Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/true);
+        return;
+    }
+    ColorEditTarget target = ColorEditTarget::ToolDefault;
+    bool is_bubble = false;
+    std::wstring active_family;
+    std::optional<core::TextAnnotationBaseStyle> live_text_baseline = std::nullopt;
+
+    if (core::TextEditController *const text_edit = controller_.Active_text_edit();
+        text_edit != nullptr) {
+        target = controller_.Editing_annotation_id().has_value()
+                     ? ColorEditTarget::LiveTextReEdit
+                     : ColorEditTarget::LiveTextNewDraft;
+        core::TextAnnotationBaseStyle const base = text_edit->Base_style();
+        active_family =
+            Resolve_effective_font_family(base.font_choice, base.font_family);
+        live_text_baseline = base;
+    } else if (controller_.Can_edit_selected_annotation()) {
+        core::Annotation const *const selected = controller_.Selected_annotation();
+        if (selected == nullptr) {
+            return;
+        }
+        auto const *const text = std::get_if<core::TextAnnotation>(&selected->data);
+        if (text == nullptr) {
+            return;
+        }
+        target = ColorEditTarget::SelectedAnnotation;
+        active_family = Resolve_effective_font_family(text->base_style.font_choice,
+                                                      text->base_style.font_family);
+    } else if (controller_.Active_annotation_tool() == core::AnnotationToolId::Text) {
+        target = ColorEditTarget::ToolDefault;
+        is_bubble = false;
+        active_family = Resolve_effective_font_family(
+            controller_.Text_current_font(), controller_.Text_current_font_family());
+    } else if (controller_.Active_annotation_tool() == core::AnnotationToolId::Bubble) {
+        target = ColorEditTarget::ToolDefault;
+        is_bubble = true;
+        active_family =
+            Resolve_effective_font_family(controller_.Bubble_current_font(),
+                                          controller_.Bubble_current_font_family());
+    } else {
         return;
     }
 
-    if (active_tool == core::AnnotationToolId::Highlighter) {
-        if (selection_wheel_.highlighter_mode == core::HighlighterWheelMode::Color) {
-            if (index < palette.size() &&
-                controller_.Set_highlighter_color(palette[index])) {
+    Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/false);
+    Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/false);
+    Cancel_style_coalesce_break();
+    font_dropdown_.target = target;
+    font_dropdown_.is_bubble_creation = is_bubble;
+    font_dropdown_.live_text_before_preview = live_text_baseline;
+    font_dropdown_.scroll_delta_remainder = 0;
+    font_dropdown_.model.Open(active_family);
+    Refresh_property_pill_layout();
+    Refresh_font_dropdown_layout();
+    last_hover_handle_ = std::nullopt;
+    hovered_line_arrow_cap_ = std::nullopt;
+    (void)Clear_toolbar_hover_states();
+    Refresh_cursor();
+    Request_repaint();
+}
+
+void OverlayWindow::Dismiss_font_dropdown(bool revert_preview, bool repaint) {
+    if (!font_dropdown_.model.Is_open()) {
+        return;
+    }
+    if (revert_preview) {
+        Revert_live_style_preview();
+    } else {
+        Clear_style_preview_patch(/*invalidate_cache=*/false);
+    }
+    font_dropdown_.model.Close();
+    font_dropdown_.layout = {};
+    font_dropdown_.live_text_before_preview.reset();
+    font_dropdown_.scroll_delta_remainder = 0;
+    Refresh_property_pill_layout();
+    if (primary_hwnd_ != nullptr) {
+        Refresh_cursor();
+    }
+    if (repaint) {
+        Request_repaint();
+    }
+}
+
+void OverlayWindow::Refresh_font_dropdown_layout() {
+    if (!font_dropdown_.model.Is_open() || !property_pill_layout_.visible) {
+        font_dropdown_.layout = {};
+        return;
+    }
+    core::PillControlItem const *const combo =
+        property_pill_layout_.Find_control(core::PillControlKind::FontCombo);
+    if (combo == nullptr) {
+        font_dropdown_.layout = {};
+        return;
+    }
+    auto const &s = controller_.State();
+    std::vector<core::RectPx> const monitor_client_rects =
+        core::Monitor_rects_in_client(s.cached_monitors, Desktop_origin_px());
+
+    core::FontDropdownBuildParams params{};
+    params.model = &font_dropdown_.model;
+    params.combo_button_bounds = combo->bounds;
+    params.pill_bounds = property_pill_layout_.bounds;
+    params.pill_placement = property_pill_layout_.placement;
+    params.available_monitors = monitor_client_rects;
+    font_dropdown_.layout = core::Compute_font_dropdown_layout(params);
+}
+
+bool OverlayWindow::Update_font_dropdown_hover(core::PointPx cursor) {
+    if (!font_dropdown_.model.Is_open() || !font_dropdown_.layout.visible) {
+        return false;
+    }
+    std::optional<size_t> const row_entry = font_dropdown_.layout.Hit_test_row(cursor);
+    if (!row_entry.has_value()) {
+        return false;
+    }
+    if (!font_dropdown_.model.Set_highlighted_index(row_entry)) {
+        return false;
+    }
+    Refresh_font_dropdown_layout();
+    if (core::FontDropdownEntry const *const entry =
+            font_dropdown_.model.Highlighted_entry();
+        entry != nullptr) {
+        Apply_live_font_preview(entry->family, font_dropdown_.target);
+    }
+    return true;
+}
+
+void OverlayWindow::Commit_font_dropdown_entry(core::FontDropdownEntry chosen) {
+    ColorEditTarget const target = font_dropdown_.target;
+    bool const is_bubble = font_dropdown_.is_bubble_creation;
+
+    Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/false);
+
+    switch (target) {
+    case ColorEditTarget::ToolDefault:
+        if (is_bubble) {
+            if (chosen.preset_choice.has_value()) {
+                (void)controller_.Set_bubble_current_font(*chosen.preset_choice);
+                (void)controller_.Set_bubble_current_font_family(L"");
                 if (config_ != nullptr) {
-                    config_->current_highlighter_color_index =
-                        static_cast<int32_t>(index);
+                    config_->bubble_current_font = *chosen.preset_choice;
+                    config_->bubble_font_family.clear();
+                    config_->Normalize();
+                    Save_config_now();
+                }
+            } else {
+                (void)controller_.Set_bubble_current_font_family(chosen.family);
+                if (config_ != nullptr) {
+                    config_->bubble_font_family = chosen.family;
                     config_->Normalize();
                     Save_config_now();
                 }
             }
         } else {
-            if (index < core::kHighlighterOpacityPresets.size()) {
-                int32_t const preset = core::kHighlighterOpacityPresets[index];
-                if (controller_.Set_highlighter_opacity_percent(preset) &&
-                    config_ != nullptr) {
-                    config_->highlighter_opacity_percent = preset;
+            if (chosen.preset_choice.has_value()) {
+                (void)controller_.Set_text_current_font(*chosen.preset_choice);
+                (void)controller_.Set_text_current_font_family(L"");
+                if (config_ != nullptr) {
+                    config_->text_current_font = *chosen.preset_choice;
+                    config_->text_font_family.clear();
+                    config_->Normalize();
+                    Save_config_now();
+                }
+            } else {
+                (void)controller_.Set_text_current_font_family(chosen.family);
+                if (config_ != nullptr) {
+                    config_->text_font_family = chosen.family;
                     config_->Normalize();
                     Save_config_now();
                 }
             }
         }
-        return;
+        Refresh_property_pill_layout();
+        Request_repaint();
+        break;
+    case ColorEditTarget::SelectedAnnotation: {
+        core::OverlayAction const action =
+            chosen.preset_choice.has_value()
+                ? controller_.Set_selected_text_font(*chosen.preset_choice)
+                : controller_.Set_selected_text_font_family(chosen.family);
+        Apply_action(action, /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        break;
     }
+    case ColorEditTarget::LiveTextNewDraft:
+        if (chosen.preset_choice.has_value()) {
+            if (controller_.Set_active_text_draft_font(*chosen.preset_choice) &&
+                config_ != nullptr) {
+                config_->text_current_font = *chosen.preset_choice;
+                config_->text_font_family.clear();
+                config_->Normalize();
+                Save_config_now();
+            }
+        } else if (controller_.Set_active_text_draft_font_family(chosen.family) &&
+                   config_ != nullptr) {
+            config_->text_font_family = chosen.family;
+            config_->Normalize();
+            Save_config_now();
+        }
+        Reset_caret_blink();
+        Refresh_property_pill_layout();
+        Request_repaint();
+        break;
+    case ColorEditTarget::LiveTextReEdit:
+        if (chosen.preset_choice.has_value()) {
+            (void)controller_.Set_active_text_draft_font(*chosen.preset_choice);
+        } else {
+            (void)controller_.Set_active_text_draft_font_family(chosen.family);
+        }
+        Reset_caret_blink();
+        Refresh_property_pill_layout();
+        Request_repaint();
+        break;
+    }
+}
 
-    select_annotation_visual_color(index);
+bool OverlayWindow::Update_property_pill_hover(core::PointPx cursor) {
+    if (!property_pill_layout_.visible || selection_wheel_.visible ||
+        swatch_strip_.visible || font_dropdown_.model.Is_open()) {
+        bool const had_hover = property_pill_hovered_item_.has_value();
+        property_pill_hovered_item_ = std::nullopt;
+        return had_hover;
+    }
+    std::optional<size_t> const hit = property_pill_layout_.Hit_test(cursor);
+    if (hit == property_pill_hovered_item_) {
+        return false;
+    }
+    property_pill_hovered_item_ = hit;
+    return true;
+}
+
+bool OverlayWindow::Activate_property_pill_item(size_t index) {
+    if (!property_pill_layout_.visible || index >= property_pill_layout_.items.size()) {
+        return false;
+    }
+    core::PillControlItem const item = property_pill_layout_.items[index];
+    switch (item.kind) {
+    case core::PillControlKind::ColorSwatch:
+        Toggle_swatch_strip_from_pill();
+        return true;
+    case core::PillControlKind::FontCombo:
+        Toggle_font_dropdown_from_pill();
+        return true;
+    case core::PillControlKind::SizeDecrement:
+        (void)Handle_tool_size_delta(-1);
+        return true;
+    case core::PillControlKind::SizeIncrement:
+        (void)Handle_tool_size_delta(1);
+        return true;
+    case core::PillControlKind::SizeValue:
+        return true;
+    case core::PillControlKind::LineArrowNone:
+        Apply_action(
+            controller_.Set_selected_line_arrow_mode(core::LineArrowMode::None),
+            /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        return true;
+    case core::PillControlKind::LineArrowEnd:
+        Apply_action(controller_.Set_selected_line_arrow_mode(core::LineArrowMode::End),
+                     /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        return true;
+    case core::PillControlKind::LineArrowStart:
+        Apply_action(
+            controller_.Set_selected_line_arrow_mode(core::LineArrowMode::Start),
+            /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        return true;
+    case core::PillControlKind::LineArrowBoth:
+        Apply_action(
+            controller_.Set_selected_line_arrow_mode(core::LineArrowMode::Both),
+            /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        return true;
+    case core::PillControlKind::ShapeOutlined:
+    case core::PillControlKind::ShapeFilled: {
+        bool const filled = item.kind == core::PillControlKind::ShapeFilled;
+        Apply_action(controller_.Set_selected_shape_filled(filled),
+                     /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        return true;
+    }
+    case core::PillControlKind::HighlighterOpacity:
+        if (property_pill_layout_.is_selection_edit) {
+            Apply_action(
+                controller_.Set_selected_highlighter_opacity_percent(item.value),
+                /*rebuild_toolbar=*/false);
+            Refresh_property_pill_layout();
+        } else {
+            if (controller_.Set_highlighter_opacity_percent(item.value) &&
+                config_ != nullptr) {
+                config_->highlighter_opacity_percent = item.value;
+                config_->Normalize();
+                Save_config_now();
+            }
+            Refresh_property_pill_layout();
+            Request_repaint();
+        }
+        return true;
+    case core::PillControlKind::ObfuscateBlur:
+    case core::PillControlKind::ObfuscatePixelate: {
+        bool const blur = item.kind == core::PillControlKind::ObfuscateBlur;
+        if (property_pill_layout_.is_selection_edit) {
+            Apply_action(controller_.Set_selected_obfuscate_blur_mode(blur),
+                         /*rebuild_toolbar=*/false);
+            Refresh_property_pill_layout();
+        } else {
+            int32_t const current_step =
+                controller_.Tool_size_step(core::AnnotationToolId::Obfuscate);
+            int32_t const next_step =
+                blur ? core::kObfuscateMinBlockSize
+                     : (current_step <= core::kObfuscateMinBlockSize
+                            ? core::kObfuscateDefaultBlockSize
+                            : current_step);
+            if (next_step != current_step) {
+                controller_.Set_tool_size_step(core::AnnotationToolId::Obfuscate,
+                                               next_step);
+                if (config_ != nullptr) {
+                    config_->obfuscate_block_size = next_step;
+                    config_->Normalize();
+                    Save_config_now();
+                }
+                Refresh_property_pill_layout();
+                Request_repaint();
+            }
+        }
+        return true;
+    }
+    case core::PillControlKind::TextBold:
+        if (controller_.Toggle_active_text_draft_style(core::TextStyleToggle::Bold)) {
+            Reset_caret_blink();
+            Refresh_property_pill_layout();
+            Request_repaint();
+        }
+        return true;
+    case core::PillControlKind::TextItalic:
+        if (controller_.Toggle_active_text_draft_style(core::TextStyleToggle::Italic)) {
+            Reset_caret_blink();
+            Refresh_property_pill_layout();
+            Request_repaint();
+        }
+        return true;
+    case core::PillControlKind::TextUnderline:
+        if (controller_.Toggle_active_text_draft_style(
+                core::TextStyleToggle::Underline)) {
+            Reset_caret_blink();
+            Refresh_property_pill_layout();
+            Request_repaint();
+        }
+        return true;
+    case core::PillControlKind::TextStrikethrough:
+        if (controller_.Toggle_active_text_draft_style(
+                core::TextStyleToggle::Strikethrough)) {
+            Reset_caret_blink();
+            Refresh_property_pill_layout();
+            Request_repaint();
+        }
+        return true;
+    }
+    return false;
 }
 
 bool OverlayWindow::Clear_toolbar_hover_states() {
@@ -3980,7 +5044,9 @@ bool OverlayWindow::Update_toolbar_hover_states(core::PointPx cursor) {
 }
 
 bool OverlayWindow::Should_show_brush_cursor_preview() const {
-    if (selection_wheel_.visible || color_picker_dialog_.Is_visible() ||
+    if (selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || property_pill_hovered_item_.has_value() ||
+        hovered_line_arrow_cap_.has_value() || color_picker_dialog_.Is_visible() ||
         Is_eyedropper_active()) {
         return false;
     }
@@ -3994,7 +5060,9 @@ bool OverlayWindow::Should_show_brush_cursor_preview() const {
 }
 
 bool OverlayWindow::Should_show_square_cursor_preview() const {
-    if (selection_wheel_.visible || color_picker_dialog_.Is_visible() ||
+    if (selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || property_pill_hovered_item_.has_value() ||
+        hovered_line_arrow_cap_.has_value() || color_picker_dialog_.Is_visible() ||
         Is_eyedropper_active()) {
         return false;
     }
@@ -4013,7 +5081,9 @@ bool OverlayWindow::Should_show_square_cursor_preview() const {
 }
 
 bool OverlayWindow::Should_show_text_cursor_preview() const {
-    if (selection_wheel_.visible || color_picker_dialog_.Is_visible() ||
+    if (selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || property_pill_hovered_item_.has_value() ||
+        hovered_line_arrow_cap_.has_value() || color_picker_dialog_.Is_visible() ||
         Is_eyedropper_active()) {
         return false;
     }
@@ -4043,7 +5113,8 @@ bool OverlayWindow::Is_selection_stable_for_help() const {
 }
 
 std::wstring_view OverlayWindow::Hovered_toolbar_tooltip_text() const noexcept {
-    if (selection_wheel_.visible || obfuscate_warning_dialog_.Is_visible() ||
+    if (selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || obfuscate_warning_dialog_.Is_visible() ||
         color_picker_dialog_.Is_visible() || Is_eyedropper_active() ||
         hotkey_help_overlay_.Is_visible()) {
         return {};
@@ -4060,7 +5131,8 @@ std::wstring_view OverlayWindow::Hovered_toolbar_tooltip_text() const noexcept {
 }
 
 std::optional<core::RectPx> OverlayWindow::Hovered_toolbar_button_bounds() const {
-    if (selection_wheel_.visible || obfuscate_warning_dialog_.Is_visible() ||
+    if (selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || obfuscate_warning_dialog_.Is_visible() ||
         color_picker_dialog_.Is_visible() || Is_eyedropper_active() ||
         hotkey_help_overlay_.Is_visible()) {
         return std::nullopt;
@@ -4148,8 +5220,33 @@ void OverlayWindow::Apply_action(core::OverlayAction action, bool rebuild_toolba
         Rebuild_toolbar_buttons();
     }
     Update_selected_annotation_marquee_timer();
-    if (selection_wheel_.visible && !Can_show_selection_wheel()) {
-        Dismiss_selection_wheel(false);
+    Refresh_property_pill_layout();
+    if (selection_wheel_.visible) {
+        ColorEditTarget target = ColorEditTarget::ToolDefault;
+        bool is_highlighter = false;
+        if (!Can_open_color_ui(target, is_highlighter) ||
+            target != selection_wheel_.target ||
+            is_highlighter != selection_wheel_.is_highlighter) {
+            Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/false);
+        }
+    }
+    if (swatch_strip_.visible) {
+        ColorEditTarget target = ColorEditTarget::ToolDefault;
+        bool is_highlighter = false;
+        if (!Can_open_color_ui(target, is_highlighter) ||
+            target != swatch_strip_.target ||
+            is_highlighter != swatch_strip_.is_highlighter) {
+            Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/false);
+        }
+    }
+    if (font_dropdown_.model.Is_open() &&
+        property_pill_layout_.Find_control(core::PillControlKind::FontCombo) ==
+            nullptr) {
+        Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/false);
+    }
+    if (hovered_line_arrow_cap_.has_value() &&
+        !Hit_test_selected_line_arrow_cap(Cursor_client_px()).has_value()) {
+        hovered_line_arrow_cap_ = std::nullopt;
     }
     switch (action) {
     case core::OverlayAction::Repaint:
@@ -4232,8 +5329,16 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             Hide_color_picker(false);
             return 0;
         }
+        if (font_dropdown_.model.Is_open()) {
+            Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/true);
+            return 0;
+        }
         if (selection_wheel_.visible) {
-            Dismiss_selection_wheel(true);
+            Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/true);
+            return 0;
+        }
+        if (swatch_strip_.visible) {
+            Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/true);
             return 0;
         }
         if (hotkey_help_overlay_.Is_visible()) {
@@ -4280,7 +5385,8 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         if (wparam == VK_RETURN && !is_repeat) {
             if (color_picker_dialog_.On_key(core::ColorPickerKey::Enter) ==
                 core::ColorPickerAction::Apply) {
-                Apply_custom_color(color_picker_dialog_.Current_color());
+                Apply_custom_color(color_picker_dialog_.Current_color(),
+                                   color_picker_target_);
                 Hide_color_picker(false);
             }
             return 0;
@@ -4325,52 +5431,136 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     }
-    if (selection_wheel_.visible) {
-        // Tab: cycle views on multi-view wheels (no repeat).
-        if (wparam == VK_TAB && !eff_ctrl && !eff_shift && !eff_alt && !is_repeat) {
-            if (Selection_wheel_has_multiple_views()) {
-                auto const tab_tool = controller_.Active_annotation_tool();
-                if (tab_tool == core::AnnotationToolId::Highlighter) {
-                    Set_highlighter_mode((selection_wheel_.highlighter_mode ==
-                                          core::HighlighterWheelMode::Color)
-                                             ? core::HighlighterWheelMode::Opacity
-                                             : core::HighlighterWheelMode::Color);
-                    selection_wheel_.highlighter_hovered_hub = std::nullopt;
-                } else {
-                    selection_wheel_.text_mode =
-                        (selection_wheel_.text_mode == core::TextWheelMode::Color)
-                            ? core::TextWheelMode::Font
-                            : core::TextWheelMode::Color;
-                    selection_wheel_.hovered_hub = std::nullopt;
-                }
-                selection_wheel_.nav_hovered_segment = std::nullopt;
-                selection_wheel_.mouse_hovered_segment = std::nullopt;
-                selection_wheel_.hovered_custom_tab = std::nullopt;
-                Request_repaint();
-            }
-            return 0;
-        }
-        // Enter: confirm effective hover and dismiss (no repeat).
+    if (font_dropdown_.model.Is_open()) {
+        pending_high_surrogate_ = L'\0';
         if (wparam == VK_RETURN && !is_repeat) {
-            std::optional<size_t> const eff = Effective_wheel_segment_hover();
-            if (eff.has_value()) {
-                Select_wheel_segment(*eff);
+            if (core::FontDropdownEntry const *const entry =
+                    font_dropdown_.model.Highlighted_entry();
+                entry != nullptr) {
+                Commit_font_dropdown_entry(*entry);
+            } else {
+                Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/true);
             }
-            Dismiss_selection_wheel(false);
-            Refresh_cursor();
+            return 0;
+        }
+        auto const sync_dropdown_highlight = [&]() {
+            Refresh_property_pill_layout();
+            Refresh_font_dropdown_layout();
+            if (core::FontDropdownEntry const *const entry =
+                    font_dropdown_.model.Highlighted_entry();
+                entry != nullptr) {
+                Apply_live_font_preview(entry->family, font_dropdown_.target);
+            } else {
+                Revert_live_style_preview();
+            }
             Request_repaint();
-            return 0;
-        }
-        // Down arrow = clockwise (+1); Up arrow = counter-clockwise (-1).
-        if (wparam == VK_DOWN) {
-            Navigate_wheel(1);
-            return 0;
-        }
+        };
         if (wparam == VK_UP) {
-            Navigate_wheel(-1);
+            if (font_dropdown_.model.Move_highlight(-1)) {
+                sync_dropdown_highlight();
+            }
             return 0;
         }
-        return 0; // suppress all other keys while wheel is visible
+        if (wparam == VK_DOWN) {
+            if (font_dropdown_.model.Move_highlight(1)) {
+                sync_dropdown_highlight();
+            }
+            return 0;
+        }
+        if (wparam == VK_PRIOR) {
+            if (font_dropdown_.model.Move_highlight(
+                    -static_cast<int>(core::kFontDropdownMaxVisibleRows))) {
+                sync_dropdown_highlight();
+            }
+            return 0;
+        }
+        if (wparam == VK_NEXT) {
+            if (font_dropdown_.model.Move_highlight(
+                    static_cast<int>(core::kFontDropdownMaxVisibleRows))) {
+                sync_dropdown_highlight();
+            }
+            return 0;
+        }
+        if (wparam == VK_HOME) {
+            if (!font_dropdown_.model.Filtered_entries().empty() &&
+                font_dropdown_.model.Set_highlighted_index(0u)) {
+                sync_dropdown_highlight();
+            }
+            return 0;
+        }
+        if (wparam == VK_END) {
+            size_t const count = font_dropdown_.model.Filtered_entries().size();
+            if (count > 0 && font_dropdown_.model.Set_highlighted_index(count - 1)) {
+                sync_dropdown_highlight();
+            }
+            return 0;
+        }
+        if (wparam == VK_BACK) {
+            if (font_dropdown_.model.Backspace_filter()) {
+                sync_dropdown_highlight();
+            }
+            return 0;
+        }
+        return 0;
+    }
+    if (selection_wheel_.visible) {
+        pending_high_surrogate_ = L'\0';
+        if (wparam == VK_TAB && !eff_ctrl && !eff_shift && !eff_alt && !is_repeat) {
+            Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/true);
+            return 0;
+        }
+        if (wparam == VK_RETURN && !is_repeat) {
+            if (std::optional<size_t> const eff = Effective_selection_wheel_hover();
+                eff.has_value()) {
+                Select_selection_wheel_segment(*eff);
+            } else {
+                Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/true);
+            }
+            return 0;
+        }
+        if (wparam == VK_UP || wparam == VK_LEFT) {
+            Navigate_selection_wheel_by(-1);
+            return 0;
+        }
+        if (wparam == VK_DOWN || wparam == VK_RIGHT) {
+            Navigate_selection_wheel_by(1);
+            return 0;
+        }
+        return 0;
+    }
+    if (swatch_strip_.visible) {
+        pending_high_surrogate_ = L'\0';
+        if (wparam == VK_TAB && !eff_ctrl && !eff_shift && !eff_alt && !is_repeat) {
+            Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/true);
+            return 0;
+        }
+        if (wparam == VK_RETURN && !is_repeat) {
+            if (std::optional<size_t> const eff = Effective_swatch_strip_hover();
+                eff.has_value()) {
+                Activate_swatch_strip_item(*eff);
+            } else {
+                Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/true);
+            }
+            return 0;
+        }
+        if (wparam == VK_LEFT || wparam == VK_UP) {
+            Navigate_swatch_strip_by(-1);
+            return 0;
+        }
+        if (wparam == VK_RIGHT || wparam == VK_DOWN) {
+            Navigate_swatch_strip_by(1);
+            return 0;
+        }
+        if (!eff_ctrl && !eff_alt && !is_repeat && wparam >= L'1' && wparam <= L'9') {
+            if (std::optional<size_t> const idx =
+                    core::Swatch_strip_index_for_digit_key(
+                        swatch_strip_.layout, static_cast<wchar_t>(wparam));
+                idx.has_value()) {
+                Activate_swatch_strip_item(*idx);
+                return 0;
+            }
+        }
+        return 0;
     }
     if (obfuscate_warning_dialog_.Is_visible()) {
         return 0;
@@ -4534,11 +5724,19 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
             repaint_text_draft();
             return 0;
         }
+        if (pure_ctrl) {
+            if (std::optional<int32_t> const delta = Brush_width_delta_for_key(wparam);
+                delta.has_value()) {
+                pending_high_surrogate_ = L'\0';
+                (void)Handle_tool_size_delta(*delta);
+                return 0;
+            }
+        }
         return 0;
     }
-    // Tab (bare): show selection wheel at cursor.
+    // Tab (bare): show color wheel at cursor.
     if (wparam == VK_TAB && !eff_ctrl && !eff_shift && !eff_alt && !is_repeat) {
-        Show_selection_wheel(Cursor_client_px());
+        Open_selection_wheel_at_cursor(Cursor_client_px());
         return 0;
     }
     if (eff_ctrl && wparam == L'H') {
@@ -4567,6 +5765,8 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     if (eff_ctrl && wparam == L'Z') {
+        Dismiss_property_popups(/*revert_preview=*/true, /*repaint=*/false);
+        property_pill_anchor_.reset();
         bool const applied = eff_shift ? controller_.Redo() : controller_.Undo();
         if (!applied) {
             return 0;
@@ -4587,10 +5787,12 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     if (eff_ctrl && wparam == L'S') {
+        Dismiss_property_popups(/*revert_preview=*/true, /*repaint=*/false);
         Apply_action(controller_.On_save_requested(eff_shift, eff_alt));
         return 0;
     }
     if (eff_ctrl && wparam == L'C') {
+        Dismiss_property_popups(/*revert_preview=*/true, /*repaint=*/false);
         Apply_action(controller_.On_copy_to_clipboard_requested());
         return 0;
     }
@@ -4602,6 +5804,7 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         }
     }
     if (wparam == VK_DELETE) {
+        Dismiss_property_popups(/*revert_preview=*/true, /*repaint=*/false);
         Apply_action(controller_.On_delete_selected_annotation());
         return 0;
     }
@@ -4609,11 +5812,13 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
         core::OverlayAction const action = controller_.On_annotation_tool_hotkey(
             static_cast<wchar_t>(wparam), eff_shift);
         if (action != core::OverlayAction::None) {
+            Dismiss_property_popups(/*revert_preview=*/true, /*repaint=*/false);
             Sync_line_arrow_config_from_controller();
+            Sync_shape_filled_config_from_controller();
             if (controller_.Active_annotation_tool() == core::AnnotationToolId::Text) {
                 Ensure_spell_check_service();
             }
-            Clear_transient_center_label(false);
+            Cancel_style_coalesce_break();
             Apply_action(action);
             (void)Maybe_show_obfuscate_warning();
             (void)Refresh_hover_handle();
@@ -4635,7 +5840,8 @@ LRESULT OverlayWindow::On_key_down(HWND hwnd, WPARAM wparam, LPARAM lparam) {
 }
 
 LRESULT OverlayWindow::On_key_up(HWND hwnd, WPARAM wparam, LPARAM lparam) {
-    if (selection_wheel_.visible || Is_eyedropper_active() ||
+    if (selection_wheel_.visible || swatch_strip_.visible ||
+        font_dropdown_.model.Is_open() || Is_eyedropper_active() ||
         color_picker_dialog_.Is_visible()) {
         return 0;
     }
@@ -4683,6 +5889,32 @@ LRESULT OverlayWindow::On_char(WPARAM wparam) {
         return 0;
     }
     if (Is_eyedropper_active()) {
+        pending_high_surrogate_ = L'\0';
+        return 0;
+    }
+    if (font_dropdown_.model.Is_open()) {
+        pending_high_surrogate_ = L'\0';
+        bool const ctrl_down = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool const alt_down = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrl_down != alt_down) {
+            return 0;
+        }
+        wchar_t const ch = static_cast<wchar_t>(wparam);
+        if (font_dropdown_.model.Append_filter_char(ch)) {
+            Refresh_property_pill_layout();
+            Refresh_font_dropdown_layout();
+            if (core::FontDropdownEntry const *const entry =
+                    font_dropdown_.model.Highlighted_entry();
+                entry != nullptr) {
+                Apply_live_font_preview(entry->family, font_dropdown_.target);
+            } else {
+                Revert_live_style_preview();
+            }
+            Request_repaint();
+        }
+        return 0;
+    }
+    if (selection_wheel_.visible || swatch_strip_.visible) {
         pending_high_surrogate_ = L'\0';
         return 0;
     }
@@ -4767,7 +5999,8 @@ LRESULT OverlayWindow::On_l_button_down() {
         switch (action) {
         case core::ColorPickerAction::Apply:
             suppress_next_lbutton_up_ = true;
-            Apply_custom_color(color_picker_dialog_.Current_color());
+            Apply_custom_color(color_picker_dialog_.Current_color(),
+                               color_picker_target_);
             Hide_color_picker(false);
             return 0;
         case core::ColorPickerAction::Cancel:
@@ -4777,7 +6010,7 @@ LRESULT OverlayWindow::On_l_button_down() {
         case core::ColorPickerAction::StartEyedropper:
             suppress_next_lbutton_up_ = true;
             color_picker_dialog_.Hide();
-            Start_eyedropper(EyedropperOrigin::FromPanel);
+            Start_eyedropper(EyedropperOrigin::FromPanel, color_picker_target_);
             return 0;
         case core::ColorPickerAction::Repaint:
         case core::ColorPickerAction::None:
@@ -4787,94 +6020,141 @@ LRESULT OverlayWindow::On_l_button_down() {
         }
         return 0;
     }
-    // If the wheel is up and the click lands on a toolbar button, dismiss the
-    // wheel and let the click fall through to normal toolbar handling below.
-    if (selection_wheel_.visible &&
-        controller_.Can_interact_with_annotation_toolbar()) {
-        for (auto const &btn : toolbar_buttons_) {
-            if (btn.button && btn.button->Hit_test(cur)) {
-                Dismiss_selection_wheel(false);
-                break;
-            }
+    if (font_dropdown_.model.Is_open()) {
+        if (std::optional<size_t> const row = font_dropdown_.layout.Hit_test_row(cur);
+            row.has_value() && *row < font_dropdown_.model.Filtered_entries().size()) {
+            suppress_next_lbutton_up_ = true;
+            Commit_font_dropdown_entry(font_dropdown_.model.Filtered_entries()[*row]);
+            return 0;
+        }
+        if (font_dropdown_.layout.visible &&
+            font_dropdown_.layout.bounds.Contains(cur)) {
+            suppress_next_lbutton_up_ = true;
+            return 0;
+        }
+        core::PillControlItem const *const combo =
+            property_pill_layout_.Find_control(core::PillControlKind::FontCombo);
+        bool const clicked_combo = combo != nullptr && combo->bounds.Contains(cur);
+        Dismiss_font_dropdown(/*revert_preview=*/true, /*repaint=*/true);
+        if (clicked_combo) {
+            suppress_next_lbutton_up_ = true;
+            return 0;
+        }
+        bool const lands_on_pill_or_toolbar =
+            (property_pill_layout_.visible &&
+             property_pill_layout_.bounds.Contains(cur)) ||
+            std::ranges::any_of(toolbar_buttons_, [cur](ToolbarButtonEntry const &btn) {
+                return btn.button != nullptr && btn.button->Hit_test(cur);
+            });
+        if (!lands_on_pill_or_toolbar) {
+            suppress_next_lbutton_up_ = true;
+            return 0;
         }
     }
     if (selection_wheel_.visible) {
-        suppress_next_lbutton_up_ = true;
-        auto const lbd_tool = controller_.Active_annotation_tool();
-        bool const is_style_hub = lbd_tool == core::AnnotationToolId::Text ||
-                                  lbd_tool == core::AnnotationToolId::Bubble;
-        if (is_style_hub) {
-            auto hub_hit = core::Hit_test_text_wheel_hub(selection_wheel_.center, cur,
-                                                         selection_wheel_.text_mode,
-                                                         selection_wheel_.hovered_hub);
-            if (hub_hit.has_value()) {
-                selection_wheel_.text_mode = (*hub_hit == core::TextWheelHubSide::Color)
-                                                 ? core::TextWheelMode::Color
-                                                 : core::TextWheelMode::Font;
-                selection_wheel_.hovered_hub = std::nullopt;
-                selection_wheel_.mouse_hovered_segment = std::nullopt;
-                selection_wheel_.hovered_custom_tab = std::nullopt;
-                Refresh_cursor();
-                Request_repaint();
-                return 0; // wheel stays open
-            }
-        }
-        if (Selection_wheel_has_custom_tabs()) {
-            std::optional<core::CustomWheelActionTab> const tab_hit =
-                core::Hit_test_custom_wheel_tab(
-                    selection_wheel_.center, cur,
-                    Current_selection_wheel_selected_segment(),
-                    Explicit_wheel_segment_hover(),
-                    selection_wheel_.hovered_custom_tab);
-            if (tab_hit.has_value()) {
-                Dismiss_selection_wheel(false);
+        std::optional<size_t> const selected = Selection_wheel_selected_segment();
+        std::optional<size_t> const explicit_hover = Explicit_selection_wheel_hover();
+        if (!selection_wheel_.is_highlighter) {
+            if (std::optional<core::CustomWheelActionTab> const tab_hit =
+                    core::Hit_test_custom_wheel_tab(
+                        selection_wheel_.center, cur, selected, explicit_hover,
+                        selection_wheel_.hovered_custom_tab);
+                tab_hit.has_value()) {
+                ColorEditTarget const target = selection_wheel_.target;
+                COLORREF const initial_picker_color =
+                    (target == ColorEditTarget::ToolDefault)
+                        ? (config_ != nullptr ? config_->custom_annotation_color
+                                              : core::kDefaultCustomAnnotationColor)
+                        : Resolve_target_committed_color(target, false);
+                Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/false);
+                suppress_next_lbutton_up_ = true;
                 if (*tab_hit == core::CustomWheelActionTab::ColorPicker) {
-                    Show_color_picker_at_cursor();
+                    Show_color_picker_at_cursor(target, initial_picker_color);
                 } else {
-                    Start_eyedropper(EyedropperOrigin::FromWheel);
+                    Start_eyedropper(EyedropperOrigin::FromWheel, target);
                 }
                 return 0;
             }
         }
-        bool const is_highlighter_hub = lbd_tool == core::AnnotationToolId::Highlighter;
-        if (is_highlighter_hub) {
-            auto hub_hit = core::Hit_test_highlighter_wheel_hub(
-                selection_wheel_.center, cur, selection_wheel_.highlighter_mode,
-                selection_wheel_.highlighter_hovered_hub);
-            if (hub_hit.has_value()) {
-                Set_highlighter_mode((*hub_hit == core::HighlighterWheelHubSide::Color)
-                                         ? core::HighlighterWheelMode::Color
-                                         : core::HighlighterWheelMode::Opacity);
-                selection_wheel_.highlighter_hovered_hub = std::nullopt;
-                selection_wheel_.mouse_hovered_segment = std::nullopt;
-                Refresh_cursor();
-                Request_repaint();
-                return 0; // wheel stays open
-            }
+        core::AnnotationWheelColorPalette scratch{};
+        std::span<const COLORREF> const palette = Selection_wheel_palette(scratch);
+        if (std::optional<size_t> const seg_hit =
+                core::Hit_test_selection_wheel_segment(selection_wheel_.center, cur,
+                                                       palette.size(), selected,
+                                                       explicit_hover);
+            seg_hit.has_value()) {
+            suppress_next_lbutton_up_ = true;
+            Select_selection_wheel_segment(*seg_hit);
+            return 0;
         }
-        float const lbd_ring_offset = Effective_ring_angle_offset();
-        size_t const lbd_layout_count = Current_selection_wheel_segment_count();
-        std::optional<size_t> lbd_segment = core::Hit_test_selection_wheel_segment(
-            selection_wheel_.center, cur, lbd_layout_count, lbd_ring_offset,
-            Current_selection_wheel_selected_segment(), Explicit_wheel_segment_hover());
-        if (selection_wheel_.clamp_nav && lbd_segment.has_value() &&
-            *lbd_segment + 1 == lbd_layout_count) {
-            lbd_segment = std::nullopt;
+        Dismiss_selection_wheel(/*revert_preview=*/true, /*repaint=*/true);
+        bool const lands_on_pill_or_toolbar =
+            (property_pill_layout_.visible &&
+             property_pill_layout_.bounds.Contains(cur)) ||
+            std::ranges::any_of(toolbar_buttons_, [cur](ToolbarButtonEntry const &btn) {
+                return btn.button != nullptr && btn.button->Hit_test(cur);
+            });
+        if (!lands_on_pill_or_toolbar) {
+            suppress_next_lbutton_up_ = true;
+            return 0;
         }
-        if (lbd_segment.has_value()) {
-            Select_wheel_segment(*lbd_segment);
+    }
+    if (swatch_strip_.visible) {
+        if (std::optional<size_t> const hit = swatch_strip_.layout.Hit_test(cur);
+            hit.has_value()) {
+            suppress_next_lbutton_up_ = true;
+            Activate_swatch_strip_item(*hit);
+            return 0;
         }
-        Dismiss_selection_wheel(false);
-        Refresh_cursor();
-        Request_repaint();
-        return 0;
+        if (swatch_strip_.layout.visible && swatch_strip_.layout.bounds.Contains(cur)) {
+            suppress_next_lbutton_up_ = true;
+            return 0;
+        }
+        core::PillControlItem const *const color_btn =
+            property_pill_layout_.Find_control(core::PillControlKind::ColorSwatch);
+        bool const clicked_color_btn = swatch_strip_.anchored_to_pill &&
+                                       color_btn != nullptr &&
+                                       color_btn->bounds.Contains(cur);
+        Dismiss_swatch_strip(/*revert_preview=*/true, /*repaint=*/true);
+        if (clicked_color_btn) {
+            suppress_next_lbutton_up_ = true;
+            return 0;
+        }
+        bool const lands_on_pill_or_toolbar =
+            (property_pill_layout_.visible &&
+             property_pill_layout_.bounds.Contains(cur)) ||
+            std::ranges::any_of(toolbar_buttons_, [cur](ToolbarButtonEntry const &btn) {
+                return btn.button != nullptr && btn.button->Hit_test(cur);
+            });
+        if (!lands_on_pill_or_toolbar) {
+            suppress_next_lbutton_up_ = true;
+            return 0;
+        }
     }
     if (hotkey_help_overlay_.Is_visible()) {
         Hide_help_overlay(true);
         return 0;
     }
-    if (!transient_center_label_text_.empty()) {
-        Clear_transient_center_label(false);
+    if (property_pill_layout_.visible && property_pill_layout_.bounds.Contains(cur)) {
+        suppress_next_lbutton_up_ = true;
+        if (std::optional<size_t> const hit = property_pill_layout_.Hit_test(cur);
+            hit.has_value()) {
+            (void)Activate_property_pill_item(*hit);
+            (void)Update_property_pill_hover(cur);
+        }
+        Refresh_cursor();
+        return 0;
+    }
+    if (std::optional<core::AnnotationLineEndpoint> const cap =
+            Hit_test_selected_line_arrow_cap(cur);
+        cap.has_value()) {
+        suppress_next_lbutton_up_ = true;
+        Apply_action(controller_.Toggle_selected_line_endpoint_arrow(*cap),
+                     /*rebuild_toolbar=*/false);
+        Refresh_property_pill_layout();
+        hovered_line_arrow_cap_ = Hit_test_selected_line_arrow_cap(cur);
+        Refresh_cursor();
+        return 0;
     }
     // Route click to any toolbar button under the cursor (consume — do not start
     // dragging).
@@ -4978,7 +6258,7 @@ LRESULT OverlayWindow::On_l_button_down() {
     }
     if (controller_.Has_active_annotation_gesture() ||
         controller_.Has_active_text_edit()) {
-        Clear_transient_center_label(false);
+        Cancel_style_coalesce_break();
     }
     if (controller_.Active_annotation_tool() == core::AnnotationToolId::Highlighter &&
         controller_.Has_active_annotation_gesture()) {
@@ -5067,12 +6347,33 @@ LRESULT OverlayWindow::On_mouse_move() {
         Refresh_cursor();
         return 0;
     }
+    if (font_dropdown_.model.Is_open()) {
+        bool const hover_changed = Update_font_dropdown_hover(Cursor_client_px());
+        bool const toolbar_changed = Clear_toolbar_hover_states();
+        last_hover_handle_ = std::nullopt;
+        hovered_line_arrow_cap_ = std::nullopt;
+        if (hover_changed || toolbar_changed) {
+            Request_repaint();
+        }
+        Refresh_cursor();
+        return 0;
+    }
     if (selection_wheel_.visible) {
         bool const hover_changed = Update_selection_wheel_hover(Cursor_client_px());
         bool const toolbar_changed = Clear_toolbar_hover_states();
-        if (last_hover_handle_.has_value()) {
-            last_hover_handle_ = std::nullopt;
+        last_hover_handle_ = std::nullopt;
+        hovered_line_arrow_cap_ = std::nullopt;
+        if (hover_changed || toolbar_changed) {
+            Request_repaint();
         }
+        Refresh_cursor();
+        return 0;
+    }
+    if (swatch_strip_.visible) {
+        bool const hover_changed = Update_swatch_strip_hover(Cursor_client_px());
+        bool const toolbar_changed = Clear_toolbar_hover_states();
+        last_hover_handle_ = std::nullopt;
+        hovered_line_arrow_cap_ = std::nullopt;
         if (hover_changed || toolbar_changed) {
             Request_repaint();
         }
@@ -5122,13 +6423,32 @@ LRESULT OverlayWindow::On_mouse_wheel(WPARAM wparam) {
         Is_eyedropper_active()) {
         return 0;
     }
+    if (font_dropdown_.model.Is_open()) {
+        int const ticks = Drain_wheel_ticks(font_dropdown_.scroll_delta_remainder,
+                                            GET_WHEEL_DELTA_WPARAM(wparam));
+        if (ticks != 0) {
+            int const delta_rows = -ticks * kFontDropdownScrollRowsPerTick;
+            if (font_dropdown_.model.Scroll_by(delta_rows)) {
+                Refresh_font_dropdown_layout();
+                (void)Update_font_dropdown_hover(Cursor_client_px());
+                Request_repaint();
+            }
+        }
+        return 0;
+    }
     if (selection_wheel_.visible) {
-        // Wheel up = positive Windows delta = counter-clockwise; negate for
-        // Navigate_wheel.
         int const steps = Drain_wheel_ticks(selection_wheel_.scroll_delta_remainder,
                                             GET_WHEEL_DELTA_WPARAM(wparam));
         if (steps != 0) {
-            Navigate_wheel(-steps);
+            Navigate_selection_wheel_by(-steps);
+        }
+        return 0;
+    }
+    if (swatch_strip_.visible) {
+        int const steps = Drain_wheel_ticks(swatch_strip_.scroll_delta_remainder,
+                                            GET_WHEEL_DELTA_WPARAM(wparam));
+        if (steps != 0) {
+            Navigate_swatch_strip_by(-steps);
         }
         return 0;
     }
@@ -5137,7 +6457,8 @@ LRESULT OverlayWindow::On_mouse_wheel(WPARAM wparam) {
     }
     std::optional<core::AnnotationToolId> const active_tool =
         controller_.Active_annotation_tool();
-    if (!active_tool.has_value()) {
+    if (!controller_.Has_active_text_edit() && !active_tool.has_value() &&
+        !controller_.Selected_annotation_size_step().has_value()) {
         mouse_wheel_delta_remainder_ = 0;
         return 0;
     }
@@ -5229,6 +6550,7 @@ LRESULT OverlayWindow::On_l_button_up() {
                 core::OverlayAction action = core::OverlayAction::None;
                 if (btn.action == ToolbarButtonAction::SelectAnnotationTool &&
                     btn.tool_id.has_value()) {
+                    Dismiss_property_popups(/*revert_preview=*/true, /*repaint=*/false);
                     if (*btn.tool_id == core::AnnotationToolId::Text) {
                         Ensure_spell_check_service();
                     }
@@ -5239,8 +6561,9 @@ LRESULT OverlayWindow::On_l_button_up() {
                         Sync_line_arrow_config_from_controller();
                     } else {
                         action = controller_.On_select_annotation_tool(*btn.tool_id);
+                        Sync_shape_filled_config_from_controller();
                     }
-                    Clear_transient_center_label(false);
+                    Cancel_style_coalesce_break();
                     Apply_action(action);
                     (void)Maybe_show_obfuscate_warning();
                 } else if (btn.action == ToolbarButtonAction::ToggleCapturedCursor) {
@@ -5342,23 +6665,25 @@ LRESULT OverlayWindow::On_r_button_down() {
     if (resources_ == nullptr || !resources_->Active_display_capture().Is_valid()) {
         return 0;
     }
-    if (obfuscate_warning_dialog_.Is_visible() || color_picker_dialog_.Is_visible()) {
+    if (obfuscate_warning_dialog_.Is_visible() || color_picker_dialog_.Is_visible() ||
+        hotkey_help_overlay_.Is_visible()) {
         return 0;
     }
     if (Is_eyedropper_active()) {
         Cancel_eyedropper(false);
         return 0;
     }
-    if (Can_show_selection_wheel()) {
-        Show_selection_wheel(Cursor_client_px());
-        return 0;
+    core::PointPx const cur = Cursor_client_px();
+    if (!selection_wheel_.visible && !swatch_strip_.visible &&
+        !font_dropdown_.model.Is_open()) {
+        core::OverlayAction const action = controller_.On_secondary_press(cur);
+        if (action != core::OverlayAction::None) {
+            Apply_action(action);
+            Refresh_cursor();
+            return 0;
+        }
     }
-    core::OverlayAction const action =
-        controller_.On_secondary_press(Cursor_client_px());
-    if (action != core::OverlayAction::None) {
-        Apply_action(action);
-        Refresh_cursor();
-    }
+    Open_selection_wheel_at_cursor(cur);
     return 0;
 }
 
@@ -5370,8 +6695,8 @@ LRESULT OverlayWindow::On_timer(HWND hwnd, WPARAM wparam) {
         }
         return 0;
     }
-    if (wparam == kBrushSizeOverlayTimerId) {
-        Clear_transient_center_label(true);
+    if (wparam == kStyleCoalesceTimeoutTimerId) {
+        Cancel_style_coalesce_break();
         return 0;
     }
     if (wparam == kConfigSaveDebounceTimerId) {
@@ -5993,6 +7318,14 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         Update_caret_blink_timer();
     }
 
+    Refresh_property_pill_layout();
+    if (swatch_strip_.visible) {
+        Refresh_swatch_strip_layout();
+    }
+    if (font_dropdown_.model.Is_open()) {
+        Refresh_font_dropdown_layout();
+    }
+
     std::vector<core::RectPx> const monitor_client_rects =
         core::Monitor_rects_in_client(s.cached_monitors, Desktop_origin_px());
 
@@ -6069,7 +7402,13 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         if (!d2d_resources_->annotations_valid) {
             GREENFLAME_PROFILE_SCOPE(
                 "OverlayWindow::On_paint::Rebuild_annotations_cache");
-            Rebuild_annotations_bitmap(*d2d_resources_, controller_.Annotations(), {},
+            std::span<const AnnotationPreviewPatch> preview_patches{};
+            if (style_preview_patch_.has_value()) {
+                preview_patches =
+                    std::span<const AnnotationPreviewPatch>(&*style_preview_patch_, 1u);
+            }
+            Rebuild_annotations_bitmap(*d2d_resources_, controller_.Annotations(),
+                                       preview_patches,
                                        controller_.Editing_annotation_id());
         }
         GdiCaptureResult const &active_desktop = resources_->Active_display_capture();
@@ -6080,6 +7419,7 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         }
 
         D2DPaintInput input{};
+        core::AnnotationWheelColorPalette wheel_palette_scratch{};
         std::optional<core::TextDraftView> draft_text_view = std::nullopt;
         std::optional<core::Annotation> draft_obfuscate_preview = std::nullopt;
         std::span<const core::AnnotationEditPreview> const edit_previews =
@@ -6247,84 +7587,45 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         if (controller_.Should_show_selected_annotation_handles() &&
             !draft_text_view.has_value()) {
             input.selected_annotation = controller_.Selected_annotation();
-            input.line_rail_preview_px = controller_.Line_rail_preview_point();
-            input.highlighted_line_control_point_index =
-                controller_.Highlighted_line_control_point_index();
+            if (!selection_wheel_.visible && !swatch_strip_.visible &&
+                !font_dropdown_.model.Is_open()) {
+                input.line_rail_preview_px = controller_.Line_rail_preview_point();
+                input.highlighted_line_control_point_index =
+                    controller_.Highlighted_line_control_point_index();
+            }
         }
-        input.transient_center_label_text = transient_center_label_text_;
         input.toolbar_tooltip_text = Hovered_toolbar_tooltip_text();
         input.hovered_toolbar_bounds = Hovered_toolbar_button_bounds();
+        input.property_pill =
+            property_pill_layout_.visible ? &property_pill_layout_ : nullptr;
+        input.property_pill_hovered_item = property_pill_hovered_item_;
+        input.swatch_strip = swatch_strip_.visible ? &swatch_strip_.layout : nullptr;
+        input.swatch_strip_hovered_item = Effective_swatch_strip_hover();
+        input.font_dropdown =
+            (font_dropdown_.model.Is_open() && font_dropdown_.layout.visible)
+                ? &font_dropdown_.layout
+                : nullptr;
         input.show_selection_wheel = selection_wheel_.visible;
-        input.selection_wheel_center_px = selection_wheel_.center;
-        core::AnnotationWheelColorPalette annotation_wheel_colors{};
-        input.selection_wheel_colors =
-            Current_tool_color_palette(annotation_wheel_colors);
+        if (selection_wheel_.visible) {
+            input.selection_wheel_center_px = selection_wheel_.center;
+            input.selection_wheel_colors =
+                Selection_wheel_palette(wheel_palette_scratch);
+            input.selection_wheel_selected_segment = Selection_wheel_selected_segment();
+            input.selection_wheel_hovered_segment = Explicit_selection_wheel_hover();
+            input.selection_wheel_has_custom_tabs = !selection_wheel_.is_highlighter;
+            input.custom_wheel_hovered_tab = selection_wheel_.hovered_custom_tab;
+        }
+        input.hovered_line_arrow_cap = hovered_line_arrow_cap_;
+        input.line_arrow_cap_clamp_bounds = Desktop_client_bounds();
+        input.preset_font_families = Resolve_text_font_families(config_);
         input.eyedropper_active = Is_eyedropper_active();
         input.eyedropper_sampled_color = eyedropper_sampled_color_;
-        auto const active_tool_for_wheel = controller_.Active_annotation_tool();
-        bool const is_style_hub =
-            active_tool_for_wheel == core::AnnotationToolId::Text ||
-            active_tool_for_wheel == core::AnnotationToolId::Bubble;
-        input.selection_wheel_has_style_hub = is_style_hub;
-        input.selection_wheel_has_custom_tabs = Selection_wheel_has_custom_tabs();
-        input.custom_wheel_hovered_tab = selection_wheel_.hovered_custom_tab;
-        if (is_style_hub) {
-            input.text_wheel_active_mode = selection_wheel_.text_mode;
-            input.text_wheel_hovered_hub = selection_wheel_.hovered_hub;
-            std::array<std::wstring_view, 4> const font_families =
-                Resolve_text_font_families(config_);
-            core::TextFontChoice const hub_font =
-                (active_tool_for_wheel == core::AnnotationToolId::Bubble)
-                    ? controller_.Bubble_current_font()
-                    : controller_.Text_current_font();
-            input.text_wheel_hub_font_family =
-                font_families[core::Text_font_choice_index(hub_font)];
-            input.selection_wheel_font_families = font_families;
-            if (selection_wheel_.text_mode == core::TextWheelMode::Color) {
-                input.selection_wheel_segment_count =
-                    core::kAnnotationWheelSegmentCount;
-                input.selection_wheel_selected_segment =
-                    Current_selection_wheel_selected_segment();
-            } else {
-                input.selection_wheel_segment_count = kTextWheelFontChoices.size();
-                input.selection_wheel_selected_segment =
-                    Current_selection_wheel_selected_segment();
-            }
-            input.selection_wheel_hovered_segment = Explicit_wheel_segment_hover();
-        } else if (active_tool_for_wheel == core::AnnotationToolId::Highlighter) {
-            input.selection_wheel_has_highlighter_hub = true;
-            input.highlighter_wheel_active_mode = selection_wheel_.highlighter_mode;
-            input.highlighter_wheel_hovered_hub =
-                selection_wheel_.highlighter_hovered_hub;
-            input.highlighter_wheel_current_opacity_percent =
-                controller_.Highlighter_opacity_percent();
-            input.highlighter_wheel_current_color = controller_.Highlighter_color();
-            if (selection_wheel_.highlighter_mode ==
-                core::HighlighterWheelMode::Color) {
-                input.selection_wheel_segment_count = core::kHighlighterColorSlotCount;
-                input.selection_wheel_selected_segment =
-                    Current_selection_wheel_selected_segment();
-            } else {
-                input.selection_wheel_segment_count =
-                    Current_selection_wheel_segment_count();
-                input.selection_wheel_selected_segment =
-                    Current_selection_wheel_selected_segment();
-            }
-            input.selection_wheel_hovered_segment = Explicit_wheel_segment_hover();
-        } else {
-            input.selection_wheel_segment_count =
-                Current_selection_wheel_segment_count();
-            input.selection_wheel_selected_segment =
-                Current_selection_wheel_selected_segment();
-            input.selection_wheel_hovered_segment = Explicit_wheel_segment_hover();
-        }
-        input.selection_wheel_clamp_nav = selection_wheel_.clamp_nav;
-        input.selection_wheel_ring_angle_offset = Effective_ring_angle_offset();
         if (s.handle_dragging && s.resize_handle.has_value()) {
             input.highlight_handle = s.resize_handle;
         } else if (!s.move_dragging && !s.dragging && !s.modifier_preview &&
                    !controller_.Has_active_annotation_gesture() &&
-                   !selection_wheel_.visible) {
+                   !selection_wheel_.visible && !swatch_strip_.visible &&
+                   !font_dropdown_.model.Is_open()) {
             input.highlight_handle = last_hover_handle_;
         }
         if (Should_show_brush_cursor_preview()) {
@@ -6348,9 +7649,9 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
             input.text_cursor_preview_style = core::TextAnnotationBaseStyle{
                 .color = controller_.Annotation_color(),
                 .font_choice = controller_.Text_current_font(),
+                .font_family = std::wstring(controller_.Text_current_font_family()),
                 .point_size = controller_.Text_point_size(),
             };
-            input.selection_wheel_font_families = Resolve_text_font_families(config_);
         }
         input.toolbar_buttons = std::span<IOverlayButton *const>(btn_ptrs);
         input.toolbar_button_glyphs = std::span<ID2D1Bitmap *const>(btn_glyphs);
@@ -6431,7 +7732,7 @@ LRESULT OverlayWindow::On_destroy() {
     pending_high_surrogate_ = L'\0';
     Shutdown_wgc_preview_worker();
     Flush_pending_tool_size_config_save();
-    Clear_transient_center_label(false);
+    Cancel_style_coalesce_break();
     Stop_caret_blink();
     selected_annotation_marquee_phase_px_ = 0;
     selected_annotation_marquee_timer_running_ = false;
@@ -6443,7 +7744,15 @@ LRESULT OverlayWindow::On_destroy() {
     last_hover_handle_ = std::nullopt;
     last_painted_cursor_px_ = std::nullopt;
     spell_check_ready_ = false;
+    property_pill_layout_ = {};
+    property_pill_anchor_.reset();
+    property_pill_hovered_item_ = std::nullopt;
     selection_wheel_ = {};
+    swatch_strip_ = {};
+    font_dropdown_ = {};
+    style_preview_patch_ = std::nullopt;
+    color_ui_live_text_before_preview_ = std::nullopt;
+    hovered_line_arrow_cap_ = std::nullopt;
     eyedropper_origin_ = EyedropperOrigin::None;
     eyedropper_sampled_color_ = core::kDefaultCustomAnnotationColor;
     hotkey_help_overlay_.Hide();
@@ -6507,7 +7816,8 @@ void OverlayWindow::Refresh_cursor() {
         SetCursor(Cached_standard_cursor(IDC_CROSS));
         return;
     }
-    if (selection_wheel_.visible) {
+    if (font_dropdown_.model.Is_open() || selection_wheel_.visible ||
+        swatch_strip_.visible) {
         SetCursor(Cached_standard_cursor(IDC_ARROW));
         return;
     }
@@ -6519,10 +7829,19 @@ void OverlayWindow::Refresh_cursor() {
         SetCursor(Cached_standard_cursor(IDC_ARROW));
         return;
     }
+    core::PointPx const ui_cursor = Cursor_client_px();
+    if (property_pill_layout_.visible &&
+        property_pill_layout_.bounds.Contains(ui_cursor)) {
+        SetCursor(Cached_standard_cursor(IDC_ARROW));
+        return;
+    }
+    if (Hit_test_selected_line_arrow_cap(ui_cursor).has_value()) {
+        SetCursor(Cached_standard_cursor(IDC_HAND));
+        return;
+    }
     if (!toolbar_buttons_.empty()) {
-        core::PointPx const cursor = Cursor_client_px();
         for (auto const &entry : toolbar_buttons_) {
-            if (entry.button != nullptr && entry.button->Hit_test(cursor)) {
+            if (entry.button != nullptr && entry.button->Hit_test(ui_cursor)) {
                 SetCursor(Cached_standard_cursor(IDC_ARROW));
                 return;
             }

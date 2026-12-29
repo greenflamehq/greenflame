@@ -167,6 +167,33 @@ struct Annotation final {
     constexpr bool operator==(Annotation const &) const noexcept = default;
 };
 
+[[nodiscard]] constexpr bool
+Annotation_is_highlighter(FreehandStrokeAnnotation const &freehand) noexcept {
+    return freehand.freehand_tip_shape == FreehandTipShape::Square;
+}
+
+[[nodiscard]] inline bool
+Annotation_is_style_editable(Annotation const &annotation) noexcept {
+    return annotation.Kind() != AnnotationKind::Bubble;
+}
+
+[[nodiscard]] std::optional<int32_t>
+Annotation_size_step(Annotation const &annotation) noexcept;
+
+struct SelectedAnnotationStyleMutation final {
+    std::optional<std::wstring> text_font_family = std::nullopt;
+    std::string_view description = "Edit annotation style";
+    std::optional<COLORREF> color = std::nullopt;
+    std::optional<int32_t> size_step = std::nullopt;
+    std::optional<int32_t> size_delta_steps = std::nullopt;
+    std::optional<int32_t> highlighter_opacity_percent = std::nullopt;
+    std::optional<LineArrowMode> line_arrow_mode = std::nullopt;
+    std::optional<bool> shape_filled = std::nullopt;
+    std::optional<TextFontChoice> text_font_choice = std::nullopt;
+    std::optional<bool> obfuscate_blur_mode = std::nullopt;
+    bool coalesce_undo = false;
+};
+
 struct AnnotationDocument final {
     std::vector<Annotation> annotations = {};
     AnnotationSelection selected_annotation_ids = {};

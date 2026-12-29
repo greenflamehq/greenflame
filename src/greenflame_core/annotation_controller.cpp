@@ -1,9 +1,9 @@
 #include "greenflame_core/annotation_controller.h"
 
 #include "greenflame_core/annotation_commands.h"
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/freehand_annotation_tool.h"
 #include "greenflame_core/profiling.h"
-#include "greenflame_core/selection_wheel.h"
 #include "greenflame_core/undo_stack.h"
 
 namespace greenflame::core {
@@ -40,7 +40,261 @@ constexpr int32_t kBubbleDiameterStepOffsetPx = 20;
     return std::holds_alternative<ObfuscateAnnotation>(annotation.data);
 }
 
+[[nodiscard]] std::optional<int32_t>
+Resolve_target_size_step(int32_t current_step,
+                         SelectedAnnotationStyleMutation const &mutation) noexcept {
+    if (mutation.size_step.has_value()) {
+        return Clamp_tool_size_step(*mutation.size_step);
+    }
+    if (mutation.size_delta_steps.has_value() && *mutation.size_delta_steps != 0) {
+        return Clamp_tool_size_step(current_step + *mutation.size_delta_steps);
+    }
+    return std::nullopt;
+}
+
+[[nodiscard]] bool
+Apply_style_mutation_to_annotation(Annotation &candidate,
+                                   SelectedAnnotationStyleMutation const &mutation,
+                                   ITextLayoutEngine *text_layout_engine) {
+    bool changed = false;
+    std::visit(
+        Overloaded{
+            [&](FreehandStrokeAnnotation &freehand) {
+                if (mutation.color.has_value() &&
+                    freehand.style.color != *mutation.color) {
+                    freehand.style.color = *mutation.color;
+                    changed = true;
+                }
+                if (Annotation_is_highlighter(freehand)) {
+                    int32_t const current_step = Clamp_tool_size_step(
+                        freehand.style.width_px - kHighlighterStrokeWidthStepOffsetPx);
+                    if (std::optional<int32_t> const next_step =
+                            Resolve_target_size_step(current_step, mutation);
+                        next_step.has_value()) {
+                        int32_t const next_width =
+                            *next_step + kHighlighterStrokeWidthStepOffsetPx;
+                        if (freehand.style.width_px != next_width) {
+                            freehand.style.width_px = next_width;
+                            changed = true;
+                        }
+                    }
+                    if (mutation.highlighter_opacity_percent.has_value()) {
+                        int32_t const clamped = Clamp_opacity_percent(
+                            *mutation.highlighter_opacity_percent);
+                        if (freehand.style.opacity_percent != clamped) {
+                            freehand.style.opacity_percent = clamped;
+                            changed = true;
+                        }
+                    }
+                } else {
+                    int32_t const current_step =
+                        Clamp_tool_size_step(freehand.style.width_px);
+                    if (std::optional<int32_t> const next_step =
+                            Resolve_target_size_step(current_step, mutation);
+                        next_step.has_value() &&
+                        freehand.style.width_px != *next_step) {
+                        freehand.style.width_px = *next_step;
+                        changed = true;
+                    }
+                }
+            },
+            [&](LineAnnotation &line) {
+                if (mutation.color.has_value() && line.style.color != *mutation.color) {
+                    line.style.color = *mutation.color;
+                    changed = true;
+                }
+                int32_t const current_step = Clamp_tool_size_step(line.style.width_px);
+                if (std::optional<int32_t> const next_step =
+                        Resolve_target_size_step(current_step, mutation);
+                    next_step.has_value() && line.style.width_px != *next_step) {
+                    line.style.width_px = *next_step;
+                    changed = true;
+                }
+                if (mutation.line_arrow_mode.has_value()) {
+                    bool const next_start =
+                        Line_arrow_mode_has_start(*mutation.line_arrow_mode);
+                    bool const next_end =
+                        Line_arrow_mode_has_end(*mutation.line_arrow_mode);
+                    if (line.arrow_start != next_start || line.arrow_end != next_end) {
+                        line.arrow_start = next_start;
+                        line.arrow_end = next_end;
+                        changed = true;
+                    }
+                }
+            },
+            [&](RectangleAnnotation &rect) {
+                if (mutation.color.has_value() && rect.style.color != *mutation.color) {
+                    rect.style.color = *mutation.color;
+                    changed = true;
+                }
+                if (mutation.shape_filled.has_value() &&
+                    rect.filled != *mutation.shape_filled) {
+                    rect.filled = *mutation.shape_filled;
+                    if (!rect.filled) {
+                        rect.style.width_px = Clamp_tool_size_step(rect.style.width_px);
+                    }
+                    changed = true;
+                }
+                if (!rect.filled) {
+                    int32_t const current_step =
+                        Clamp_tool_size_step(rect.style.width_px);
+                    if (std::optional<int32_t> const next_step =
+                            Resolve_target_size_step(current_step, mutation);
+                        next_step.has_value() && rect.style.width_px != *next_step) {
+                        rect.style.width_px = *next_step;
+                        changed = true;
+                    }
+                }
+            },
+            [&](EllipseAnnotation &ellipse) {
+                if (mutation.color.has_value() &&
+                    ellipse.style.color != *mutation.color) {
+                    ellipse.style.color = *mutation.color;
+                    changed = true;
+                }
+                if (mutation.shape_filled.has_value() &&
+                    ellipse.filled != *mutation.shape_filled) {
+                    ellipse.filled = *mutation.shape_filled;
+                    if (!ellipse.filled) {
+                        ellipse.style.width_px =
+                            Clamp_tool_size_step(ellipse.style.width_px);
+                    }
+                    changed = true;
+                }
+                if (!ellipse.filled) {
+                    int32_t const current_step =
+                        Clamp_tool_size_step(ellipse.style.width_px);
+                    if (std::optional<int32_t> const next_step =
+                            Resolve_target_size_step(current_step, mutation);
+                        next_step.has_value() && ellipse.style.width_px != *next_step) {
+                        ellipse.style.width_px = *next_step;
+                        changed = true;
+                    }
+                }
+            },
+            [&](ObfuscateAnnotation &obfuscate) {
+                int32_t next_block = Clamp_obfuscate_block_size(obfuscate.block_size);
+                if (mutation.obfuscate_blur_mode.has_value()) {
+                    if (*mutation.obfuscate_blur_mode) {
+                        next_block = kObfuscateMinBlockSize;
+                    } else if (next_block <= kObfuscateMinBlockSize) {
+                        next_block = kObfuscateDefaultBlockSize;
+                    }
+                }
+                if (std::optional<int32_t> const stepped =
+                        Resolve_target_size_step(next_block, mutation);
+                    stepped.has_value()) {
+                    next_block = Clamp_obfuscate_block_size(*stepped);
+                }
+                if (obfuscate.block_size != next_block) {
+                    obfuscate.block_size = next_block;
+                    changed = true;
+                }
+            },
+            [&](TextAnnotation &text) {
+                if (text_layout_engine == nullptr) {
+                    return;
+                }
+                bool style_changed = false;
+                if (mutation.color.has_value() &&
+                    text.base_style.color != *mutation.color) {
+                    text.base_style.color = *mutation.color;
+                    style_changed = true;
+                }
+                int32_t const current_step =
+                    Text_size_step_from_point_size(text.base_style.point_size);
+                if (std::optional<int32_t> const next_step =
+                        Resolve_target_size_step(current_step, mutation);
+                    next_step.has_value()) {
+                    int32_t const next_pt = Text_point_size_from_step(*next_step);
+                    if (text.base_style.point_size != next_pt) {
+                        text.base_style.point_size = next_pt;
+                        style_changed = true;
+                    }
+                }
+                if (mutation.text_font_family.has_value() &&
+                    !mutation.text_font_family->empty()) {
+                    if (text.base_style.font_family != *mutation.text_font_family) {
+                        text.base_style.font_family = *mutation.text_font_family;
+                        style_changed = true;
+                    }
+                    if (mutation.text_font_choice.has_value()) {
+                        TextFontChoice const normalized =
+                            Normalize_text_font_choice(*mutation.text_font_choice);
+                        if (text.base_style.font_choice != normalized) {
+                            text.base_style.font_choice = normalized;
+                            style_changed = true;
+                        }
+                    }
+                } else if (mutation.text_font_choice.has_value()) {
+                    TextFontChoice const normalized =
+                        Normalize_text_font_choice(*mutation.text_font_choice);
+                    if (text.base_style.font_choice != normalized ||
+                        !text.base_style.font_family.empty()) {
+                        text.base_style.font_choice = normalized;
+                        text.base_style.font_family.clear();
+                        style_changed = true;
+                    }
+                }
+                if (style_changed) {
+                    TextDraftBuffer layout_buffer{};
+                    layout_buffer.base_style = text.base_style;
+                    layout_buffer.runs = text.runs;
+                    DraftTextLayoutResult const layout =
+                        text_layout_engine->Build_draft_layout(layout_buffer,
+                                                               text.origin);
+                    if (!layout.visual_bounds.Is_empty()) {
+                        text.visual_bounds = layout.visual_bounds;
+                    }
+                    text_layout_engine->Rasterize(text);
+                    changed = true;
+                }
+            },
+            [&](BubbleAnnotation &) {},
+        },
+        candidate.data);
+    return changed;
+}
+
 } // namespace
+
+std::optional<int32_t> Annotation_size_step(Annotation const &annotation) noexcept {
+    return std::visit(
+        Overloaded{
+            [](FreehandStrokeAnnotation const &freehand) -> std::optional<int32_t> {
+                if (Annotation_is_highlighter(freehand)) {
+                    return Clamp_tool_size_step(freehand.style.width_px -
+                                                kHighlighterStrokeWidthStepOffsetPx);
+                }
+                return Clamp_tool_size_step(freehand.style.width_px);
+            },
+            [](LineAnnotation const &line) -> std::optional<int32_t> {
+                return Clamp_tool_size_step(line.style.width_px);
+            },
+            [](RectangleAnnotation const &rect) -> std::optional<int32_t> {
+                if (rect.filled) {
+                    return std::nullopt;
+                }
+                return Clamp_tool_size_step(rect.style.width_px);
+            },
+            [](EllipseAnnotation const &ellipse) -> std::optional<int32_t> {
+                if (ellipse.filled) {
+                    return std::nullopt;
+                }
+                return Clamp_tool_size_step(ellipse.style.width_px);
+            },
+            [](ObfuscateAnnotation const &obfuscate) -> std::optional<int32_t> {
+                return Clamp_obfuscate_block_size(obfuscate.block_size);
+            },
+            [](TextAnnotation const &text) -> std::optional<int32_t> {
+                return Text_size_step_from_point_size(text.base_style.point_size);
+            },
+            [](BubbleAnnotation const &) -> std::optional<int32_t> {
+                return std::nullopt;
+            },
+        },
+        annotation.data);
+}
 
 AnnotationController::AnnotationController()
     : highlighter_style_(Default_highlighter_style()) {}
@@ -52,6 +306,8 @@ void AnnotationController::Reset_for_session() {
     freehand_smoothing_mode_ = FreehandSmoothingMode::Smooth;
     line_style_ = {};
     line_arrow_mode_ = LineArrowMode::End;
+    rect_filled_ = false;
+    ellipse_filled_ = false;
     rect_style_ = {};
     ellipse_style_ = {};
     highlighter_style_ = Default_highlighter_style();
@@ -63,11 +319,15 @@ void AnnotationController::Reset_for_session() {
     text_layout_engine_ = nullptr;
     obfuscate_source_provider_ = nullptr;
     obfuscate_rebuild_failed_ = false;
+    active_style_coalesce_id_ = 0;
+    next_style_coalesce_id_ = 1;
     text_edit_ctrl_.reset();
     editing_annotation_id_.reset();
     text_current_font_ = TextFontChoice::Sans;
+    text_current_font_family_.clear();
     bubble_counter_ = 1;
     bubble_current_font_ = TextFontChoice::Sans;
+    bubble_current_font_family_.clear();
     registry_.Reset_all();
 }
 
@@ -79,8 +339,18 @@ bool AnnotationController::Toggle_tool(AnnotationToolId id) {
         active_tool_.reset();
     } else {
         active_tool_ = id;
+        if (id == AnnotationToolId::Rectangle) {
+            rect_filled_ = false;
+        } else if (id == AnnotationToolId::FilledRectangle) {
+            rect_filled_ = true;
+        } else if (id == AnnotationToolId::Ellipse) {
+            ellipse_filled_ = false;
+        } else if (id == AnnotationToolId::FilledEllipse) {
+            ellipse_filled_ = true;
+        }
         document_.selected_annotation_ids.clear();
     }
+    active_style_coalesce_id_ = 0;
     return true;
 }
 
@@ -97,6 +367,7 @@ bool AnnotationController::Select_line_arrow_preset(LineArrowMode mode) {
         document_.selected_annotation_ids.clear();
         registry_.On_stroke_style_changed();
     }
+    active_style_coalesce_id_ = 0;
     return true;
 }
 
@@ -108,6 +379,7 @@ bool AnnotationController::Cycle_line_arrow_mode() {
     line_arrow_mode_ = Next_line_arrow_mode(line_arrow_mode_);
     active_tool_ = AnnotationToolId::Line;
     document_.selected_annotation_ids.clear();
+    active_style_coalesce_id_ = 0;
     registry_.On_stroke_style_changed();
     return true;
 }
@@ -118,6 +390,22 @@ bool AnnotationController::Set_line_arrow_mode(LineArrowMode mode) noexcept {
     }
     line_arrow_mode_ = mode;
     registry_.On_stroke_style_changed();
+    return true;
+}
+
+bool AnnotationController::Set_rect_filled(bool filled) noexcept {
+    if (rect_filled_ == filled) {
+        return false;
+    }
+    rect_filled_ = filled;
+    return true;
+}
+
+bool AnnotationController::Set_ellipse_filled(bool filled) noexcept {
+    if (ellipse_filled_ == filled) {
+        return false;
+    }
+    ellipse_filled_ = filled;
     return true;
 }
 
@@ -140,7 +428,8 @@ bool AnnotationController::Toggle_tool_by_hotkey(wchar_t hotkey, bool shift) {
 
 std::vector<AnnotationToolbarButtonView>
 AnnotationController::Build_toolbar_button_views() const {
-    return registry_.Build_toolbar_button_views(active_tool_, line_arrow_mode_);
+    return registry_.Build_toolbar_button_views(active_tool_, line_arrow_mode_,
+                                                rect_filled_, ellipse_filled_);
 }
 
 std::optional<AnnotationToolId>
@@ -663,6 +952,7 @@ void AnnotationController::Begin_text_draft(PointPx origin) {
     TextAnnotationBaseStyle const base_style{
         .color = freehand_style_.color,
         .font_choice = Normalize_text_font_choice(text_current_font_),
+        .font_family = text_current_font_family_,
         .point_size = Text_point_size_from_step(text_size_step_),
     };
     // Place text so the baseline lands at the click point, adjusted by the same
@@ -682,6 +972,7 @@ void AnnotationController::Begin_text_draft(PointPx origin) {
 void AnnotationController::Commit_text_annotation(UndoStack &undo_stack,
                                                   TextAnnotation annotation) {
     obfuscate_rebuild_failed_ = false;
+    active_style_coalesce_id_ = 0;
     text_edit_ctrl_.reset();
     if (!Text_annotation_has_text(annotation) || text_layout_engine_ == nullptr) {
         return;
@@ -720,6 +1011,7 @@ bool AnnotationController::Begin_text_edit_on_annotation(uint64_t annotation_id,
     if (text_ann == nullptr) {
         return false;
     }
+    active_style_coalesce_id_ = 0;
 
     editing_annotation_id_ = annotation_id;
     text_edit_ctrl_.emplace(text_ann->origin, text_ann->base_style, text_ann->runs,
@@ -791,6 +1083,11 @@ TextFontChoice AnnotationController::Text_current_font() const noexcept {
 
 void AnnotationController::Set_text_current_font(TextFontChoice choice) noexcept {
     text_current_font_ = Normalize_text_font_choice(choice);
+    text_current_font_family_.clear();
+}
+
+void AnnotationController::Set_text_current_font_family(std::wstring_view font_family) {
+    text_current_font_family_.assign(font_family);
 }
 
 TextFontChoice AnnotationController::Bubble_current_font() const noexcept {
@@ -799,11 +1096,85 @@ TextFontChoice AnnotationController::Bubble_current_font() const noexcept {
 
 void AnnotationController::Set_bubble_current_font(TextFontChoice choice) noexcept {
     TextFontChoice const normalized = Normalize_text_font_choice(choice);
-    if (bubble_current_font_ == normalized) {
+    if (bubble_current_font_ == normalized && bubble_current_font_family_.empty()) {
         return;
     }
     bubble_current_font_ = normalized;
+    bubble_current_font_family_.clear();
     registry_.On_stroke_style_changed();
+}
+
+void AnnotationController::Set_bubble_current_font_family(
+    std::wstring_view font_family) {
+    if (bubble_current_font_family_ == font_family) {
+        return;
+    }
+    bubble_current_font_family_.assign(font_family);
+    registry_.On_stroke_style_changed();
+}
+
+bool AnnotationController::Set_active_text_draft_color(COLORREF color) {
+    if (!text_edit_ctrl_.has_value()) {
+        return false;
+    }
+    bool const changed = text_edit_ctrl_->Set_base_color(color);
+    // Sync creation default only when typing a new text draft (re-edits are strictly
+    // scoped to the edited annotation).
+    if (!editing_annotation_id_.has_value()) {
+        (void)Set_brush_annotation_color(color);
+    }
+    return changed;
+}
+
+bool AnnotationController::Set_active_text_draft_font(TextFontChoice choice) {
+    if (!text_edit_ctrl_.has_value()) {
+        return false;
+    }
+    TextFontChoice const normalized = Normalize_text_font_choice(choice);
+    bool const changed = text_edit_ctrl_->Set_base_font(normalized, {});
+    if (!editing_annotation_id_.has_value()) {
+        Set_text_current_font(normalized);
+    }
+    return changed;
+}
+
+bool AnnotationController::Set_active_text_draft_font_family(
+    std::wstring_view font_family) {
+    if (!text_edit_ctrl_.has_value() || font_family.empty()) {
+        return false;
+    }
+    TextFontChoice const choice = text_edit_ctrl_->Base_style().font_choice;
+    bool const changed = text_edit_ctrl_->Set_base_font(choice, font_family);
+    if (!editing_annotation_id_.has_value()) {
+        Set_text_current_font_family(font_family);
+    }
+    return changed;
+}
+
+std::optional<int32_t>
+AnnotationController::Adjust_active_text_draft_size(int32_t delta_steps) {
+    if (!text_edit_ctrl_.has_value() || delta_steps == 0) {
+        return std::nullopt;
+    }
+    int32_t const current_step =
+        Text_size_step_from_point_size(text_edit_ctrl_->Base_style().point_size);
+    int32_t const next_step = Clamp_tool_size_step(current_step + delta_steps);
+    int32_t const next_pt = Text_point_size_from_step(next_step);
+    if (!text_edit_ctrl_->Set_base_point_size(next_pt)) {
+        return std::nullopt;
+    }
+    if (!editing_annotation_id_.has_value()) {
+        (void)Set_tool_size_step(AnnotationToolId::Text, next_step);
+    }
+    return next_pt;
+}
+
+bool AnnotationController::Toggle_active_text_draft_style(TextStyleToggle which) {
+    if (!text_edit_ctrl_.has_value()) {
+        return false;
+    }
+    text_edit_ctrl_->Toggle_style(which);
+    return true;
 }
 
 bool AnnotationController::Straighten_highlighter_stroke() noexcept {
@@ -1016,10 +1387,137 @@ bool AnnotationController::Delete_selected_annotation(UndoStack &undo_stack) {
     }
     Push_annotation_commands(undo_stack, std::move(primary_commands),
                              std::move(reactive_commands), "Delete annotations");
+    active_style_coalesce_id_ = 0;
+    return true;
+}
+
+bool AnnotationController::Can_edit_selected_annotation() const noexcept {
+    if (active_tool_.has_value() || Has_active_gesture() ||
+        document_.selected_annotation_ids.size() != 1) {
+        return false;
+    }
+    Annotation const *const selected = Selected_annotation();
+    return selected != nullptr && Annotation_is_style_editable(*selected);
+}
+
+std::optional<int32_t>
+AnnotationController::Selected_annotation_size_step() const noexcept {
+    if (!Can_edit_selected_annotation()) {
+        return std::nullopt;
+    }
+    Annotation const *const selected = Selected_annotation();
+    return selected != nullptr ? Annotation_size_step(*selected) : std::nullopt;
+}
+
+void AnnotationController::Break_style_edit_coalescing() noexcept {
+    active_style_coalesce_id_ = 0;
+}
+
+bool AnnotationController::Apply_style_mutation_to_annotations(
+    UndoStack &undo_stack, std::span<const uint64_t> target_ids,
+    SelectedAnnotationStyleMutation const &mutation) {
+    GREENFLAME_PROFILE_FUNCTION();
+
+    obfuscate_rebuild_failed_ = false;
+    if (active_tool_.has_value() || Has_active_gesture() || target_ids.empty()) {
+        return false;
+    }
+
+    std::vector<size_t> target_indices = {};
+    target_indices.reserve(target_ids.size());
+    for (size_t index = 0; index < document_.annotations.size(); ++index) {
+        Annotation const &entry = document_.annotations[index];
+        if (!Annotation_is_style_editable(entry)) {
+            continue;
+        }
+        if (Selection_contains_annotation_id(target_ids, entry.id)) {
+            target_indices.push_back(index);
+        }
+    }
+    if (target_indices.empty()) {
+        return false;
+    }
+
+    std::vector<Annotation> after_annotations = document_.annotations;
+    std::vector<size_t> changed_primary_indices = {};
+    changed_primary_indices.reserve(target_indices.size());
+    for (size_t const index : target_indices) {
+        Annotation candidate = document_.annotations[index];
+        if (Apply_style_mutation_to_annotation(candidate, mutation,
+                                               text_layout_engine_) &&
+            candidate != document_.annotations[index]) {
+            after_annotations[index] = std::move(candidate);
+            changed_primary_indices.push_back(index);
+        }
+    }
+    if (changed_primary_indices.empty()) {
+        return false;
+    }
+
+    std::vector<AnnotationUpdateEntry> reactive_updates = {};
+    bool const has_obfuscates =
+        std::ranges::any_of(after_annotations, [](Annotation const &entry) {
+            return Is_obfuscate_annotation(entry);
+        });
+    if (has_obfuscates) {
+        std::vector<size_t> const rebuild_indices =
+            Obfuscates_to_rebuild(document_.annotations, after_annotations,
+                                  /*changed_obfuscates_are_stale=*/true);
+        for (size_t const rebuild_index : rebuild_indices) {
+            std::optional<Annotation> const rebuilt = Rebuild_obfuscate_annotation(
+                after_annotations, rebuild_index, after_annotations[rebuild_index]);
+            if (!rebuilt.has_value()) {
+                obfuscate_rebuild_failed_ = true;
+                return false;
+            }
+            after_annotations[rebuild_index] = *rebuilt;
+            bool const is_primary =
+                std::ranges::find(changed_primary_indices, rebuild_index) !=
+                changed_primary_indices.end();
+            if (!is_primary && document_.annotations[rebuild_index] != *rebuilt) {
+                reactive_updates.push_back(AnnotationUpdateEntry{
+                    .index = rebuild_index,
+                    .before = document_.annotations[rebuild_index],
+                    .after = *rebuilt,
+                });
+            }
+        }
+    }
+
+    std::vector<AnnotationUpdateEntry> primary_updates = {};
+    primary_updates.reserve(changed_primary_indices.size());
+    for (size_t const index : changed_primary_indices) {
+        primary_updates.push_back(AnnotationUpdateEntry{
+            .index = index,
+            .before = document_.annotations[index],
+            .after = after_annotations[index],
+        });
+    }
+
+    uint64_t coalesce_id = 0;
+    if (mutation.coalesce_undo) {
+        if (active_style_coalesce_id_ == 0) {
+            active_style_coalesce_id_ = next_style_coalesce_id_++;
+        }
+        coalesce_id = active_style_coalesce_id_;
+    } else {
+        active_style_coalesce_id_ = 0;
+    }
+
+    AnnotationSelection const selection = document_.selected_annotation_ids;
+    auto command = std::make_unique<EditAnnotationsCommand>(
+        this, std::move(primary_updates), std::move(reactive_updates), selection,
+        selection, mutation.description, coalesce_id);
+    if (coalesce_id != 0) {
+        undo_stack.Push_coalescable(std::move(command));
+    } else {
+        undo_stack.Push(std::move(command));
+    }
     return true;
 }
 
 void AnnotationController::Clear_annotations() noexcept {
+    active_style_coalesce_id_ = 0;
     document_.annotations.clear();
     document_.selected_annotation_ids.clear();
     active_edit_interaction_.reset();
@@ -1061,6 +1559,7 @@ bool AnnotationController::Set_selected_annotations(
     if (document_.selected_annotation_ids == selection) {
         return false;
     }
+    active_style_coalesce_id_ = 0;
     document_.selected_annotation_ids = std::move(selection);
     return true;
 }
@@ -1178,6 +1677,7 @@ AnnotationController::Build_bubble_annotation(PointPx cursor) const {
     bubble.diameter_px = bubble_size_step_ + kBubbleDiameterStepOffsetPx;
     bubble.color = freehand_style_.color;
     bubble.font_choice = Normalize_text_font_choice(bubble_current_font_);
+    bubble.font_family = bubble_current_font_family_;
     bubble.counter_value = bubble_counter_;
     text_layout_engine_->Rasterize_bubble(bubble);
 
@@ -1251,6 +1751,7 @@ bool AnnotationController::Begin_annotation_edit(AnnotationEditTarget target,
         AnnotationSelection const selection = {target.annotation_id};
         document_.selected_annotation_ids = Normalized_selection(selection);
     }
+    active_style_coalesce_id_ = 0;
     active_edit_interaction_ = std::move(interaction);
     return true;
 }

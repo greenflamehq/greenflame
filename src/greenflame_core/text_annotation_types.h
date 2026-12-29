@@ -53,6 +53,28 @@ inline constexpr int32_t kMaxToolSizeStep =
                                                 kMinToolSizeStep)];
 }
 
+[[nodiscard]] constexpr int32_t
+Text_size_step_from_point_size(int32_t point_size) noexcept {
+    if (point_size <= kTextSizePtTable.front()) {
+        return kMinToolSizeStep;
+    }
+    if (point_size >= kTextSizePtTable.back()) {
+        return kMaxToolSizeStep;
+    }
+    int32_t best_step = kMinToolSizeStep;
+    int32_t best_distance = std::numeric_limits<int32_t>::max();
+    for (size_t index = 0; index < kTextSizePtTable.size(); ++index) {
+        int32_t const table_pt = kTextSizePtTable[index];
+        int32_t const distance =
+            table_pt >= point_size ? (table_pt - point_size) : (point_size - table_pt);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best_step = static_cast<int32_t>(index) + kMinToolSizeStep;
+        }
+    }
+    return best_step;
+}
+
 struct TextStyleFlags final {
     bool bold = false;
     bool italic = false;

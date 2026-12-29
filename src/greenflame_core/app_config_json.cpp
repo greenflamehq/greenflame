@@ -1,8 +1,8 @@
 #include "greenflame_core/app_config_json.h"
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/annotation_types.h"
 #include "greenflame_core/freehand_smoothing.h"
 #include "greenflame_core/save_image_policy.h"
-#include "greenflame_core/selection_wheel.h"
 #include "greenflame_core/text_annotation_types.h"
 
 namespace greenflame::core {
@@ -44,13 +44,15 @@ constexpr std::array<std::string_view, 2> kFreehandToolKeys = {
     {"size", "smoothing_mode"}};
 constexpr std::array<std::string_view, 3> kLineToolKeys = {
     {"size", "arrow_start", "arrow_end"}};
+constexpr std::array<std::string_view, 2> kShapeToolKeys = {{"size", "filled"}};
 constexpr std::array<std::string_view, 1> kSizeOnlyKeys = {{"size"}};
 constexpr std::array<std::string_view, 7> kHighlighterKeys = {
     {"size", "colors", "current_color", "opacity_percent", "pause_straighten_ms",
      "pause_straighten_deadzone_px", "smoothing_mode"}};
-constexpr std::array<std::string_view, 3> kTextAnnotationToolKeys = {
-    {"size", "current_font", "spell_check_languages"}};
-constexpr std::array<std::string_view, 2> kBubbleToolKeys = {{"size", "current_font"}};
+constexpr std::array<std::string_view, 4> kTextAnnotationToolKeys = {
+    {"size", "current_font", "font_family", "spell_check_languages"}};
+constexpr std::array<std::string_view, 3> kBubbleToolKeys = {
+    {"size", "current_font", "font_family"}};
 constexpr std::array<std::string_view, 8> kSaveKeys = {
     {"default_save_dir", "last_save_as_dir", "default_save_format", "padding_color",
      "filename_pattern_region", "filename_pattern_desktop", "filename_pattern_monitor",
@@ -932,6 +934,20 @@ void Apply_size_only_object(yyjson_val *object, std::wstring_view path, int32_t 
                            ctx);
 }
 
+void Apply_shape_tool_object(yyjson_val *object, std::wstring_view path,
+                             int32_t &size_target, bool &filled_target,
+                             ParseContext &ctx) {
+    if (!yyjson_is_obj(object)) {
+        ctx.Report_schema_error(path, L"Must be an object.");
+        return;
+    }
+
+    Report_unknown_keys(object, kShapeToolKeys, path, ctx);
+    Apply_integer_property(object, "size", path, kMinToolSize, kMaxToolSize,
+                           size_target, ctx);
+    Apply_bool_property(object, "filled", path, filled_target, ctx);
+}
+
 void Apply_obfuscate_object(yyjson_val *object, ParseContext &ctx) {
     constexpr std::wstring_view path = L"tools.obfuscate";
 
@@ -975,9 +991,14 @@ void Apply_ui_object(yyjson_val *object, ParseContext &ctx) {
                         ctx.result.config.show_selection_size_side_labels, ctx);
     Apply_bool_property(object, "show_selection_size_center_label", path,
                         ctx.result.config.show_selection_size_center_label, ctx);
-    Apply_integer_property(object, "tool_size_overlay_duration_ms", path, 0,
-                           std::numeric_limits<int32_t>::max(),
-                           ctx.result.config.tool_size_overlay_duration_ms, ctx);
+    // Legacy key accepted silently for backwards compatibility with older configs.
+    if (yyjson_val *const legacy_duration =
+            Get_json_member(object, "tool_size_overlay_duration_ms")) {
+        int32_t ignored = 0;
+        Apply_integer_property(object, "tool_size_overlay_duration_ms", path, 0,
+                               std::numeric_limits<int32_t>::max(), ignored, ctx);
+        (void)legacy_duration;
+    }
     Apply_bool_property(object, "overlay_window_per_monitor", path,
                         ctx.result.config.overlay_window_per_monitor, ctx);
 }
@@ -1035,6 +1056,7 @@ void Apply_highlighter_object(yyjson_val *object, ParseContext &ctx) {
 void Apply_text_tool_object(yyjson_val *object, std::wstring_view path,
                             std::span<const std::string_view> allowed_keys,
                             int32_t &size_target, TextFontChoice &font_target,
+                            std::wstring &font_family_target,
                             std::vector<std::wstring> *spell_check_languages,
                             ParseContext &ctx) {
     constexpr size_t max_spell_check_language_chars = 64;
@@ -1049,6 +1071,9 @@ void Apply_text_tool_object(yyjson_val *object, std::wstring_view path,
     Apply_integer_property(object, "size", path, kMinToolSize, kMaxToolSize,
                            size_target, ctx);
     Apply_font_choice_property(object, "current_font", path, font_target, ctx);
+    Apply_non_empty_string_property(object, "font_family", path,
+                                    kMaxTextFontFamilyChars, font_family_target, true,
+                                    ctx);
     yyjson_val *const arr = spell_check_languages != nullptr
                                 ? Get_json_member(object, "spell_check_languages")
                                 : nullptr;
@@ -1176,11 +1201,13 @@ void Apply_tools_object(yyjson_val *object, ParseContext &ctx) {
         }
     }
     if (yyjson_val *const rect = Get_json_member(object, "rect")) {
-        Apply_size_only_object(rect, L"tools.rect", ctx.result.config.rect_size, ctx);
+        Apply_shape_tool_object(rect, L"tools.rect", ctx.result.config.rect_size,
+                                ctx.result.config.rect_filled, ctx);
     }
     if (yyjson_val *const ellipse = Get_json_member(object, "ellipse")) {
-        Apply_size_only_object(ellipse, L"tools.ellipse",
-                               ctx.result.config.ellipse_size, ctx);
+        Apply_shape_tool_object(ellipse, L"tools.ellipse",
+                                ctx.result.config.ellipse_size,
+                                ctx.result.config.ellipse_filled, ctx);
     }
 
     Apply_color_map_property(object, "colors", path,
@@ -1195,15 +1222,16 @@ void Apply_tools_object(yyjson_val *object, ParseContext &ctx) {
         Apply_highlighter_object(highlighter, ctx);
     }
     if (yyjson_val *const text = Get_json_member(object, "text")) {
-        Apply_text_tool_object(text, L"tools.text", kTextAnnotationToolKeys,
-                               ctx.result.config.text_size,
-                               ctx.result.config.text_current_font,
-                               &ctx.result.config.spell_check_languages, ctx);
+        Apply_text_tool_object(
+            text, L"tools.text", kTextAnnotationToolKeys, ctx.result.config.text_size,
+            ctx.result.config.text_current_font, ctx.result.config.text_font_family,
+            &ctx.result.config.spell_check_languages, ctx);
     }
     if (yyjson_val *const bubble = Get_json_member(object, "bubble")) {
         Apply_text_tool_object(bubble, L"tools.bubble", kBubbleToolKeys,
                                ctx.result.config.bubble_size,
-                               ctx.result.config.bubble_current_font, nullptr, ctx);
+                               ctx.result.config.bubble_current_font,
+                               ctx.result.config.bubble_font_family, nullptr, ctx);
     }
     if (yyjson_val *const obfuscate = Get_json_member(object, "obfuscate")) {
         Apply_obfuscate_object(obfuscate, ctx);
@@ -1393,8 +1421,6 @@ std::string Serialize_app_config_json(AppConfig const &config) {
 
     if (!config.show_balloons || !config.show_selection_size_side_labels ||
         !config.show_selection_size_center_label ||
-        config.tool_size_overlay_duration_ms !=
-            defaults.tool_size_overlay_duration_ms ||
         config.overlay_window_per_monitor != defaults.overlay_window_per_monitor) {
         if (yyjson_mut_val *const ui = Add_mut_object(doc.get(), root, "ui")) {
             if (!config.show_balloons) {
@@ -1407,12 +1433,6 @@ std::string Serialize_app_config_json(AppConfig const &config) {
             if (!config.show_selection_size_center_label) {
                 (void)yyjson_mut_obj_add_bool(
                     doc.get(), ui, "show_selection_size_center_label", false);
-            }
-            if (config.tool_size_overlay_duration_ms !=
-                defaults.tool_size_overlay_duration_ms) {
-                (void)yyjson_mut_obj_add_int(doc.get(), ui,
-                                             "tool_size_overlay_duration_ms",
-                                             config.tool_size_overlay_duration_ms);
             }
             if (config.overlay_window_per_monitor !=
                 defaults.overlay_window_per_monitor) {
@@ -1430,7 +1450,9 @@ std::string Serialize_app_config_json(AppConfig const &config) {
         config.line_arrow_start != defaults.line_arrow_start ||
         config.line_arrow_end != defaults.line_arrow_end ||
         config.rect_size != defaults.rect_size ||
+        config.rect_filled != defaults.rect_filled ||
         config.ellipse_size != defaults.ellipse_size ||
+        config.ellipse_filled != defaults.ellipse_filled ||
         config.highlighter_size != defaults.highlighter_size ||
         config.bubble_size != defaults.bubble_size ||
         config.obfuscate_block_size != defaults.obfuscate_block_size ||
@@ -1452,7 +1474,9 @@ std::string Serialize_app_config_json(AppConfig const &config) {
             defaults.highlighter_pause_straighten_deadzone_px ||
         config.highlighter_colors != defaults.highlighter_colors ||
         config.text_current_font != defaults.text_current_font ||
+        config.text_font_family != defaults.text_font_family ||
         config.bubble_current_font != defaults.bubble_current_font ||
+        config.bubble_font_family != defaults.bubble_font_family ||
         config.text_font_sans != defaults.text_font_sans ||
         config.text_font_serif != defaults.text_font_serif ||
         config.text_font_mono != defaults.text_font_mono ||
@@ -1495,18 +1519,32 @@ std::string Serialize_app_config_json(AppConfig const &config) {
                     }
                 }
             }
-            if (config.rect_size != defaults.rect_size) {
+            if (config.rect_size != defaults.rect_size ||
+                config.rect_filled != defaults.rect_filled) {
                 if (yyjson_mut_val *const rect =
                         Add_mut_object(doc.get(), tools, "rect")) {
-                    (void)yyjson_mut_obj_add_int(doc.get(), rect, "size",
-                                                 config.rect_size);
+                    if (config.rect_size != defaults.rect_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), rect, "size",
+                                                     config.rect_size);
+                    }
+                    if (config.rect_filled != defaults.rect_filled) {
+                        (void)yyjson_mut_obj_add_bool(doc.get(), rect, "filled",
+                                                      config.rect_filled);
+                    }
                 }
             }
-            if (config.ellipse_size != defaults.ellipse_size) {
+            if (config.ellipse_size != defaults.ellipse_size ||
+                config.ellipse_filled != defaults.ellipse_filled) {
                 if (yyjson_mut_val *const ellipse =
                         Add_mut_object(doc.get(), tools, "ellipse")) {
-                    (void)yyjson_mut_obj_add_int(doc.get(), ellipse, "size",
-                                                 config.ellipse_size);
+                    if (config.ellipse_size != defaults.ellipse_size) {
+                        (void)yyjson_mut_obj_add_int(doc.get(), ellipse, "size",
+                                                     config.ellipse_size);
+                    }
+                    if (config.ellipse_filled != defaults.ellipse_filled) {
+                        (void)yyjson_mut_obj_add_bool(doc.get(), ellipse, "filled",
+                                                      config.ellipse_filled);
+                    }
                 }
             }
             if (config.annotation_colors != defaults.annotation_colors) {
@@ -1615,6 +1653,7 @@ std::string Serialize_app_config_json(AppConfig const &config) {
             }
             if (config.text_size != defaults.text_size ||
                 config.text_current_font != defaults.text_current_font ||
+                config.text_font_family != defaults.text_font_family ||
                 !config.spell_check_languages.empty()) {
                 if (yyjson_mut_val *const text =
                         Add_mut_object(doc.get(), tools, "text")) {
@@ -1626,6 +1665,10 @@ std::string Serialize_app_config_json(AppConfig const &config) {
                         Add_mut_string(
                             doc.get(), text, "current_font",
                             Text_font_choice_token(config.text_current_font));
+                    }
+                    if (!config.text_font_family.empty()) {
+                        Add_mut_string(doc.get(), text, "font_family",
+                                       To_utf8(config.text_font_family));
                     }
                     if (!config.spell_check_languages.empty()) {
                         yyjson_mut_val *const langs = yyjson_mut_arr(doc.get());
@@ -1643,7 +1686,8 @@ std::string Serialize_app_config_json(AppConfig const &config) {
                 }
             }
             if (config.bubble_size != defaults.bubble_size ||
-                config.bubble_current_font != defaults.bubble_current_font) {
+                config.bubble_current_font != defaults.bubble_current_font ||
+                config.bubble_font_family != defaults.bubble_font_family) {
                 if (yyjson_mut_val *const bubble =
                         Add_mut_object(doc.get(), tools, "bubble")) {
                     if (config.bubble_size != defaults.bubble_size) {
@@ -1654,6 +1698,10 @@ std::string Serialize_app_config_json(AppConfig const &config) {
                         Add_mut_string(
                             doc.get(), bubble, "current_font",
                             Text_font_choice_token(config.bubble_current_font));
+                    }
+                    if (!config.bubble_font_family.empty()) {
+                        Add_mut_string(doc.get(), bubble, "font_family",
+                                       To_utf8(config.bubble_font_family));
                     }
                 }
             }

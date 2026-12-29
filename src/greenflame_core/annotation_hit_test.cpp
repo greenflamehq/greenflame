@@ -972,6 +972,128 @@ std::optional<size_t> Hit_test_line_control_point_handles(LineAnnotation const &
     return best_index;
 }
 
+LineArrowCapGeometry Compute_line_arrow_cap(LineAnnotation const &line,
+                                            AnnotationLineEndpoint endpoint,
+                                            RectPx clamp_bounds) {
+    float const chord_dx = static_cast<float>(line.end.x - line.start.x);
+    float const chord_dy = static_cast<float>(line.end.y - line.start.y);
+    float const chord_len = std::sqrt(chord_dx * chord_dx + chord_dy * chord_dy);
+    float const chord_ux = (chord_len > kFloatEpsilon) ? (chord_dx / chord_len) : 1.0F;
+    float const chord_uy = (chord_len > kFloatEpsilon) ? (chord_dy / chord_len) : 0.0F;
+    float dir_x = (endpoint == AnnotationLineEndpoint::Start) ? -chord_ux : chord_ux;
+    float dir_y = (endpoint == AnnotationLineEndpoint::Start) ? -chord_uy : chord_uy;
+
+    if (!line.control_points.empty()) {
+        LineSplineGeometry const geom = Build_line_spline_geometry(line);
+        if (!geom.cubic_segments.empty()) {
+            auto const try_outward = [&](SplinePointF origin,
+                                         SplinePointF interior) noexcept {
+                float const vx = origin.x - interior.x;
+                float const vy = origin.y - interior.y;
+                float const vlen = std::hypot(vx, vy);
+                if (vlen > kFloatEpsilon) {
+                    dir_x = vx / vlen;
+                    dir_y = vy / vlen;
+                    return true;
+                }
+                return false;
+            };
+            if (endpoint == AnnotationLineEndpoint::Start) {
+                CubicBezierSegment const &seg = geom.cubic_segments.front();
+                if (!try_outward(seg.p0, seg.c1) && !try_outward(seg.p0, seg.c2)) {
+                    (void)try_outward(seg.p0, seg.p3);
+                }
+            } else {
+                CubicBezierSegment const &seg = geom.cubic_segments.back();
+                if (!try_outward(seg.p3, seg.c2) && !try_outward(seg.p3, seg.c1)) {
+                    (void)try_outward(seg.p3, seg.p0);
+                }
+            }
+        }
+    }
+
+    PointPx const anchor =
+        (endpoint == AnnotationLineEndpoint::Start) ? line.start : line.end;
+
+    auto const round_offset = [](PointPx base, float ox, float oy,
+                                 float dist) noexcept -> PointPx {
+        return PointPx{
+            base.x + static_cast<int32_t>(std::lround(ox * dist)),
+            base.y + static_cast<int32_t>(std::lround(oy * dist)),
+        };
+    };
+
+    float const offset = static_cast<float>(kLineArrowCapOffsetPx);
+    PointPx center = round_offset(anchor, dir_x, dir_y, offset);
+
+    RectPx const norm_bounds = clamp_bounds.Normalized();
+    if (!norm_bounds.Is_empty()) {
+        int32_t const radius = (kLineArrowCapDiameterPx / 2) + 1;
+        auto const fits_inside = [&](PointPx pt) noexcept {
+            return pt.x - radius >= norm_bounds.left &&
+                   pt.x + radius <= norm_bounds.right &&
+                   pt.y - radius >= norm_bounds.top &&
+                   pt.y + radius <= norm_bounds.bottom;
+        };
+        if (!fits_inside(center)) {
+            float const perp_x = -dir_y;
+            float const perp_y = dir_x;
+            PointPx const perp_a = round_offset(anchor, perp_x, perp_y, offset);
+            PointPx const perp_b = round_offset(anchor, -perp_x, -perp_y, offset);
+            if (fits_inside(perp_a)) {
+                center = perp_a;
+            } else if (fits_inside(perp_b)) {
+                center = perp_b;
+            } else {
+                int32_t const min_x = norm_bounds.left + radius;
+                int32_t const max_x = norm_bounds.right - radius;
+                int32_t const min_y = norm_bounds.top + radius;
+                int32_t const max_y = norm_bounds.bottom - radius;
+                if (min_x <= max_x) {
+                    center.x = std::clamp(center.x, min_x, max_x);
+                }
+                if (min_y <= max_y) {
+                    center.y = std::clamp(center.y, min_y, max_y);
+                }
+            }
+        }
+    }
+
+    return LineArrowCapGeometry{
+        .center = center,
+        .dir_x = dir_x,
+        .dir_y = dir_y,
+        .has_arrow = (endpoint == AnnotationLineEndpoint::Start) ? line.arrow_start
+                                                                 : line.arrow_end,
+    };
+}
+
+std::optional<AnnotationLineEndpoint>
+Hit_test_line_arrow_caps(LineAnnotation const &line, PointPx cursor,
+                         RectPx clamp_bounds) {
+    LineArrowCapGeometry const start_cap =
+        Compute_line_arrow_cap(line, AnnotationLineEndpoint::Start, clamp_bounds);
+    LineArrowCapGeometry const end_cap =
+        Compute_line_arrow_cap(line, AnnotationLineEndpoint::End, clamp_bounds);
+    int64_t const max_dist_sq = static_cast<int64_t>(kLineArrowCapHitRadiusPx) *
+                                static_cast<int64_t>(kLineArrowCapHitRadiusPx);
+    int64_t const start_dist_sq = Distance_sq(cursor, start_cap.center);
+    int64_t const end_dist_sq = Distance_sq(cursor, end_cap.center);
+    bool const hit_start = start_dist_sq <= max_dist_sq;
+    bool const hit_end = end_dist_sq <= max_dist_sq;
+    if (hit_start && hit_end) {
+        return start_dist_sq <= end_dist_sq ? AnnotationLineEndpoint::Start
+                                            : AnnotationLineEndpoint::End;
+    }
+    if (hit_start) {
+        return AnnotationLineEndpoint::Start;
+    }
+    if (hit_end) {
+        return AnnotationLineEndpoint::End;
+    }
+    return std::nullopt;
+}
+
 RectPx Rectangle_outer_bounds_from_corners(PointPx a, PointPx b) noexcept {
     int32_t const left = std::min(a.x, b.x);
     int32_t const top = std::min(a.y, b.y);
