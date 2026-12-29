@@ -9,6 +9,7 @@ enum class AnnotationEditTargetKind : uint8_t {
     SelectionBody,
     LineStartHandle,
     LineEndHandle,
+    LineControlPointHandle,
     FreehandStrokeStartHandle,
     FreehandStrokeEndHandle,
     RectangleTopLeftHandle,
@@ -24,6 +25,7 @@ enum class AnnotationEditTargetKind : uint8_t {
 struct AnnotationEditTarget final {
     uint64_t annotation_id = 0;
     AnnotationEditTargetKind kind = AnnotationEditTargetKind::Body;
+    size_t control_point_index = 0;
 
     constexpr bool operator==(AnnotationEditTarget const &) const noexcept = default;
 };
@@ -31,6 +33,7 @@ struct AnnotationEditTarget final {
 enum class AnnotationEditHandleKind : uint8_t {
     LineStart,
     LineEnd,
+    LineControlPoint,
     FreehandStrokeStart,
     FreehandStrokeEnd,
     RectangleTopLeft,
@@ -117,6 +120,10 @@ class IAnnotationEditInteraction {
     Active_handle() const noexcept {
         return std::nullopt;
     }
+    [[nodiscard]] virtual std::optional<size_t>
+    Active_control_point_index() const noexcept {
+        return std::nullopt;
+    }
     [[nodiscard]] virtual std::span<const AnnotationEditPreview>
     Previews() const noexcept {
         return {};
@@ -146,6 +153,12 @@ Hit_test_annotation_edit_target(Annotation const *selected_annotation,
 [[nodiscard]] std::unique_ptr<IAnnotationEditInteraction>
 Create_annotation_edit_interaction(AnnotationEditTarget target, size_t index,
                                    Annotation annotation_before, PointPx cursor);
+[[nodiscard]] std::unique_ptr<IAnnotationEditInteraction>
+Create_line_control_point_insert_edit_interaction(size_t index,
+                                                  Annotation annotation_before,
+                                                  size_t insert_index,
+                                                  PointPx initial_point,
+                                                  PointPx press_cursor);
 [[nodiscard]] std::unique_ptr<IAnnotationEditInteraction>
 Create_selection_move_edit_interaction(std::span<const Annotation> annotations,
                                        std::span<const uint64_t> selection_ids,

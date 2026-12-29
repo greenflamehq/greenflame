@@ -1676,6 +1676,65 @@ void Draw_endpoint_handle(ID2D1RenderTarget *rt, D2DOverlayResources &res,
     Draw_square_outline_d2d(rt, res, square(body - halo * 2), RGB(255, 255, 255));
 }
 
+void Draw_spline_control_point_handle(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                                      core::PointPx center, bool highlighted) {
+    constexpr float normal_outer_radius_px = 5.5f;
+    constexpr float active_outer_radius_px = 6.5f;
+    constexpr float normal_body_radius_px = 4.3f;
+    constexpr float active_body_radius_px = 5.0f;
+    constexpr float normal_halo_stroke_px = 1.25f;
+    constexpr float active_halo_stroke_px = 1.5f;
+    constexpr float ring_stroke_px = 1.5f;
+
+    D2D1_POINT_2F const c = Pt(center);
+    float const outer_r = highlighted ? active_outer_radius_px : normal_outer_radius_px;
+    float const body_r = highlighted ? active_body_radius_px : normal_body_radius_px;
+    float const halo_stroke =
+        highlighted ? active_halo_stroke_px : normal_halo_stroke_px;
+
+    res.solid_brush->SetColor(D2D1::ColorF(D2D1::ColorF::White));
+    rt->DrawEllipse(D2D1::Ellipse(c, outer_r, outer_r), res.solid_brush.Get(),
+                    halo_stroke);
+
+    res.solid_brush->SetColor(highlighted ? kBrandGreen : kBrandPaper);
+    rt->FillEllipse(D2D1::Ellipse(c, body_r, body_r), res.solid_brush.Get());
+
+    res.solid_brush->SetColor(kBrandInk);
+    rt->DrawEllipse(D2D1::Ellipse(c, body_r, body_r), res.solid_brush.Get(),
+                    ring_stroke_px);
+}
+
+void Draw_spline_rail_preview(ID2D1RenderTarget *rt, D2DOverlayResources &res,
+                              core::PointPx center) {
+    constexpr float glow_radius_px = 10.0f;
+    constexpr float glow_alpha = 0.24f;
+    constexpr float badge_radius_px = 5.5f;
+    constexpr float badge_stroke_px = 1.4f;
+    constexpr float plus_arm_px = 2.5f;
+    constexpr float plus_stroke_px = 1.3f;
+
+    D2D1_POINT_2F const c = Pt(center);
+    D2D1_COLOR_F glow = kBrandGreen;
+    glow.a = glow_alpha;
+    res.solid_brush->SetColor(glow);
+    rt->FillEllipse(D2D1::Ellipse(c, glow_radius_px, glow_radius_px),
+                    res.solid_brush.Get());
+
+    res.solid_brush->SetColor(kBrandGreen);
+    rt->FillEllipse(D2D1::Ellipse(c, badge_radius_px, badge_radius_px),
+                    res.solid_brush.Get());
+
+    res.solid_brush->SetColor(kBrandInk);
+    rt->DrawEllipse(D2D1::Ellipse(c, badge_radius_px, badge_radius_px),
+                    res.solid_brush.Get(), badge_stroke_px);
+    rt->DrawLine(D2D1::Point2F(c.x - plus_arm_px, c.y),
+                 D2D1::Point2F(c.x + plus_arm_px, c.y), res.solid_brush.Get(),
+                 plus_stroke_px, res.round_cap_style.Get());
+    rt->DrawLine(D2D1::Point2F(c.x, c.y - plus_arm_px),
+                 D2D1::Point2F(c.x, c.y + plus_arm_px), res.solid_brush.Get(),
+                 plus_stroke_px, res.round_cap_style.Get());
+}
+
 void Fill_horizontal_marquee_run(ID2D1RenderTarget *rt, D2DOverlayResources &res,
                                  int32_t start_x, int32_t end_x, int32_t y,
                                  SelectedAnnotationMarqueeColor color) {
@@ -1851,8 +1910,9 @@ void Draw_selected_annotation_marquee(ID2D1RenderTarget *rt, D2DOverlayResources
                                true);
 }
 
-void Draw_annotation_handles(ID2D1RenderTarget *rt, D2DOverlayResources &res,
-                             core::Annotation const *ann) {
+void Draw_annotation_handles(
+    ID2D1RenderTarget *rt, D2DOverlayResources &res, core::Annotation const *ann,
+    std::optional<size_t> highlighted_line_control_point_index) {
     if (!ann) {
         return;
     }
@@ -1862,6 +1922,12 @@ void Draw_annotation_handles(ID2D1RenderTarget *rt, D2DOverlayResources &res,
             std::get_if<core::LineAnnotation>(&ann->data)) {
         Draw_endpoint_handle(rt, res, line->start);
         Draw_endpoint_handle(rt, res, line->end);
+        for (size_t i = 0; i < line->control_points.size(); ++i) {
+            Draw_spline_control_point_handle(
+                rt, res, line->control_points[i],
+                highlighted_line_control_point_index.has_value() &&
+                    *highlighted_line_control_point_index == i);
+        }
     } else if (core::FreehandStrokeAnnotation const *const fh =
                    std::get_if<core::FreehandStrokeAnnotation>(&ann->data);
                fh != nullptr &&
@@ -3816,7 +3882,11 @@ void Draw_live_layer(ID2D1RenderTarget *rt, D2DOverlayResources &res,
         Draw_selected_annotation_marquee(rt, res, input.selected_annotation_bounds,
                                          input.selected_annotation_marquee_phase_px);
         if (input.selected_annotation != nullptr) {
-            Draw_annotation_handles(rt, res, input.selected_annotation);
+            Draw_annotation_handles(rt, res, input.selected_annotation,
+                                    input.highlighted_line_control_point_index);
+        }
+        if (input.line_rail_preview_px.has_value()) {
+            Draw_spline_rail_preview(rt, res, *input.line_rail_preview_px);
         }
     }
 
@@ -5154,6 +5224,27 @@ Build_frame_snapshot(D2DOverlayResources const &res, D2DPaintInput const &input,
     snap.selected_annotation_bounds = input.selected_annotation_bounds;
     snap.selected_annotation_id =
         input.selected_annotation != nullptr ? input.selected_annotation->id : 0;
+    snap.highlighted_line_control_point_index =
+        input.highlighted_line_control_point_index;
+    snap.line_rail_preview_px = input.line_rail_preview_px;
+    if (input.selected_annotation != nullptr) {
+        if (core::LineAnnotation const *const line =
+                std::get_if<core::LineAnnotation>(&input.selected_annotation->data);
+            line != nullptr) {
+            constexpr uint64_t fnv_offset = 14695981039346656037ull;
+            constexpr uint64_t fnv_prime = 1099511628211ull;
+            uint64_t hash = fnv_offset;
+            hash ^= static_cast<uint64_t>(line->control_points.size());
+            hash *= fnv_prime;
+            for (core::PointPx const &pt : line->control_points) {
+                hash ^= static_cast<uint64_t>(static_cast<uint32_t>(pt.x));
+                hash *= fnv_prime;
+                hash ^= static_cast<uint64_t>(static_cast<uint32_t>(pt.y));
+                hash *= fnv_prime;
+            }
+            snap.selected_line_control_points_hash = hash;
+        }
+    }
     snap.marquee_phase_px = input.selected_annotation_marquee_phase_px;
     snap.brush_cursor_preview_width_px = input.brush_cursor_preview_width_px;
     snap.square_cursor_preview_width_px = input.square_cursor_preview_width_px;
@@ -5459,6 +5550,10 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
     // Selected annotation marquee + handles + marquee selection rect.
     if (prev.selected_annotation_bounds != cur.selected_annotation_bounds ||
         prev.selected_annotation_id != cur.selected_annotation_id ||
+        prev.selected_line_control_points_hash !=
+            cur.selected_line_control_points_hash ||
+        prev.highlighted_line_control_point_index !=
+            cur.highlighted_line_control_point_index ||
         (cur.selected_annotation_bounds.has_value() &&
          prev.marquee_phase_px != cur.marquee_phase_px)) {
         if (prev.selected_annotation_bounds.has_value()) {
@@ -5469,6 +5564,18 @@ Compute_dirty_targets(D2DOverlayResources const &res, FramePlan const &plan,
             mark_rect(Grow_rect_px(*cur.selected_annotation_bounds,
                                    core::kAnnotationHandleOuterSizePx));
         }
+    }
+    if (prev.line_rail_preview_px != cur.line_rail_preview_px) {
+        auto const mark_rail = [&](std::optional<core::PointPx> pt) {
+            if (!pt.has_value()) {
+                return;
+            }
+            int32_t const r = core::kSplineRailPreviewOuterRadiusPx + 2;
+            mark_rect(
+                core::RectPx::From_ltrb(pt->x - r, pt->y - r, pt->x + r, pt->y + r));
+        };
+        mark_rail(prev.line_rail_preview_px);
+        mark_rail(cur.line_rail_preview_px);
     }
     if (prev.annotation_selection_live_rect != cur.annotation_selection_live_rect ||
         (cur.annotation_selection_dragging &&

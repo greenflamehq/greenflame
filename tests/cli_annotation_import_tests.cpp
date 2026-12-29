@@ -1042,3 +1042,70 @@ TEST(cli_annotation_import, parse_uses_custom_annotation_color_when_active) {
     ASSERT_NE(line, nullptr);
     EXPECT_EQ(line->style.color, Make_colorref(0x3A, 0x7B, 0xD5));
 }
+
+TEST(cli_annotation_import, LineAndArrow_SupportOptionalControlPoints) {
+    constexpr int32_t origin_x = 100;
+    constexpr int32_t origin_y = 200;
+    constexpr int32_t cp1_x = 80;
+    constexpr int32_t cp1_y = 30;
+    constexpr int32_t cp2_x = 140;
+    constexpr int32_t cp2_y = 90;
+    AppConfig const config = Make_config();
+    CliAnnotationParseContext const context =
+        Make_context(config, RectPx::From_ltrb(origin_x, origin_y, 500, 500));
+    std::string const json = R"({
+        "annotations": [
+            {
+                "type": "line",
+                "start": {"x": 20, "y": 60},
+                "end": {"x": 200, "y": 60},
+                "control_points": [{"x": 80, "y": 30}, {"x": 140, "y": 90}],
+                "arrow_start": true,
+                "arrow_end": true
+            },
+            {
+                "type": "arrow",
+                "start": {"x": 10, "y": 10},
+                "end": {"x": 90, "y": 90},
+                "control_points": []
+            }
+        ]
+    })";
+
+    CliAnnotationParseResult const result = Parse_cli_annotations_json(json, context);
+    ASSERT_TRUE(result.ok) << result.error_message;
+    ASSERT_EQ(result.annotations.size(), 2u);
+
+    auto const *spline = std::get_if<LineAnnotation>(&result.annotations[0].data);
+    ASSERT_NE(spline, nullptr);
+    EXPECT_TRUE(spline->Is_spline());
+    EXPECT_TRUE(spline->arrow_start);
+    EXPECT_TRUE(spline->arrow_end);
+    ASSERT_EQ(spline->control_points.size(), 2u);
+    EXPECT_EQ(spline->control_points[0], (PointPx{origin_x + cp1_x, origin_y + cp1_y}));
+    EXPECT_EQ(spline->control_points[1], (PointPx{origin_x + cp2_x, origin_y + cp2_y}));
+
+    auto const *straight_arrow =
+        std::get_if<LineAnnotation>(&result.annotations[1].data);
+    ASSERT_NE(straight_arrow, nullptr);
+    EXPECT_FALSE(straight_arrow->Is_spline());
+    EXPECT_FALSE(straight_arrow->arrow_start);
+    EXPECT_TRUE(straight_arrow->arrow_end);
+}
+
+TEST(cli_annotation_import, Line_RejectsNonArrayControlPoints) {
+    AppConfig const config = Make_config();
+    CliAnnotationParseContext const context = Make_context(config);
+    std::string const json = R"({
+        "annotations": [
+            {
+                "type": "line",
+                "start": {"x": 10, "y": 10},
+                "end": {"x": 90, "y": 90},
+                "control_points": {"x": 50, "y": 20}
+            }
+        ]
+    })";
+
+    Expect_parse_error_contains(json, context, L"must be an array");
+}

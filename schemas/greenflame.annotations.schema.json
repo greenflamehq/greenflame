@@ -98,6 +98,10 @@
         "type": { "const": "line" },
         "start": { "$ref": "#/$defs/point" },
         "end": { "$ref": "#/$defs/point" },
+        "control_points": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/point" }
+        },
         "size": { "$ref": "#/$defs/size" },
         "color": { "$ref": "#/$defs/color" },
         "arrow_start": { "type": "boolean" },
@@ -112,6 +116,10 @@
         "type": { "const": "arrow" },
         "start": { "$ref": "#/$defs/point" },
         "end": { "$ref": "#/$defs/point" },
+        "control_points": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/point" }
+        },
         "size": { "$ref": "#/$defs/size" },
         "color": { "$ref": "#/$defs/color" }
       }

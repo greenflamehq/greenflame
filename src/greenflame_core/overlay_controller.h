@@ -99,6 +99,8 @@ class OverlayController final {
 
     // WM_LBUTTONDBLCLK
     [[nodiscard]] OverlayAction On_primary_double_press(PointPx cursor_client);
+    // WM_RBUTTONDOWN when no tool wheel is shown (removes hovered spline control point)
+    [[nodiscard]] OverlayAction On_secondary_press(PointPx cursor_client);
     // True when a double-click must act as a plain press: an annotation tool is armed
     // (and no text is being typed), so a fast second click starts a new stroke or
     // shape. Otherwise the double-click goes to On_primary_double_press.
@@ -221,6 +223,11 @@ class OverlayController final {
     [[nodiscard]] bool Has_active_annotation_edit() const noexcept;
     [[nodiscard]] std::optional<AnnotationEditHandleKind>
     Active_annotation_edit_handle() const noexcept;
+    [[nodiscard]] std::optional<PointPx> Line_rail_preview_point() const noexcept {
+        return line_rail_preview_px_;
+    }
+    [[nodiscard]] std::optional<size_t>
+    Highlighted_line_control_point_index() const noexcept;
     [[nodiscard]] std::vector<size_t> Active_obfuscate_preview_indices() const;
     // The annotations the active edit changes, with their state at the edit's start.
     [[nodiscard]] std::span<const AnnotationEditPreview>
@@ -281,11 +288,16 @@ class OverlayController final {
                                 RectPx virtual_desktop_bounds,
                                 std::optional<size_t> monitor_index, int32_t origin_x,
                                 int32_t origin_y);
+    void Clear_line_hover_state() noexcept;
+    void Update_line_hover_state(OverlayModifierState mods,
+                                 PointPx cursor_client) noexcept;
 
     OverlaySessionData state_;
     UndoStack undo_stack_;
     AnnotationController annotation_controller_;
     OverlayModifierState last_pointer_mods_ = {};
+    std::optional<PointPx> line_rail_preview_px_ = std::nullopt;
+    std::optional<size_t> hovered_line_control_point_index_ = std::nullopt;
     bool last_history_step_changed_annotations_ = false;
 };
 

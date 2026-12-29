@@ -1,6 +1,7 @@
 #include "greenflame/win/d2d_annotation_draw.h"
 
 #include "greenflame/win/d2d_draw_helpers.h"
+#include "greenflame_core/line_spline.h"
 #include "greenflame_core/profiling.h"
 
 namespace greenflame {
@@ -38,6 +39,61 @@ template <typename T>
     context.solid_brush->SetColor(Colorref_to_d2d(
         line.style.color, Alpha_from_opacity_percent(line.style.opacity_percent)));
     float const stroke_width = static_cast<float>(line.style.width_px);
+
+    if (line.Is_spline()) {
+        core::LineSplineGeometry const geom = core::Build_line_spline_geometry(line);
+        auto const to_d2d_pt = [](core::SplinePointF p) noexcept {
+            return D2D1::Point2F(p.x, p.y);
+        };
+        if (geom.has_shaft && !geom.shaft_segments.empty()) {
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> path;
+            if (FAILED(context.factory->CreatePathGeometry(path.GetAddressOf()))) {
+                return false;
+            }
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(path->Open(sink.GetAddressOf()))) {
+                return false;
+            }
+            sink->BeginFigure(to_d2d_pt(geom.shaft_segments.front().p0),
+                              D2D1_FIGURE_BEGIN_HOLLOW);
+            for (core::CubicBezierSegment const &seg : geom.shaft_segments) {
+                sink->AddBezier(D2D1::BezierSegment(
+                    to_d2d_pt(seg.c1), to_d2d_pt(seg.c2), to_d2d_pt(seg.p3)));
+            }
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            if (FAILED(sink->Close())) {
+                return false;
+            }
+            render_target->DrawGeometry(path.Get(), context.solid_brush, stroke_width,
+                                        context.flat_cap_style);
+        }
+        auto const fill_triangle = [&](core::SplineArrowTriangle const &tri) -> bool {
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> arrow;
+            if (FAILED(context.factory->CreatePathGeometry(arrow.GetAddressOf()))) {
+                return false;
+            }
+            Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+            if (FAILED(arrow->Open(sink.GetAddressOf()))) {
+                return false;
+            }
+            sink->BeginFigure(to_d2d_pt(tri.vertices[0]), D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(to_d2d_pt(tri.vertices[1]));
+            sink->AddLine(to_d2d_pt(tri.vertices[2]));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (FAILED(sink->Close())) {
+                return false;
+            }
+            render_target->FillGeometry(arrow.Get(), context.solid_brush);
+            return true;
+        };
+        if (geom.has_start_head && !fill_triangle(geom.start_head)) {
+            return false;
+        }
+        if (geom.has_end_head && !fill_triangle(geom.end_head)) {
+            return false;
+        }
+        return true;
+    }
 
     if (!line.Has_arrow_head()) {
         render_target->DrawLine(Pt(line.start), Pt(line.end), context.solid_brush,

@@ -686,3 +686,103 @@ TEST(annotation_edit_interaction,
     EXPECT_EQ(host.single_update_calls, 0u);
     EXPECT_EQ(host.batch_update_calls, 0u);
 }
+
+TEST(annotation_edit_interaction, LineControlPointHandle_HitTestUpdateCommitAndCancel) {
+    constexpr int32_t cp_x = 120;
+    constexpr int32_t cp_y = 30;
+    constexpr int32_t moved_x = 135;
+    constexpr int32_t moved_y = 18;
+
+    RecordingEditInteractionHost host;
+    Annotation spline{};
+    spline.id = 77;
+    spline.data = LineAnnotation{
+        .start = {40, 80},
+        .end = {200, 80},
+        .control_points = {{cp_x, cp_y}},
+        .style = StrokeStyle{.width_px = 4},
+        .arrow_start = false,
+        .arrow_end = true,
+    };
+    host.annotations.push_back(spline);
+
+    std::optional<AnnotationEditTarget> const target = Hit_test_annotation_edit_target(
+        &host.annotations[0], host.annotations, {cp_x, cp_y});
+    ASSERT_TRUE(target.has_value());
+    if (!target.has_value()) {
+        return;
+    }
+    EXPECT_EQ(target->annotation_id, 77u);
+    EXPECT_EQ(target->kind, AnnotationEditTargetKind::LineControlPointHandle);
+    EXPECT_EQ(target->control_point_index, 0u);
+
+    std::unique_ptr<IAnnotationEditInteraction> interaction =
+        Create_annotation_edit_interaction(*target, 0, spline, {cp_x, cp_y});
+    ASSERT_NE(interaction, nullptr);
+    EXPECT_EQ(interaction->Active_handle(),
+              std::optional<AnnotationEditHandleKind>{
+                  AnnotationEditHandleKind::LineControlPoint});
+    EXPECT_EQ(interaction->Active_control_point_index(), std::optional<size_t>{0u});
+
+    EXPECT_TRUE(interaction->Update(host, {moved_x, moved_y}));
+    EXPECT_EQ(std::get<LineAnnotation>(host.annotations[0].data).control_points[0],
+              (PointPx{moved_x, moved_y}));
+
+    std::optional<AnnotationEditCommandData> const cmd = interaction->Commit();
+    ASSERT_TRUE(cmd.has_value());
+    if (!cmd.has_value()) {
+        return;
+    }
+    EXPECT_EQ(cmd->description, "Edit spline control point");
+    EXPECT_EQ(std::get<LineAnnotation>(cmd->annotation_after.data).control_points[0],
+              (PointPx{moved_x, moved_y}));
+
+    EXPECT_TRUE(interaction->Cancel(host));
+    EXPECT_EQ(std::get<LineAnnotation>(host.annotations[0].data).control_points[0],
+              (PointPx{cp_x, cp_y}));
+}
+
+TEST(annotation_edit_interaction,
+     LineControlPointInsertInteraction_InsertsDragsCommitsAndCancels) {
+    constexpr int32_t initial_x = 120;
+    constexpr int32_t initial_y = 80;
+    constexpr int32_t press_y = 83;
+    constexpr int32_t dragged_x = 125;
+    constexpr int32_t dragged_y = 35;
+
+    RecordingEditInteractionHost host;
+    Annotation const original = Make_line(88, {40, 80}, {200, 80}, 4, true, false);
+    host.annotations.push_back(original);
+
+    std::unique_ptr<IAnnotationEditInteraction> interaction =
+        Create_line_control_point_insert_edit_interaction(
+            0, original, 0, {initial_x, initial_y}, {initial_x, press_y});
+    ASSERT_NE(interaction, nullptr);
+    ASSERT_EQ(interaction->Previews().size(), 1u);
+    host.annotations[0] = interaction->Previews().front().annotation_after;
+
+    // A no-move update at press_cursor keeps the point snapped to initial_point.
+    EXPECT_FALSE(interaction->Update(host, {initial_x, press_y}));
+    EXPECT_EQ(std::get<LineAnnotation>(host.annotations[0].data).control_points,
+              (std::vector<PointPx>{{initial_x, initial_y}}));
+
+    // Moving cursor drags the newly inserted bend point live.
+    EXPECT_TRUE(interaction->Update(host, {dragged_x, dragged_y}));
+    EXPECT_EQ(std::get<LineAnnotation>(host.annotations[0].data).control_points,
+              (std::vector<PointPx>{{dragged_x, dragged_y}}));
+
+    std::optional<AnnotationEditCommandData> const cmd = interaction->Commit();
+    ASSERT_TRUE(cmd.has_value());
+    if (!cmd.has_value()) {
+        return;
+    }
+    EXPECT_EQ(cmd->description, "Insert spline control point");
+    EXPECT_TRUE(
+        std::get<LineAnnotation>(cmd->annotation_before.data).control_points.empty());
+    EXPECT_EQ(std::get<LineAnnotation>(cmd->annotation_after.data).control_points,
+              (std::vector<PointPx>{{dragged_x, dragged_y}}));
+
+    // Canceling restores the straight line with zero orphan control points.
+    EXPECT_TRUE(interaction->Cancel(host));
+    EXPECT_EQ(host.annotations[0], original);
+}

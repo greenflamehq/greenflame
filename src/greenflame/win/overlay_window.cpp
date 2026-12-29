@@ -527,6 +527,7 @@ Selection_handle_for_annotation_edit_target(
     case Kind::SelectionBody:
     case Kind::LineStartHandle:
     case Kind::LineEndHandle:
+    case Kind::LineControlPointHandle:
     case Kind::FreehandStrokeStartHandle:
     case Kind::FreehandStrokeEndHandle:
         return std::nullopt;
@@ -559,6 +560,7 @@ Selection_handle_for_active_annotation_edit(
         return Handle::Left;
     case Kind::LineStart:
     case Kind::LineEnd:
+    case Kind::LineControlPoint:
     case Kind::FreehandStrokeStart:
     case Kind::FreehandStrokeEnd:
         return std::nullopt;
@@ -5349,6 +5351,13 @@ LRESULT OverlayWindow::On_r_button_down() {
     }
     if (Can_show_selection_wheel()) {
         Show_selection_wheel(Cursor_client_px());
+        return 0;
+    }
+    core::OverlayAction const action =
+        controller_.On_secondary_press(Cursor_client_px());
+    if (action != core::OverlayAction::None) {
+        Apply_action(action);
+        Refresh_cursor();
     }
     return 0;
 }
@@ -6238,6 +6247,9 @@ LRESULT OverlayWindow::On_paint(HWND hwnd) {
         if (controller_.Should_show_selected_annotation_handles() &&
             !draft_text_view.has_value()) {
             input.selected_annotation = controller_.Selected_annotation();
+            input.line_rail_preview_px = controller_.Line_rail_preview_point();
+            input.highlighted_line_control_point_index =
+                controller_.Highlighted_line_control_point_index();
         }
         input.transient_center_label_text = transient_center_label_text_;
         input.toolbar_tooltip_text = Hovered_toolbar_tooltip_text();
@@ -6558,6 +6570,10 @@ void OverlayWindow::Refresh_cursor() {
             SetCursor(Cursor_for_handle(*hit));
             return;
         }
+        if (controller_.Line_rail_preview_point().has_value()) {
+            SetCursor(Load_annotation_tool_cursor(hinstance_));
+            return;
+        }
         if (std::optional<core::AnnotationEditTarget> const edit_target =
                 controller_.Selected_annotation_edit_target_at(cursor);
             edit_target.has_value()) {
@@ -6569,6 +6585,8 @@ void OverlayWindow::Refresh_cursor() {
             }
             if (edit_target->kind == core::AnnotationEditTargetKind::LineStartHandle ||
                 edit_target->kind == core::AnnotationEditTargetKind::LineEndHandle ||
+                edit_target->kind ==
+                    core::AnnotationEditTargetKind::LineControlPointHandle ||
                 edit_target->kind ==
                     core::AnnotationEditTargetKind::FreehandStrokeStartHandle ||
                 edit_target->kind ==

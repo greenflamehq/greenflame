@@ -43,6 +43,7 @@ add_executable(greenflame_tests
     freehand_smoothing_tests.cpp
     mouse_move_history_tests.cpp
     annotation_tool_tests.cpp
+    line_spline_tests.cpp
     annotation_edit_interaction_tests.cpp
     annotation_controller_tests.cpp
     text_annotation_redit_tests.cpp

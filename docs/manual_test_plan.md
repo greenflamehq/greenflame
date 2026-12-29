@@ -1696,6 +1696,27 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - The scroll accumulator is reset on dismiss. The second scroll does not carry over the
     remainder from the first session and does not advance the highlight unexpectedly.
 
+### GF-MAN-ANN-023 - Line And Arrow Splines Via Magnetic Rail
+
+- Priority: `P1`
+- Run on: `ENV-A`
+- Steps:
+  1. Commit a selection, arm the Arrow tool (`A`), draw a straight arrow, and disarm (`Esc`).
+  2. Click the arrow to select it; verify only the two hollow square endpoint handles appear at rest.
+  3. Hold `Alt` and sweep the cursor along the selected arrow shaft.
+  4. While holding `Alt`, press and drag away from the line to insert and pull a bend point.
+  5. Repeat `Alt+drag` on another segment and double-click the curve to add a third bend point.
+  6. Start another `Alt+drag`, pull away, and press `Esc` before releasing the mouse button.
+  7. Hover an interior circular bend point and verify it highlights green; drag it to reshape the spline.
+  8. Remove interior points using right-click, `Alt+click`, and double-click until none remain.
+  9. Press `Ctrl+Z` to restore the curved arrow, then verify `Ctrl+click` multi-select hides spline handles and `Ctrl+C` / `Ctrl+P` / `Ctrl+S` export the exact curved arrow with aligned arrowheads.
+- Expected:
+  - Holding `Alt` over the selected line displays a green magnetic `+` preview ring snapped to the curve; releasing `Alt` clears it cleanly with no visual trail.
+  - `Alt+drag` inserts and moves a circular bend point in one undo step; `Esc` mid-drag cancels cleanly without leaving an orphan point.
+  - Arrowheads align cleanly to the curve ends with no shaft corner poking outside the arrowhead triangle, including on thick strokes and double-headed arrows.
+  - Removing the last interior bend point snaps the annotation back to a straight line.
+  - Exported, copied, and pinned output matches the live overlay spline pixels.
+
 ### GF-MAN-TXT-RTF-001 - Rich Text Copy And Paste Within Greenflame
 
 - Priority: `P1`

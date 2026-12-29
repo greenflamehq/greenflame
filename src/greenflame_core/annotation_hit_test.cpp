@@ -1,6 +1,7 @@
 #include "greenflame_core/annotation_hit_test.h"
 
 #include "greenflame_core/bubble_annotation_types.h"
+#include "greenflame_core/line_spline.h"
 
 namespace greenflame::core {
 
@@ -608,6 +609,9 @@ RectPx Annotation_bounds(Annotation const &annotation) noexcept {
                 return Freehand_points_bounds(fh.points, fh.style.width_px);
             },
             [](LineAnnotation const &line) -> RectPx {
+                if (line.Is_spline()) {
+                    return Line_spline_raster_bounds_px(line);
+                }
                 PointF const start_f = To_point_f(line.start);
                 PointF const end_f = To_point_f(line.end);
                 if (line.Has_arrow_head()) {
@@ -655,6 +659,9 @@ RectPx Annotation_visual_bounds(Annotation const &annotation) noexcept {
                 return Annotation_bounds(annotation);
             },
             [](LineAnnotation const &line) -> RectPx {
+                if (line.Is_spline()) {
+                    return Line_spline_visual_bounds_px(line);
+                }
                 PointF const start_f = To_point_f(line.start);
                 PointF const end_f = To_point_f(line.end);
                 if (line.Has_arrow_head()) {
@@ -798,6 +805,9 @@ bool Annotation_hits_point(Annotation const &annotation, PointPx point) noexcept
                 return Pixel_covered_by_polyline(cx, cy, fh.points, radius);
             },
             [&](LineAnnotation const &line) -> bool {
+                if (line.Is_spline()) {
+                    return Line_spline_hits_point(line, point);
+                }
                 // Reject distant points before building geometry or supersampling.
                 if (!Coarse_line_hit_bounds_px(line).Contains(point)) {
                     return false;
@@ -943,6 +953,23 @@ Hit_test_line_endpoint_handles(PointPx start, PointPx end, PointPx cursor) noexc
     return hit_start
                ? std::optional<AnnotationLineEndpoint>{AnnotationLineEndpoint::Start}
                : std::optional<AnnotationLineEndpoint>{AnnotationLineEndpoint::End};
+}
+
+std::optional<size_t> Hit_test_line_control_point_handles(LineAnnotation const &line,
+                                                          PointPx cursor) noexcept {
+    std::optional<size_t> best_index = std::nullopt;
+    int64_t best_dist_sq = std::numeric_limits<int64_t>::max();
+    for (size_t i = 0; i < line.control_points.size(); ++i) {
+        if (!Endpoint_handle_bounds(line.control_points[i]).Contains(cursor)) {
+            continue;
+        }
+        int64_t const dist_sq = Distance_sq(cursor, line.control_points[i]);
+        if (!best_index.has_value() || dist_sq < best_dist_sq) {
+            best_index = i;
+            best_dist_sq = dist_sq;
+        }
+    }
+    return best_index;
 }
 
 RectPx Rectangle_outer_bounds_from_corners(PointPx a, PointPx b) noexcept {
@@ -1110,6 +1137,10 @@ Annotation Translate_annotation(Annotation annotation, PointPx delta) noexcept {
                        line.start.y += delta.y;
                        line.end.x += delta.x;
                        line.end.y += delta.y;
+                       for (PointPx &control_point : line.control_points) {
+                           control_point.x += delta.x;
+                           control_point.y += delta.y;
+                       }
                    },
                    [&](RectangleAnnotation &rect) noexcept {
                        rect.outer_bounds =

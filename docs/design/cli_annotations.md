@@ -155,12 +155,13 @@ Supported annotation types:
   - Either `start`/`end` or `points`
   - optional `size`, optional `color`, optional `opacity_percent`
 - `line`
-  - `start`, `end`, optional `size`, optional `color`, optional `arrow_start`
+  - `start`, `end`, optional `control_points` (array of interior bend points for a
+    natural cubic spline), optional `size`, optional `color`, optional `arrow_start`
     (boolean, default `false`), optional `arrow_end` (boolean, default `false`)
 - `arrow`
   - backward-compatible alias for `line` with `arrow_end: true`
-  - `start`, `end`, optional `size` (defaults to `tools.line.size`), optional
-    `color`
+  - `start`, `end`, optional `control_points`, optional `size` (defaults to
+    `tools.line.size`), optional `color`
 - `rectangle`
   - `left`, `top`, `width`, `height`, optional `size`, optional `color`
 - `filled_rectangle`

@@ -713,3 +713,81 @@ TEST(annotation_hit_test, AnnotationSelectionBounds_EmptyAndMultiSubset) {
         EXPECT_EQ(*pair_bounds, RectPx::From_ltrb(9, 9, 101, 33));
     }
 }
+
+TEST(annotation_hit_test, SplineLine_VisualBoundsAndHitsFollowCurvedArch) {
+    constexpr int32_t start_x = 20;
+    constexpr int32_t baseline_y = 140;
+    constexpr int32_t end_x = 220;
+    constexpr int32_t peak_x = 120;
+    constexpr int32_t peak_y = 40;
+
+    Annotation spline{};
+    spline.id = 42;
+    spline.data = LineAnnotation{
+        .start = {start_x, baseline_y},
+        .end = {end_x, baseline_y},
+        .control_points = {{peak_x, peak_y}},
+        .style = StrokeStyle{.width_px = 4},
+        .arrow_start = false,
+        .arrow_end = true,
+    };
+
+    RectPx const visual = Annotation_visual_bounds(spline);
+    EXPECT_LE(visual.top, peak_y);
+    EXPECT_GE(visual.bottom, baseline_y);
+
+    // Curve passes through the peak control point, not the empty straight chord below.
+    EXPECT_TRUE(Annotation_hits_point(spline, {peak_x, peak_y}));
+    EXPECT_FALSE(Annotation_hits_point(spline, {peak_x, baseline_y}));
+}
+
+TEST(annotation_hit_test, TranslateAnnotation_SplineMovesControlPoints) {
+    constexpr int32_t delta_x = 15;
+    constexpr int32_t delta_y = -7;
+    constexpr int32_t cp1_x = 80;
+    constexpr int32_t cp1_y = 30;
+    constexpr int32_t cp2_x = 140;
+    constexpr int32_t cp2_y = 90;
+
+    Annotation spline{};
+    spline.id = 43;
+    spline.data = LineAnnotation{
+        .start = {20, 60},
+        .end = {200, 60},
+        .control_points = {{cp1_x, cp1_y}, {cp2_x, cp2_y}},
+        .style = StrokeStyle{.width_px = 4},
+        .arrow_start = false,
+        .arrow_end = true,
+    };
+
+    Annotation const moved = Translate_annotation(spline, {delta_x, delta_y});
+    LineAnnotation const &moved_line = std::get<LineAnnotation>(moved.data);
+    EXPECT_EQ(moved_line.start, (PointPx{20 + delta_x, 60 + delta_y}));
+    EXPECT_EQ(moved_line.end, (PointPx{200 + delta_x, 60 + delta_y}));
+    ASSERT_EQ(moved_line.control_points.size(), 2u);
+    EXPECT_EQ(moved_line.control_points[0],
+              (PointPx{cp1_x + delta_x, cp1_y + delta_y}));
+    EXPECT_EQ(moved_line.control_points[1],
+              (PointPx{cp2_x + delta_x, cp2_y + delta_y}));
+}
+
+TEST(annotation_hit_test, HitTestLineControlPointHandles_PicksNearestWithinPickupArea) {
+    constexpr int32_t cp0_x = 80;
+    constexpr int32_t cp0_y = 50;
+    constexpr int32_t cp1_x = 84;
+    constexpr int32_t cp1_y = 50;
+
+    LineAnnotation line{};
+    line.start = {10, 50};
+    line.end = {200, 50};
+    line.control_points = {{cp0_x, cp0_y}, {cp1_x, cp1_y}};
+
+    EXPECT_EQ(Hit_test_line_control_point_handles(line, {cp0_x, cp0_y}),
+              std::optional<size_t>{0u});
+    EXPECT_EQ(Hit_test_line_control_point_handles(line, {83, cp1_y}),
+              std::optional<size_t>{1u});
+    EXPECT_EQ(Hit_test_line_control_point_handles(line, {cp0_x - 5, cp0_y + 5}),
+              std::optional<size_t>{0u});
+    EXPECT_EQ(Hit_test_line_control_point_handles(line, {cp0_x - 6, cp0_y + 5}),
+              std::nullopt);
+}

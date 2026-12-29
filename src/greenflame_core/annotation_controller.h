@@ -173,6 +173,8 @@ class AnnotationController final : public IAnnotationToolHost,
     }
     [[nodiscard]] std::optional<AnnotationEditHandleKind>
     Active_annotation_edit_handle() const noexcept;
+    [[nodiscard]] std::optional<size_t>
+    Active_line_control_point_index() const noexcept;
     [[nodiscard]] std::optional<AnnotationEditPreview>
     Active_annotation_edit_preview() const noexcept;
     [[nodiscard]] std::span<const AnnotationEditPreview>
@@ -226,6 +228,16 @@ class AnnotationController final : public IAnnotationToolHost,
     [[nodiscard]] bool Select_topmost_annotation(PointPx cursor);
     [[nodiscard]] bool Begin_annotation_edit(AnnotationEditTarget target,
                                              PointPx cursor);
+    [[nodiscard]] bool Begin_line_control_point_insert(uint64_t annotation_id,
+                                                       size_t insert_index,
+                                                       PointPx initial_point,
+                                                       PointPx press_cursor);
+    [[nodiscard]] bool Insert_line_control_point(UndoStack &undo_stack,
+                                                 uint64_t annotation_id,
+                                                 size_t insert_index, PointPx point);
+    [[nodiscard]] bool Remove_line_control_point(UndoStack &undo_stack,
+                                                 uint64_t annotation_id,
+                                                 size_t control_point_index);
     [[nodiscard]] AnnotationSelection
     Annotation_ids_intersecting_selection_rect(RectPx selection_rect) const noexcept;
 
@@ -295,6 +307,10 @@ class AnnotationController final : public IAnnotationToolHost,
         UndoStack &undo_stack, std::vector<std::unique_ptr<ICommand>> primary_commands,
         std::vector<std::unique_ptr<ICommand>> reactive_commands,
         std::string_view description = "Compound annotation change") const;
+    [[nodiscard]] bool Commit_single_annotation_mutation(UndoStack &undo_stack,
+                                                         size_t index,
+                                                         Annotation annotation_after,
+                                                         std::string_view description);
 
     AnnotationDocument document_ = {};
     AnnotationToolRegistry registry_ = {};
