@@ -5,7 +5,7 @@ audience: contributors
 status: authoritative
 owners:
   - core-team
-last_updated: 2026-04-03
+last_updated: 2026-12-29
 tags:
   - overlay
   - annotations
@@ -49,16 +49,20 @@ The annotation system applies only to the interactive overlay flow.
   - when multiple annotations are selected, dragging anywhere inside the union
     selection box moves the whole group
   - if exactly one selected annotation is a line, drag either endpoint handle to
-    edit it, or convert it into a natural cubic spline via Magnetic Rail:
+    edit it, click either outward endpoint arrowhead cap badge to toggle that
+    endpoint's arrowhead directly, or convert it into a natural cubic spline via
+    Magnetic Rail:
     - hold `Alt` while hovering the selected line/arrow curve to show a magnetic
       `+` preview dot along the curve; `Alt+drag` inserts and drags a new interior
       bend point in one gesture
     - `Double-click` anywhere along the selected line/arrow curve also inserts a
       bend point without holding `Alt`
-    - drag any circular interior bend handle to reshape the spline; arrowheads
-      automatically align to the curve's arc-length chord at each end
+    - drag any circular interior bend handle to reshape the spline; arrowheads and
+      endpoint arrowhead cap badges automatically follow the curve's endpoint
+      directions
     - `Right-click`, `Alt+click`, or `Double-click` an interior bend handle to
-      remove it (removing the last interior bend point reverts to a straight line)
+      remove it (removing the last interior bend point reverts to a straight line;
+      right-clicking elsewhere opens the color wheel)
   - click and drag empty space inside the selection to move the selection
   - clicking empty space outside the selection clears the selected annotation
     selection
@@ -86,18 +90,23 @@ The annotation system applies only to the interactive overlay flow.
 - The toolbar is anchored to the current selection border.
 - The stable-selection toolbar layout is
   `[annotation tools][spacer][cursor][pin][spacer][help]`.
-- When the unified `Line / Arrow` tool is inactive, the toolbar displays a single
-  collapsed diagonal-pair button (`Line / Arrow (L / A)`), for 10 annotation tool
-  buttons (13 buttons total with cursor, pin, and help).
-- When `Line / Arrow` is active, that button expands inline into four preset
-  buttons (`Line (L)`, `End arrow (A)`, `Start arrow (Shift+L)`,
-  `Both arrows (Shift+A)`), raising the toolbar to 13 annotation buttons (16 total)
-  using the existing toolbar placement solver unchanged.
-- The four inline preset buttons share a `kLineInlineToolbarGroup` id and are framed
-  by a translucent paper rail (`#EEECDF` at 92% alpha with a 1 px `#1A1B17` border)
-  with a `#77CA00` active ring around the active preset button. Contiguous
-  collinear runs split cleanly whenever the toolbar wraps around a selection corner
-  or skips a monitor-seam gap.
+- When `Line / Arrow`, `Rectangle`, and `Ellipse` are inactive, the collapsed
+  toolbar displays **8** annotation tool buttons (11 buttons total with cursor,
+  pin, and help):
+  `[Brush] [Highlighter] [Line/Arrow] [Rectangle] [Ellipse] [Obfuscate] [Text] [Bubble] | [Cursor] [Pin] | [Help]`.
+- Three multi-variant tools expand inline inside translucent `#EEECDF` paper rails
+  (92% alpha, 1 px `#1A1B17` border, `#77CA00` active ring) using the existing
+  toolbar placement solver unchanged (contiguous collinear runs split cleanly
+  around corners and monitor-seam gaps):
+  - `Line / Arrow` expands inline into four preset buttons (`Line (L)`,
+    `End arrow (A)`, `Start arrow (Shift+L)`, `Both arrows (Shift+A)`), raising
+    the toolbar to 11 annotation buttons (14 total).
+  - `Rectangle` expands inline into two preset buttons (`Rectangle (R)`,
+    `Filled rectangle (Shift+R)`), raising the toolbar to 9 annotation buttons
+    (12 total).
+  - `Ellipse` expands inline into two preset buttons (`Ellipse (E)`,
+    `Filled ellipse (Shift+E)`), raising the toolbar to 9 annotation buttons
+    (12 total).
 - Toolbar buttons display a tool glyph when one is available.
 - Hovering a toolbar button shows an opaque tooltip with the tool or help name and
   its associated hotkey in parentheses.
@@ -133,26 +142,46 @@ The annotation system applies only to the interactive overlay flow.
   off.
 - Pressing `N` or clicking the `Bubble tool` toolbar button toggles that tool on or
   off.
-- While an annotation tool other than Obfuscate is active, right-click opens that
-  tool's selection wheel centered on the cursor.
-- While the selection wheel is visible:
-  - moving the mouse highlights the hovered color slot
-  - left-clicking a slot selects that color for future annotations and closes the
-    wheel
-  - `Esc` closes the wheel without changing color
-- The Brush, Line / Arrow, Rectangle, Filled rectangle, Ellipse, and Filled ellipse
-  tools use the configurable 8-slot annotation palette plus the persisted 9th
-  custom-color slot at 6 o'clock (with outer curved Color Picker and Eyedropper
-  action tabs).
-- The Highlighter tool uses its own configurable 6-slot palette (no custom color
-  picker or eyedropper).
-- The Text and Bubble tools use the same 9-slot annotation color ring (8 presets +
-  persisted custom slot with outer Color Picker and Eyedropper tabs in Color mode)
-  plus the shared 4-slot font chooser.
-- The Obfuscate tool has no color-wheel UI.
-- While the Brush, Highlighter, Line / Arrow, Rectangle, Ellipse, Bubble,
-  Obfuscate, or Text tool is active, mouse-wheel up/down or `Ctrl+=` / `Ctrl+-`
-  increases or decreases that tool's size setting within the `1..50` range.
+- A unified `32 px` Paper & Ink property pill surfaces controls for both creation
+  mode and single-selection editing (Bubbles and multi-selections do not show an
+  edit pill):
+  - **Creation mode (tool armed):** Docks outside the capture border on the dimmed
+    margin and updates persisted tool defaults.
+  - **Selection edit mode (single editable annotation selected, no tool armed):**
+    Floats `10 px` above the selected annotation's marquee (left-anchored and
+    session-locked while editing styles, flipping below on clip/toolbar overlap,
+    auto-docking on narrow `< 280 px` crops, and hiding during drags). Edits are
+    strictly scoped to the selected annotation and never mutate persisted tool
+    defaults.
+  - **Live Text editing:** Pins overhead with `B I U S` toggles alongside color,
+    font combo box, and point size.
+- While a non-Obfuscate annotation tool is armed, a single editable non-Obfuscate
+  annotation is selected, or a live text draft is open:
+  - Right-click (off spline interior bend handles) or bare `Tab` opens the
+    color-only radial wheel centered on the cursor.
+  - Clicking the pill's color dot toggles the pill-aligned single-row swatch strip.
+  - Hovering or keyboard-navigating colors live-previews on selected annotations
+    and live text drafts; clicking or pressing `Enter` commits; `Esc`, `Tab`, or
+    clicking outside reverts any preview and dismisses.
+- Standard tools and editable non-highlighter annotations use the configurable
+  8-slot annotation palette plus the persisted 9th custom-color slot (at 6 o'clock
+  on the radial wheel, with dual curved outer Color Picker and Eyedropper action
+  tabs below 6 o'clock; with dedicated Picker and Eyedropper buttons on the swatch
+  strip).
+- Highlighter (creation or selected) uses its own configurable 6-slot palette (no
+  custom slot or outer tabs), with `25% / 33% / 50% / 66% / 75%` opacity presets
+  directly on the property pill.
+- Text (creation, selected, or live draft) and creation-mode Bubble use a classic
+  DirectWrite `[Font v]` combo box inside the pill (listing the 4 configured
+  `tools.font.*` defaults above a divider and installed Windows fonts sorted A–Z
+  with type-to-filter and live preview).
+- The Obfuscate tool has no color UI; its pill toggles `Blur` (`1`) ↔ `Pixelate`
+  (`2..50`) and block size.
+- While a size-editable tool is armed, a single size-editable annotation is
+  selected, or a live text draft is open, mouse-wheel up/down, `Ctrl+=` /
+  `Ctrl+-`, or the pill's `−` / `+` stepper adjusts the size step within `1..50`
+  (updating the pill's live size readout; consecutive ticks on a selected
+  annotation within 800 ms coalesce into a single Undo step).
 - For Obfuscate, `block_size == 1` is blur mode and `2..50` is block-pixelation.
 - While the Brush tool is active, the overlay draws an anti-aliased circular size
   preview around the cursor hotspot.
@@ -170,15 +199,14 @@ The annotation system applies only to the interactive overlay flow.
   current font and point-size mapping.
 - The Filled rectangle and Filled ellipse tools do not draw a cursor size preview
   overlay.
-- Tool-size changes show a temporary centered size overlay inside the current
-  selection using the same visual treatment as the center selection-size label.
 - Per-tool size settings persist in JSON at `tools.<tool>.size`, except Obfuscate,
   which persists at `tools.obfuscate.block_size`. The unified Line / Arrow tool
   persists `tools.line.size`, `tools.line.arrow_start` (default `false`), and
   `tools.line.arrow_end` (default `true`); legacy `tools.arrow.size` is still read
-  as a fallback when `tools.line.size` is omitted.
-- The annotation color-wheel preset palette persists in `tools.colors` using
-  slot-index keys (`0..7`) and `#rrggbb` values.
+  as a fallback when `tools.line.size` is omitted. Rectangle and Ellipse persist
+  `tools.rect.filled` and `tools.ellipse.filled`.
+- The annotation color-wheel and swatch-strip preset palette persists in
+  `tools.colors` using slot-index keys (`0..7`) and `#rrggbb` values.
 - The persisted custom annotation color (9th wheel slot at 6 o'clock) persists in
   `tools.custom_color` as `#rrggbb` (default `#ff8000`).
 - The currently selected annotation color slot persists in `tools.current_color`
@@ -189,9 +217,13 @@ The annotation system applies only to the interactive overlay flow.
 - Highlighter opacity persists in `tools.highlighter.opacity_percent`.
 - Brush smoothing persists in `tools.brush.smoothing_mode`.
 - Highlighter freehand smoothing persists in `tools.highlighter.smoothing_mode`.
-- Text and Bubble font selections persist in `tools.text.current_font` and
-  `tools.bubble.current_font`, while font family names persist in `tools.font.*`.
-- The size-overlay duration persists in `ui.tool_size_overlay_duration_ms`.
+- Text and Bubble font defaults persist in `tools.text.current_font` /
+  `tools.text.font_family` and `tools.bubble.current_font` /
+  `tools.bubble.font_family`, while pinned preset family names persist in
+  `tools.font.*`.
+- Legacy `ui.tool_size_overlay_duration_ms` is accepted silently on load and
+  omitted on save (the transient center size overlay has been retired in favor of
+  the property pill's live size readout).
 - Completing an annotation does not change the active tool.
 - Starting a selection move clears the selected annotation selection.
 

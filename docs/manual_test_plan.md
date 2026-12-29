@@ -436,13 +436,13 @@ unless a real end-to-end bug escapes into the Win32 shell:
 - Run on: `ENV-A`
 - Steps:
   1. Open the overlay and press `Esc` before making a selection.
-  2. Create a selection and open the selection wheel, then press `Esc`.
+  2. Create a selection, open the color wheel (right-click or `Tab`), pill swatch strip, or font dropdown, then press `Esc`.
   3. Open the help overlay and press `Esc`.
   4. Activate an annotation tool, start a stroke, and press `Esc` before releasing the mouse.
   5. With a normal stable selection and no sub-UI open, press `Esc`.
 - Expected:
   - `Esc` closes the innermost active UI first.
-  - Selection wheel closes before the overlay cancels.
+  - Color wheel, swatch strip, and font dropdown close and revert any live hover preview before the overlay cancels.
   - Help closes before the overlay cancels.
   - Pressing `Esc` during an active annotation gesture cancels only the in-progress gesture and leaves the tool armed.
   - With no nested UI open, the overlay cancels or backs out cleanly.
@@ -559,24 +559,24 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Hovering any visible toolbar button shows the standard pointer cursor.
   - Button state tracks the active tool correctly.
 
-### GF-MAN-UI-002A - Unified Line/Arrow Inline Toolbar Expansion And Paper Rail
+### GF-MAN-UI-002A - Inline-Expanding Paper Rails (Line/Arrow, Rectangle, Ellipse)
 
 - Priority: `P1`
 - Run on: `ENV-A`, `ENV-B`
 - Steps:
-  1. Start from a clean config (no `tools.line` entries) and create a stable selection.
-  2. Inspect the collapsed Line / Arrow button (diagonal pair `/ + ↗`) and hover it.
-  3. Click the collapsed Line / Arrow button to expand the inline group.
-  4. Hover each of the four grouped preset buttons (`Line (L)`, `End arrow (A)`, `Start arrow (Shift+L)`, `Both arrows (Shift+A)`).
-  5. Switch to `Start arrow`, then click `Start arrow` again to disarm and collapse.
-  6. Click the collapsed button again, then close and reopen the overlay and click it once more.
-  7. Resize and move the selection so the expanded 16-button toolbar wraps around a selection corner, crosses a monitor seam on `ENV-B`, and falls back inside a full-screen selection.
+  1. Start from a clean config (no `tools.line`, `tools.rect.filled`, or `tools.ellipse.filled` entries) and create a stable selection.
+  2. Verify the collapsed toolbar holds 8 annotation tools (`Brush`, `Highlighter`, `Line / Arrow`, `Rectangle`, `Ellipse`, `Obfuscate`, `Text`, `Bubble`) plus `Cursor`, `Pin`, and `Help` (11 buttons total).
+  3. Click the collapsed Line / Arrow button to expand the 4-button inline rail (`Line (L)`, `End arrow (A)`, `Start arrow (Shift+L)`, `Both arrows (Shift+A)`). Switch to `Start arrow`, then click `Start arrow` again to disarm and collapse.
+  4. Click the collapsed `Rectangle` button to expand its 2-button inline rail (`Rectangle (R)`, `Filled rectangle (Shift+R)`). Switch to `Filled rectangle`, close and reopen the overlay, and click `Rectangle` again.
+  5. Repeat step 4 for `Ellipse` (`Ellipse (E)`, `Filled ellipse (Shift+E)`).
+  6. Resize and move the selection so an expanded toolbar (14 buttons for Line/Arrow; 12 buttons for Rectangle or Ellipse) wraps around a selection corner, crosses a monitor seam on `ENV-B`, and falls back inside a full-screen selection.
 - Expected:
-  - On first use, clicking the collapsed button expands inline to 4 grouped preset buttons framed by a translucent paper rail (`#EEECDF` with a 1 px dark border), with `End arrow` active and highlighted by a `#77CA00` green ring.
-  - Switching presets updates the active green ring immediately while keeping the group expanded; clicking the active preset again disarms and collapses back to the single diagonal-pair button.
-  - The chosen preset persists across reopen (`tools.line.arrow_start` / `tools.line.arrow_end`).
-  - When the 4-button group wraps around a selection corner or spans a monitor-seam gap, the paper rail splits cleanly into separate rounded pills per contiguous collinear run with no misaligned backdrop.
-  - In a full-screen selection (inside-selection fallback), all 16 buttons remain visible and clickable.
+  - On first use, clicking the collapsed Line / Arrow button expands inline to 4 grouped preset buttons framed by a translucent paper rail (`#EEECDF` with a 1 px dark border), with `End arrow` active and highlighted by a `#77CA00` green ring.
+  - Clicking collapsed `Rectangle` or `Ellipse` expands inline to its 2-button paper rail (`Outlined` and `Filled`), remembering the last-used variant across overlay sessions (`tools.rect.filled`, `tools.ellipse.filled`).
+  - Switching presets updates the active green ring immediately while keeping the group expanded; clicking the active preset again disarms and collapses back to the single button.
+  - The chosen Line/Arrow preset persists across reopen (`tools.line.arrow_start` / `tools.line.arrow_end`).
+  - When an expanded rail wraps around a selection corner or spans a monitor-seam gap, the paper rail splits cleanly into separate rounded pills per contiguous collinear run with no misaligned backdrop.
+  - In a full-screen selection (inside-selection fallback), all expanded buttons remain visible and clickable.
 
 ### GF-MAN-UI-003 - Obfuscate Risk Warning
 
@@ -593,7 +593,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
   8. Close the overlay, reopen it, and arm `Obfuscate` again.
 - Expected:
   - The first toolbar activation opens an in-overlay warning dialog.
-  - The dialog blocks drawing, selection edits, toolbar actions, mouse-wheel size changes, right-click color-wheel actions, and help overlay toggling.
+  - The dialog blocks drawing, selection edits, toolbar actions, mouse-wheel size changes, right-click color wheel actions, and help overlay toggling.
   - Hover and pressed states are shown only on the two warning buttons.
   - Clicking outside the panel does nothing.
   - Pressing `Esc` dismisses the dialog and clears the Obfuscate tool without clearing the selection.
@@ -628,7 +628,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
      `tools.highlighter.pause_straighten_ms=0`). Disarm the tool, click the bar to
      select it and hover each end handle.
   10. Create two text annotations. Select one, then hover the body of the other.
-  11. Open the selection wheel (right-click) and hover its items. Then, with
+  11. Open the radial color wheel (right-click) and hover its color segments and outer picker/eyedropper tabs, then hover controls on the unified property pill and open its pill swatch strip. Then, with
       `tools.obfuscate.risk_acknowledged` unset or `false` (as in `GF-MAN-UI-003`
       step 1), arm Obfuscate to open its warning and hover its buttons.
 - Expected:
@@ -659,7 +659,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
     annotation tool cursor, as over a selected line's end handles.
   - The I-beam shows over the selected text annotation's body only; over the other,
     unselected text annotation the cursor stays the normal arrow.
-  - Selection wheel and warning dialog items highlight under the mouse.
+  - Color wheel segments and outer tabs, property pill controls, swatch strip items, and warning dialog buttons highlight under the mouse.
   - With an annotation selected and no tool armed, the marquee marches at the same
     speed whether the mouse is still or moving.
 
@@ -993,8 +993,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
     all work. `Shift`, `Ctrl` and `Alt` add no stroke point and change nothing;
     `Escape` cancels the stroke.
   - While typing, undo/redo, Delete and `Ctrl+C`/`X`/`V` edit the text, Tab inserts a
-    tab and `Ctrl+B`/`I`/`U` toggle bold, italic and underline; no other style change
-    applies (color, font, size, opacity, smoothing) and no size label appears.
+    tab, `Ctrl+B`/`I`/`U` and the live pill's `B I U S` buttons toggle inline styles,
+    and the pinned Text pill / right-click color wheel / mouse wheel / `Ctrl+=`/`Ctrl+-`
+    adjust base color, font, and point size live.
   - A fast second click with an armed tool starts a stroke or shape. With no tool
     armed, double-clicking a text annotation still opens it for editing.
   - Escape leaves no stroke pixels behind; the new stroke draws normally. A fast
@@ -1066,7 +1067,8 @@ unless a real end-to-end bug escapes into the Win32 shell:
   5. Place a second bubble.
   6. Undo once, then place another bubble.
   7. Return to default mode, select a committed bubble, and drag it.
-  8. Right-click with the Bubble tool active and choose a different color and font.
+  8. With the Bubble tool active, change color from the docked property pill's swatch strip and font from the pill's font combo box, then place another bubble.
+  9. Disarm the tool and select a committed bubble.
 - Expected:
   - The Bubble tool shows a circular size preview while armed.
   - Pressing the left mouse button shows the live bubble immediately on mouse-down.
@@ -1074,7 +1076,8 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Bubble numbering increments with each committed placement and decrements correctly when the latest bubble is undone and replaced.
   - Selecting a committed bubble shows a clockwise animated marquee around the bubble bounds, and the bubble remains movable in default mode.
   - Once selected, dragging from empty pixels inside the bubble marquee still moves the bubble.
-  - The Bubble style wheel shows annotation colors plus font choices, and the next placed bubble uses the chosen style.
+  - The docked creation pill lets the user change Bubble color and font before placement, and the next placed bubble uses the chosen style.
+  - Selecting a committed bubble shows no property edit pill and right-click does not open a color wheel (committed bubbles cannot be style-edited).
 
 ### GF-MAN-ANN-003 - Line And Arrow Editing
 
@@ -1128,7 +1131,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
   7. Return to default mode, select each committed obfuscate, move one, and resize the other from both a corner and a side handle.
 - Expected:
   - The Obfuscate tool shows an axis-aligned square cursor preview while armed.
-  - Right-click does not open a selection wheel for Obfuscate.
+  - Right-click does not open a color wheel for Obfuscate.
   - During the initial drag, the live obfuscate preview includes any already-committed annotations underneath the dragged bounds instead of sampling only the raw screenshot.
   - The first obfuscate commits as block pixelation, with visibly discrete square cells.
   - The committed block-pixelated result matches the preview state at mouse-up aside from minor GPU-vs-CPU sampling differences.
@@ -1249,65 +1252,58 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Undo walks backward through both region and annotation history.
   - Redo restores the undone changes in order.
 
-### GF-MAN-ANN-007 - Selection Wheel Selection And Cancel
+### GF-MAN-ANN-007 - Unified Property Pill Placement (Creation Mode, Selection Edit Mode, Narrow Crops)
+
+- Priority: `P0`
+- Run on: `ENV-A`, `ENV-B`
+- Steps:
+  1. Create a wide selection (`> 400 px` wide) and arm each tool in turn (`Brush`, `Highlighter`, `Line/Arrow`, `Rectangle`, `Filled rectangle`, `Ellipse`, `Filled ellipse`, `Obfuscate`, `Text`, `Bubble`).
+  2. Observe where the `32 px` Paper & Ink property pill appears in creation mode and which controls each tool exposes.
+  3. Draw one of each editable annotation (`Brush`, `Highlighter`, `Line/Arrow`, `Rectangle`, `Ellipse`, `Obfuscate`, `Text`) plus a `Bubble`. Disarm the active tool.
+  4. Select each committed annotation one by one and verify the floating edit pill appears `10 px` above its marquee.
+  5. Drag a selected annotation near the top monitor edge and near the toolbar so the pill would clip or overlap, then drag it cleanly back to center.
+  6. Resize the capture selection narrower than `280 px` and select an annotation inside it.
+  7. Multi-select two annotations (`Ctrl+click`) and also select the `Bubble`.
+- Expected:
+  - In creation mode, the pill docks cleanly outside the capture border on the dimmed margin without covering pixels inside the capture; Line/Arrow, Rectangle, and Ellipse do not duplicate their inline toolbar rail toggles in the creation pill, and filled shapes omit the size stepper.
+  - In selection edit mode, the pill floats `10 px` above the selected annotation's marquee, flips cleanly below when top-clipped or overlapping the toolbar, hides while dragging or resizing, and exposes only that annotation kind's editable controls.
+  - On narrow captures (`< 280 px` wide), the selection edit pill auto-docks outside the capture border so it stays unobtrusive.
+  - Multi-selection and selected `Bubble` annotations display no property edit pill.
+
+### GF-MAN-ANN-007A - Color-Only Radial Wheel, Pill Swatch Strip, Live Preview, And Click-Through
+
+- Priority: `P0`
+- Run on: `ENV-A`
+- Steps:
+  1. With `Brush` armed, right-click (and repeat with bare `Tab`) anywhere inside the selection to open the color-only radial wheel centered at the cursor; verify 9 color segments (8 presets + custom slot at 6 o'clock) plus dual curved outer Color Picker / Eyedropper tabs below 6 o'clock and no font or opacity hubs.
+  2. Navigate the wheel with `Up`/`Down`/`Left`/`Right` and mouse-wheel, confirm with `Enter`, and also verify `Esc` and bare `Tab` dismiss it.
+  3. Click the color dot on the docked pill; verify the `34 px` single-row swatch strip opens aligned to the pill color dot, and test `1`–`9`, arrow keys, mouse-wheel, `Enter`, and `Esc`.
+  4. Disarm the tool, select a committed `Line` or `Rectangle`, open the radial color wheel (right-click / `Tab`) and also the pill swatch strip, and hover across the 8 presets + custom slot without clicking.
+  5. Press `Esc`, then reopen and click a different preset wedge/swatch. Inspect `%USERPROFILE%\.config\greenflame\greenflame.json` and arm `Brush` to check the creation default color.
+  6. Repeat steps 4–5 for a committed `Highlighter` (verifying 6 highlighter wheel segments / swatch slots with no custom slot or outer tabs) and verify the pill's `25% / 33% / 50% / 66% / 75%` opacity chips edit only the selected highlighter.
+  7. Open the radial color wheel (and repeat with the pill swatch strip) and click directly on a toolbar button or property pill control.
+- Expected:
+  - Right-click / `Tab` opens the color-only radial wheel centered on the cursor; clicking the pill's color dot toggles the single-row swatch strip aligned to the pill.
+  - Standard tools and editable non-highlighter annotations show 8 configured presets, the persisted custom slot, and Color Picker / Eyedropper actions (curved outer tabs on the wheel; icon buttons on the swatch strip).
+  - Highlighters show their 6 configured highlighter slots with no custom slot, picker, or eyedropper actions.
+  - Hovering segments/swatches while editing a selected annotation live-previews that color on the canvas immediately without pushing an Undo step; `Esc`, `Tab`, or clicking away reverts the preview cleanly.
+  - Confirming a color on a selected annotation updates only that annotation (pushing an Undo step) and leaves `greenflame.json` and creation tool defaults untouched.
+  - Clicking a toolbar button or pill control while the wheel or swatch strip is open dismisses it (reverting any preview) and triggers the clicked control in one click.
+
+### GF-MAN-ANN-007B - Custom Color Picker Panel And Undimmed Eyedropper (Creation And Scoped Selection)
 
 - Priority: `P1`
 - Run on: `ENV-A`
 - Steps:
-  1. Activate any annotation tool except Obfuscate.
-  2. Right-click to open the selection wheel.
-  3. Hover different segments.
-  4. Pick a segment once, then reopen and dismiss with `Esc`.
-  5. Repeat with the Highlighter tool active.
+  1. Create a selection, activate `Brush`, open the radial color wheel (right-click / `Tab`) and click the rainbow Color Picker curved outer tab (also test from the pill swatch strip's Color Picker button) to open the in-overlay Direct2D color picker panel.
+  2. Drag inside the SV square and along the Hue bar; edit Hex and switch between `RGB` and `HSL` (`Tab`/`Shift+Tab`, `Up`/`Down`, `Shift+Up`/`Shift+Down`, `Ctrl+V`), click `PREVIOUS` to revert, then click `Apply` (or press `Enter`).
+  3. Reopen the radial color wheel, click the Eyedropper curved outer tab (also test from the pill swatch strip), sample an undimmed pixel from the desktop or an existing annotation, and confirm it applies to creation defaults (`tools.custom_color` and `tools.current_color: "custom"`). Also test `Pick from screen` inside the picker dialog and `Esc`/right-click cancel.
+  4. Disarm `Brush`, select a committed `Rectangle`, open its radial color wheel (and pill swatch strip), and pick a distinct color via the Color Picker dialog (and once via the Eyedropper directly).
+  5. Check `greenflame.json` and arm `Brush` again.
 - Expected:
-  - The wheel opens centered on the cursor.
-  - Each ring segment shows a full light-gray perimeter border with a full inset black perimeter border.
-  - Hovering inflates the segment under the pointer without widening its angular span.
-  - The currently selected segment keeps the smaller outward-only inflation when no other segment is hovered.
-  - Selecting a segment changes the color used by future annotations.
-  - Brush, Line, Arrow, Rectangle, Filled rectangle, Ellipse, and Filled ellipse show the 9-slot annotation color ring (8 configured presets + 9th persisted custom-color slot at 6 o'clock) with dual outer curved action tabs below 6 o'clock (rainbow Color Picker on the left, paper Eyedropper on the right).
-  - Highlighter shows the 6-slot highlighter palette (with no custom color slot or outer tabs), and when its hub is visible the hub halves use the same quiet border language as the ring with a subtler curved-edge inflation for active and hovered states.
-  - `Esc` closes the wheel without changing the current color.
-
-### GF-MAN-ANN-007B - Custom Color Picker Panel And Undimmed Eyedropper
-
-- Priority: `P1`
-- Run on: `ENV-A`
-- Steps:
-  1. Create a selection, activate Brush (and later repeat with Text in Color mode), and open the selection wheel.
-  2. Click the 6 o'clock 9th slot (default orange `#FF8000`) and draw an annotation.
-  3. Reopen the wheel and click the left curved rainbow tab below 6 o'clock to open the in-overlay Direct2D color picker panel.
-  4. Drag inside the SV square and along the vertical Hue bar; observe the live New swatch, `#RRGGBB` hex box, and editable `R` / `G` / `B` fields.
-  5. Click the `R`, `G`, and `B` fields (and cycle with `Tab` / `Shift+Tab`), type custom values by hand, and nudge with `Up` / `Down` (and `Shift+Up` / `Shift+Down`).
-  6. Click the `HSL` mode toggle; verify the current color stays unchanged while the three fields switch to editable `H (°)`, `S (%)`, and `L (%)`. Edit values by hand and toggle back to `RGB`.
-  7. Click the `PREVIOUS` swatch to verify it reverts to the opening color.
-  8. Click the Hex field, type a valid 6-digit hex color (or press `Ctrl+V` with `#3a7bd5`, `rgb(...)`, or `hsl(...)` on the clipboard), then click `Apply` (or press `Enter`).
-  9. Draw an annotation, reopen the wheel, and verify the 6 o'clock slot shows the newly applied custom color as selected.
-  10. Reopen the D2D color picker, click `Pick from screen`, move over both inside-selection and outside-selection pixels (including existing annotations), then click a pixel. Verify the picker reopens with the sampled color; click `Apply`.
-  11. Reopen the wheel and click the right curved Eyedropper tab directly. Move the cursor across the screen and over committed annotations, then click a pixel. Repeat once and press `Esc` (and once with right-click) to cancel.
-  12. Switch to Highlighter, open its wheel, and confirm no 9th slot or outer curved tabs appear.
-  13. Close and reopen the overlay (and restart greenflame) to verify `tools.custom_color` and `tools.current_color: "custom"` persist in `greenflame.json`.
-- Expected:
-  - In Color mode for all non-Highlighter annotation tools, the 6 o'clock custom slot selects in 1 click and participates in `Up`/`Down`/mouse-wheel/`Enter` navigation.
-  - The dual outer curved tabs sit cleanly beneath the 6 o'clock slot with matching gray/black borders, inflate on hover, and hide when Text/Bubble switches to Font mode.
-  - The Direct2D color picker panel renders centered on the cursor's monitor using `OverlayPanelChrome`, blocks underlying overlay interactions while open, supports manual editing of `#RRGGBB` Hex and switchable `RGB` / `HSL` channel fields (`Tab`/`Shift+Tab`, `Up`/`Down`, `Shift+Up`/`Shift+Down`, `Enter`/`Esc`/`Ctrl+A`/`Ctrl+C`/`Ctrl+V`), and updates `tools.custom_color` and `tools.current_color: "custom"` on `Apply`.
-  - In Eyedropper mode, the screen displays **undimmed** (with committed annotations visible) alongside the circular 8x selection magnifier loupe, crosshair, and live color swatch + `#RRGGBB` tooltip.
-  - Launching Eyedropper from the wheel saves the sampled color directly to the custom slot on click (and cancels cleanly on `Esc` or right-click without changing the active color).
-  - Launching Eyedropper from `Pick from screen` returns to the color picker panel loaded with the sampled color (and `Esc`/right-click returns to the panel unchanged).
-
-### GF-MAN-ANN-007A - Selection Wheel Dismissed By Toolbar Click
-
-- Priority: `P1`
-- Run on: `ENV-A`
-- Steps:
-  1. Activate any annotation tool except Obfuscate.
-  2. Right-click to open the selection wheel.
-  3. Without moving the wheel, left-click directly on a toolbar button (e.g. switch to a different annotation tool).
-  4. Repeat, but this time right-click to open the wheel then click the Undo toolbar button if available, or the Help button.
-- Expected:
-  - The selection wheel closes immediately on the toolbar click.
-  - The toolbar button's action is executed (tool switches, or Help opens) — the click is not swallowed.
-  - No phantom annotation is started and no stray mouse-up event fires after the dismiss.
+  - Launching Color Picker or Eyedropper in creation mode updates `tools.custom_color` and persists across sessions as before.
+  - In Eyedropper mode, the screen displays **undimmed** with committed annotations visible alongside the 8x magnifier loupe, crosshair, and `#RRGGBB` tooltip.
+  - Launching Color Picker or Eyedropper from a **selected annotation** applies the chosen color strictly to that annotation (with Undo support) without mutating `tools.custom_color`, `tools.current_color`, or `greenflame.json`.
 
 ### GF-MAN-ANN-008 - Tool Size Adjustment And Clamp
 
@@ -1322,7 +1318,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
 - Expected:
   - Size changes affect Brush, Highlighter, Line, Arrow, outlined Rectangle, outlined Ellipse, Bubble, and Obfuscate.
   - The value clamps at `1..50`.
-  - A centered size overlay appears when enabled.
+  - The docked property pill's size readout updates live (no separate transient center size overlay appears over the canvas).
   - With Obfuscate active, `1` produces blur mode and values above `1` produce block pixelation.
   - Filled Rectangle rendering does not depend on stroke width.
   - Filled Ellipse rendering does not depend on stroke width.
@@ -1381,70 +1377,33 @@ unless a real end-to-end bug escapes into the Win32 shell:
 - Run on: `ENV-A`
 - Steps:
   1. Create a selection and activate the Text tool with `T`.
-  2. Move the pointer inside the selection, then left-click to start a text draft.
-  3. Cancel the draft, keep the Text tool armed, and right-click inside the selection.
-  4. Use the mouse wheel and `Ctrl + =` / `Ctrl + -` before starting the next draft.
-  5. Start a new draft and inspect the initial font, color, and point size.
+  2. Move the pointer inside the selection, then use the docked creation pill's color dot, `[Font v]` combo box, and size stepper (or wheel / `Ctrl+=` / `Ctrl+-`) before clicking.
+  3. Left-click inside the selection to start a text draft.
+  4. Verify the initial font, color, and point size match the chosen defaults.
 - Expected:
-  - The armed Text tool shows an `I-beam` cursor plus an outlined `A` placement preview that tracks the pointer inside the selection.
-  - Left-click inside the selection starts a live text draft at the click point.
-  - Right-click while the Text tool is armed opens the hub-and-ring text style wheel
-    (see `GF-MAN-ANN-015`).
-  - Pre-draft size stepping changes the default text point size for the next draft.
-  - The next draft uses the chosen color, font, and point size.
+  - The armed Text tool shows an `I-beam` cursor plus an outlined `A` placement preview that tracks the pointer inside the selection and reflects the chosen font family and point size.
+  - Left-click inside the selection starts a live text draft at the click point with the Text pill pinned overhead.
+  - Pre-draft color, font, and size changes persist to `greenflame.json` (`tools.text.font_family` / `tools.text.current_font`, `tools.text.size`) and apply to the new draft.
 
-### GF-MAN-ANN-015 - Text Style Wheel Hub-And-Ring
+### GF-MAN-ANN-015 - Classic Font Combo Box And Live Text Base-Style Editing
 
-- Priority: `P1`
-- Run on: `ENV-A`
+- Priority: `P0`
+- Run on: `ENV-A`, `ENV-B`
 - Steps:
-  1. Create a selection, activate the Text tool, and right-click inside the selection
-     with no draft active.
-  2. Observe the wheel layout.
-  3. Hover over the left hub semi-circle, then the right hub semi-circle.
-  4. Click the left (color) hub semi-circle.
-  5. Hover a color segment in the outer ring and click it.
-  6. Reopen the wheel and click the right (font) hub semi-circle.
-  7. Hover a font segment in the outer ring and click it.
-  8. Reopen the wheel and press `Esc`.
-  9. Reopen the wheel again and note which mode is active.
-  10. Activate a non-Text annotation tool, right-click to open its selection wheel, and
-      compare the layout to the text style wheel.
+  1. Create a selection, arm `Text`, and click to start a new text draft. Type `"Deploy canary"`.
+  2. Inspect the pinned overhead Text pill: `[Color dot] | [Font v] | [− 20 pt +] | [B] [I] [U] [S]`.
+  3. Click `[Font v]` to open the font dropdown. Verify the dropdown opens **upward** (away from the text being typed) when the pill sits above the text, and opens **downward** when the text is near the top edge and the pill flips below.
+  4. Verify the top 4 entries match the 4 configured `tools.font.*` defaults, followed by a hairline divider and installed Windows fonts sorted A–Z, each rendered in its own typeface.
+  5. Hover different fonts and navigate with `Up`/`Down`/`PgUp`/`PgDn`/mouse-wheel; confirm live canvas preview updates without losing typed text or caret position. Press `Esc` to verify the preview reverts cleanly.
+  6. Reopen `[Font v]`, type a filter prefix (e.g. `con` for `Consolas`), press `Backspace`, then press `Enter` to commit a system font.
+  7. While still typing, change the base color via the pill color dot swatch strip (and once via the right-click radial color wheel), click `+`/`−` (or scroll wheel / `Ctrl+=`/`Ctrl+-`) to adjust point size, and toggle `B`, `I`, `U`, `S` on the pill. Commit with `Enter`.
+  8. Double-click the committed text annotation to re-edit it. Change its color, font, and point size via the live pill and commit. Inspect `greenflame.json` and start a brand-new text draft.
+  9. Also select the committed text annotation (single click, no live caret) and edit its color, font family, and size from the floating selection edit pill; test `Ctrl+Z` / `Ctrl+Shift+Z`.
 - Expected:
-  - The wheel shows a center hub with two semi-circles separated by a visible vertical
-    gap.  The left semi-circle contains a small hue-spectrum gradient rectangle; the
-    right semi-circle shows an `A` in the current font.
-  - Each hub semi-circle uses the same restyled border language as the ring: a full
-    light-gray perimeter border with a full inset black perimeter border, including the
-    straight center edge.  The old green structural outline/divider is absent.
-  - Inactive hub halves use a paper fill; the active hub half uses a solid green
-    fill (#77ca00) that stays green while the cursor is over it.  Hovering an
-    inactive hub semi-circle keeps the ring unchanged and gives that half a callout
-    fill plus a larger outward inflation on the curved outer edge only.
-  - Ring segments use the same restyled treatment as the non-text wheel: a full
-    light-gray perimeter border, a full inset black perimeter border, smaller
-    outward-only inflation for the selected segment, and larger inflation for the
-    explicitly hovered segment.
-  - Color mode (initial): the outer ring shows 9 annotation color segments (8 presets + persisted custom slot at 6 o'clock) with the dual outer curved Color Picker and Eyedropper tabs beneath 6 o'clock.  The active
-    hub side (color) stands out via the solid green fill and the stronger curved-edge
-    inflation, and its icon is drawn at full strength in soft ink.
-  - Clicking the left hub when already in color mode is a no-op; the wheel stays open.
-  - After selecting a color segment, the wheel closes and that color is used by the next
-    text draft.
-  - Font mode: the outer ring changes to 4 font segments each labeled with a black `A`
-    in its font.  The inactive hub glyphs look intentionally dimmer, while the active
-    hub glyph stays darker and easier to read.
-  - The same dimming rule applies to non-text hub content: inactive hue-strip and
-    opacity icons look toned down, while the active hub content is full strength.
-    The highlighter opacity icon is a generated rectangular strip, like the hue strip,
-    using soft ink bands with varying alpha instead of colored bands or a bitmap.
-  - After selecting a font segment, the wheel closes and that font is used by the next
-    text draft.  The right-hub `A` updates when the wheel is reopened.
-  - `Esc` closes the wheel without changing color or font.
-  - Reopening the wheel opens in color mode again; mode does not persist across
-    open/close cycles.
-  - Right-click while a text draft is active does not open the style wheel.
-  - Non-text annotation selection wheels show no hub; only a plain color ring.
+  - The font dropdown always opens away from the text when space allows, keeping the live text preview unobstructed.
+  - Type-to-filter narrows both configured defaults and installed Windows fonts cleanly; `Esc` reverts hover/keyboard previews without pushing Undo.
+  - Changing base color, font, or size during a **new** text draft updates both the draft and creation defaults; changing them during **double-click re-editing** or **selected-object editing** is strictly scoped and never mutates `greenflame.json` or creation defaults.
+  - Clicking anywhere on the pill or its popups during live typing never commits or cancels the text draft.
 
 ### GF-MAN-ANN-012 - Text Draft Editing, Navigation, And Formatting
 
@@ -1457,7 +1416,7 @@ unless a real end-to-end bug escapes into the Win32 shell:
   4. Exercise caret motion and selection extension with `Ctrl + Arrow`, `Home`, `End`, `PgUp`, and `PgDn`.
   5. Exercise `Ctrl + A`, `Ctrl + C`, `Ctrl + X`, `Ctrl + V`, `Ctrl + Z`, and `Ctrl + Shift + Z`.
   6. Exercise `Ctrl + B`, `Ctrl + I`, `Ctrl + U`, `Alt + Shift + 5`, and `Ctrl + Enter`.
-  7. Right-click while actively editing, then try mouse wheel and `Ctrl + =` / `Ctrl + -`.
+  7. Right-click while actively editing to open the radial color wheel, hover a color for live preview, then dismiss with `Esc`; test mouse wheel and `Ctrl + =` / `Ctrl + -` for live point-size adjustment.
   8. While actively editing, keep moving the mouse over the overlay without pressing a button for a few seconds.
 - Expected:
   - `WM_CHAR` entry inserts printable characters at the caret.
@@ -1467,10 +1426,9 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - Mouse dragging updates the text selection highlight correctly.
   - Navigation and selection extension follow the expected word, line, and document boundaries.
   - Copy, cut, paste, select-all, and draft-local undo/redo affect only the active draft and do not trigger overlay-global undo/redo.
-  - Bold, italic, underline, and strikethrough toggles apply correctly and do not insert extra text.
+  - Bold, italic, underline, and strikethrough toggles apply correctly (both via hotkeys and via the live Text pill) and do not insert extra text.
   - `Ctrl + Enter` inserts a newline into the active draft.
-  - Right-click while actively editing does not open the style wheel.
-  - Size stepping is ignored while actively editing.
+  - Right-click opens the radial color wheel for live text color editing, and wheel / `Ctrl + =` / `Ctrl + -` step the draft point size live without losing the caret or typed text.
 
 ### GF-MAN-ANN-012A - Shift+Down On Last Line Selects To End
 
@@ -1592,109 +1550,55 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - No crash occurs; spell checking silently does nothing for the unsupported language.
   - The warning also appears shortly after launch when an unsupported language is already in the config.
 
-### GF-MAN-ANN-016 - Selection Wheel Keyboard Navigation (Up/Down arrows)
+### GF-MAN-ANN-016 - Direct Endpoint Arrowhead Caps And Selected Annotation Property Editing
+
+- Priority: `P0`
+- Run on: `ENV-A`, `ENV-B`
+- Steps:
+  1. Create a selection and draw one plain `Line`, one `Outlined Rectangle`, one `Outlined Ellipse`, and one `Obfuscate` (pixelate).
+  2. Disarm the active tool and select the `Line`.
+  3. Observe the two circular endpoint arrowhead cap badges offset outward along the line tangent beyond both endpoint handles. Hover each cap and verify the hand cursor and highlight.
+  4. Click the `End` cap, then the `Start` cap, then click `End` again; confirm the line's arrowheads and the floating pill's `─ / → / ← / ↔` chips stay in sync.
+  5. Drag an endpoint of the line near a monitor/desktop edge and verify the cap stays clamped on-screen without overlapping the endpoint drag handle.
+  6. Select the `Outlined Rectangle` and toggle `Outline` ↔ `Filled` on the floating pill; repeat for `Ellipse`. Verify the size stepper hides when filled and returns when outlined.
+  7. Select the `Obfuscate` annotation and toggle `Blur` ↔ `Pixelate` on the floating pill; verify its raster updates immediately (including reactive recomputation when another annotation underneath changes color/width).
+  8. Press `Ctrl+Z` / `Ctrl+Shift+Z` after each edit and verify `greenflame.json` tool defaults were not modified.
+  9. With an annotation selected, press `B`, `R`, `Shift+R`, `E`, `Shift+E`, `L`, `A`, `O`, `T`, or `N` and verify each hotkey deselects and arms that creation tool rather than mutating the selected annotation.
+- Expected:
+  - Clicking either direct endpoint cap toggles that specific endpoint's arrowhead immediately with Undo/Redo support, while dragging the inner square endpoint handle still moves the endpoint normally.
+  - Toggling `Outline` ↔ `Filled` on Rectangle/Ellipse, `Blur` ↔ `Pixelate` on Obfuscate, and arrowheads/opacity/color/size on selected annotations all update live, support atomic Undo/Redo, and never alter persisted `greenflame.json` defaults.
+  - Tool hotkeys always preserve their invariant meaning: deselect and arm the creation tool.
+
+### GF-MAN-ANN-023 - Direct Scroll And Hotkey Sizing On Selected Annotations
 
 - Priority: `P1`
 - Run on: `ENV-A`
 - Steps:
-  1. Activate the Brush tool. Right-click the selection to open the selection wheel.
-  2. Without moving the mouse, press `↓` once and observe which segment highlights.
-  3. Press `↓` several more times and verify the highlight advances clockwise each time.
-  4. Press `↑` to navigate counter-clockwise.
-  5. Press `↑` past segment 0 and verify the highlight wraps to the last segment.
-  6. Press `Enter` to confirm the highlighted segment.
-  7. Draw a stroke and verify it uses the newly selected color.
+  1. Start an interactive capture, select a region, and draw a Brush stroke (size 2),
+     a Line/Arrow, an Outlined Rectangle, a Filled Rectangle, an Obfuscate box, a Text
+     annotation, and a Bubble.
+  2. Disarm the active tool so greenflame is in default select/move mode.
+  3. Select the Brush stroke and scroll the mouse wheel up 5 ticks (or press `Ctrl+=`
+     5 times). Confirm the pill size readout updates live and the stroke widens (with
+     no separate transient center size overlay).
+  4. Press `Ctrl+Z` once, then `Ctrl+Shift+Z` once.
+  5. Arm the Brush tool (`B`) and check its size preview and `%USERPROFILE%\.config\greenflame\greenflame.json`.
+  6. Disarm (`B`), select the Text annotation and scroll the wheel up/down; select the
+     Obfuscate box and scroll down to `1` (blur) and back up (pixelate); select the
+     Filled Rectangle and the Bubble and scroll the wheel.
 - Expected:
-  - Each `↓` press advances the highlight one segment clockwise; each `↑` press
-    advances it one segment counter-clockwise.
-  - Navigation wraps seamlessly at both ends.
-  - Pressing `Enter` selects the highlighted segment, closes the wheel, and subsequent
-    annotations use that color.
-  - Holding `↓` or `↑` (key repeat) keeps cycling.
-
-### GF-MAN-ANN-017 - Selection Wheel Scroll-Wheel Navigation
-
-- Priority: `P1`
-- Run on: `ENV-A`
-- Steps:
-  1. Open the selection wheel with right-click.
-  2. Scroll the mouse wheel upward (away from you) several clicks.
-  3. Scroll downward (toward you) several clicks past the starting position.
-  4. Scroll past the boundary in either direction to verify wrap.
-  5. Press `Enter` to confirm, then open the wheel again and verify the selection persists.
-- Expected:
-  - Scroll up moves the highlight counter-clockwise; scroll down moves it clockwise.
-  - Fractional ticks accumulate; the highlight does not jump until a full tick is reached.
-  - Wrap is seamless in both directions.
-  - `Enter` confirms the navigated segment.
-
-### GF-MAN-ANN-018 - Selection Wheel Nav Hover And Mouse Hover Priority
-
-- Priority: `P1`
-- Run on: `ENV-A`
-- Steps:
-  1. Open the selection wheel. Press `↓` twice to establish a nav hover two segments
-     clockwise from the current selection.
-  2. Move the mouse directly onto a different segment.
-  3. Observe which segment is highlighted.
-  4. Move the mouse off all segments (into empty space between/outside the ring).
-  5. Observe the hover state.
-  6. Without moving the mouse, press `↓` once more.
-  7. Observe the hover state.
-- Expected:
-  - Step 2–3: moving the mouse onto a segment immediately clears the nav hover and
-    the hovered segment becomes the one under the cursor.
-  - Step 4–5: moving the mouse off all segments does **not** clear the hover; the
-    previously mouse-hovered segment remains highlighted.
-  - Step 6–7: pressing `↓` sets a new nav hover, overriding the mouse position;
-    the highlight jumps to the next segment regardless of where the cursor is.
-
-### GF-MAN-ANN-019 - Selection Wheel Tab Shows Wheel And Cycles Views (Text Tool)
-
-- Priority: `P1`
-- Run on: `ENV-A`
-- Steps:
-  1. Activate the Text tool (no draft active). Ensure the selection wheel is closed.
-  2. Press bare `Tab` (no modifiers) and observe whether the wheel opens.
-  3. Press `Tab` again while the wheel is open.
-  4. Press `Tab` a third time to verify the view cycles back.
-  5. Close the wheel with `Esc`.
-  6. Activate the Brush tool and press `Tab`.
-  7. While the Brush wheel is open, press `Tab` again.
-- Expected:
-  - Step 2: the wheel opens at the cursor position.
-  - Step 3: the wheel cycles from Color view to Font view (or vice versa); nav hover and
-    hub hover are cleared on each cycle.
-  - Step 4: the view returns to the view shown in step 2.
-  - Step 7: pressing `Tab` on a single-view wheel (Brush) is a no-op — the wheel stays
-    open and the view does not change.
-
-### GF-MAN-ANN-020 - Selection Wheel Enter With No Prior Nav/Mouse Hover
-
-- Priority: `P1`
-- Run on: `ENV-A`
-- Steps:
-  1. Open the selection wheel with right-click.
-  2. Move the mouse entirely off the ring and hub (empty space inside or outside).
-  3. Without pressing any navigation key, press `Enter` immediately.
-- Expected:
-  - The currently selected segment (the one with the smaller selection inflation) is treated as the
-    effective hover and is re-confirmed.
-  - The wheel closes; no color change occurs (same segment was selected).
-
-### GF-MAN-ANN-021 - Selection Wheel Scroll Remainder Reset On Show/Dismiss
-
-- Priority: `P2`
-- Run on: `ENV-A`
-- Steps:
-  1. Open the selection wheel. Scroll the mouse wheel by a small fractional amount that
-     does not yet advance a full segment (only possible on high-resolution scroll devices;
-     otherwise scroll exactly one tick and note the starting segment).
-  2. Dismiss the wheel with `Esc`.
-  3. Reopen the wheel and scroll by the same fractional amount again.
-- Expected:
-  - The scroll accumulator is reset on dismiss. The second scroll does not carry over the
-    remainder from the first session and does not advance the highlight unexpectedly.
+  - Scrolling or pressing `Ctrl+=`/`Ctrl+-` on a single selected Brush, Highlighter,
+    Line/Arrow, Outlined Rectangle/Ellipse, Obfuscate, or Text annotation resizes that
+    annotation live and updates the size readout in the floating pill (with no
+    separate transient center size overlay).
+  - Consecutive scroll ticks within an 800 ms burst coalesce into a single Undo step
+    (`Ctrl+Z` reverts all 5 ticks at once; `Ctrl+Shift+Z` restores them).
+  - Tool defaults in `greenflame.json` and the Brush tool's active size remain untouched
+    (selection edits are strictly scoped).
+  - Text resizing recomputes bounds cleanly with no glyph clipping; Obfuscate switches
+    smoothly between blur (`1`) and pixelation (`2..50`).
+  - Filled Rectangle, Filled Ellipse, Bubble, and multi-selections ignore scroll/`Ctrl+=`
+    sizing without altering state.
 
 ### GF-MAN-ANN-023 - Line And Arrow Splines Via Magnetic Rail
 
@@ -2087,33 +1991,29 @@ unless a real end-to-end bug escapes into the Win32 shell:
   - The center label disappears only when its setting is disabled.
   - Selection behavior itself is unchanged.
 
-### GF-MAN-CFG-003 - Tool Size Overlay Duration
+### GF-MAN-CFG-003 - Legacy Tool Size Overlay Key Accepted Silently
 
 - Priority: `P1`
 - Run on: `ENV-A`
 - Steps:
-  1. Set `tool_size_overlay_duration_ms=0`.
-  2. Adjust annotation width during capture.
-  3. Set `tool_size_overlay_duration_ms=1200`.
-  4. Adjust width again.
-  5. Adjust width again, then keep moving the mouse over the overlay without pressing a button.
+  1. Add `"tool_size_overlay_duration_ms": 1200` under `"ui"` in `greenflame.json`.
+  2. Reload config or launch greenflame, create a selection, arm `Brush`, and adjust width with mouse wheel and `Ctrl+=`/`Ctrl+-`.
+  3. Trigger a config save (e.g. change brush width and wait 500 ms) and inspect `greenflame.json`.
 - Expected:
-  - With `0`, the centered tool-size overlay does not appear.
-  - With a non-zero value, the overlay appears and remains visible for roughly the configured duration.
-  - Moving the mouse does not keep the overlay up: it still hides after roughly the configured duration.
+  - No config warning or parse error appears for the legacy key.
+  - Adjusting tool size updates the cursor preview and docked pill size readout with no transient center size overlay.
+  - Subsequent config saves omit the retired `ui.tool_size_overlay_duration_ms` key.
 
-### GF-MAN-CFG-004 - Tool Size Overlay Dismisses On Draw Start
+### GF-MAN-CFG-004 - Size Coalescing Resets On Draw Or Tool Switch
 
 - Priority: `P1`
 - Run on: `ENV-A`
 - Steps:
-  1. Create a selection and activate the `Brush` tool.
-  2. Change the brush size so the centered size overlay appears.
-  3. Before the overlay times out, press and drag to start a brush stroke.
-  4. Repeat with `Highlighter`, `Line`, and `Arrow`.
+  1. Create a selection, draw a `Brush` stroke, disarm `Brush`, and select the stroke.
+  2. Scroll up 3 ticks, wait `> 1 s`, then scroll up 3 more ticks.
+  3. Press `Ctrl+Z` once.
 - Expected:
-  - The first press dismisses the centered size overlay immediately.
-  - That same press starts the annotation gesture without requiring an extra click.
+  - Only the second burst of 3 ticks is undone; the first burst remains as its own Undo step.
 
 ### GF-MAN-CFG-005 - Per-Tool Size Step Persistence
 

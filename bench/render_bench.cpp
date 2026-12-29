@@ -24,10 +24,10 @@
 #include "greenflame/win/d2d_paint.h"
 #include "greenflame/win/obfuscate_preview.h"
 #include "greenflame/win/overlay_top_layer.h"
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/bmp.h"
 #include "greenflame_core/frame_stats.h"
 #include "greenflame_core/overlay_controller.h"
-#include "greenflame_core/selection_wheel.h"
 
 namespace greenflame::bench {
 

@@ -3,8 +3,10 @@
 #include "greenflame/win/d2d_annotation_draw.h"
 #include "greenflame/win/gdi_capture.h"
 #include "greenflame/win/overlay_button.h"
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/annotation_types.h"
 #include "greenflame_core/freehand_smoothing.h"
+#include "greenflame_core/overlay_property_ui.h"
 #include "greenflame_core/selection_handles.h"
 #include "greenflame_core/selection_wheel.h"
 #include "greenflame_core/spell_check_service.h"
@@ -191,8 +193,7 @@ struct D2DOverlayResources final {
     std::array<CachedTextBoxLayout, kMeasuredTextSlots> text_box_layouts = {};
     uint64_t measured_text_use_counter = 0;
     uint64_t text_box_layout_use_counter = 0;
-    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> text_wheel_hue_brush;
-    Microsoft::WRL::ComPtr<ID2D1BitmapBrush> checker_brush;
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> hue_spectrum_brush;
 
     // Toolbar glyph bitmaps (BGRA premultiplied, from OverlayButtonGlyph alpha
     // masks), indexed by OverlayToolbarGlyphId.
@@ -235,41 +236,34 @@ struct D2DOverlayResources final {
     };
     ArrowCursorPreviewCache arrow_cursor_preview_cache = {};
 
-    // Cached geometries and font previews for the selection wheel, built at origin
-    // (0,0) and drawn under a translation to the wheel center.
+    // Cached DirectWrite text layouts for font dropdown rows, keyed by font family
+    // and maximum width, so scrolling and hovering never recreate layouts per frame.
+    struct FontDropdownPreviewEntry final {
+        std::wstring family = {};
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        uint64_t last_used = 0;
+        float max_width = 0.f;
+        float text_height = 0.f;
+    };
+    static constexpr size_t kFontDropdownPreviewSlots = 64;
+    std::array<FontDropdownPreviewEntry, kFontDropdownPreviewSlots>
+        font_dropdown_previews = {};
+    uint64_t font_dropdown_preview_use_counter = 0;
+
+    // Cached ring geometries for the color-only radial wheel, built at origin (0,0)
+    // and drawn under a translation to the wheel center.
     struct SelectionWheelCache final {
         struct CachedSegment final {
             Microsoft::WRL::ComPtr<ID2D1Geometry> fill_geometry;
             Microsoft::WRL::ComPtr<ID2D1GeometryGroup> gray_band;
             Microsoft::WRL::ComPtr<ID2D1GeometryGroup> black_band;
             size_t seg = 0;
-            D2D1_POINT_2F label_center = {};
-        };
-        struct CachedHub final {
-            Microsoft::WRL::ComPtr<ID2D1Geometry> fill_geometry;
-            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> gray_band;
-            Microsoft::WRL::ComPtr<ID2D1GeometryGroup> black_band;
-            float radius_px = 0.f;
-            float glyph_center_x = 0.f;
-            bool is_left = false;
-            bool valid = false;
-        };
-        struct CachedFontPreview final {
-            std::wstring family = {};
-            Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-            float width = 0.f;
-            float height = 0.f;
         };
 
         std::vector<CachedSegment> segments = {};
-        std::vector<CachedFontPreview> font_previews = {};
         std::optional<size_t> selected_segment = std::nullopt;
         std::optional<size_t> hovered_segment = std::nullopt;
         size_t segment_count = 0;
-        CachedHub left_hub = {};
-        CachedHub right_hub = {};
-        float ring_angle_offset = 0.f;
-        bool clamp_nav = false;
         bool segments_valid = false;
     };
     SelectionWheelCache selection_wheel_cache = {};
@@ -393,9 +387,12 @@ struct D2DOverlayResources final {
         uint64_t frozen_generation = 0;
         uint64_t selected_annotation_id = 0;
         uint64_t selected_line_control_points_hash = 0;
-        uint64_t wheel_colors_hash = 0;
+        uint64_t selection_wheel_colors_hash = 0;
+        size_t selection_wheel_segment_count = 0;
+        std::optional<size_t> selection_wheel_selected_segment = std::nullopt;
+        std::optional<size_t> selection_wheel_hovered_segment = std::nullopt;
+        std::optional<size_t> highlighted_line_control_point_index = std::nullopt;
         LiftedWindowView lifted_view = {};
-        std::wstring transient_center_label_text = {};
         std::wstring toolbar_tooltip_text = {};
         std::wstring draft_text_font_family = {};
         std::vector<ToolbarButtonState> toolbar_buttons = {};
@@ -405,10 +402,11 @@ struct D2DOverlayResources final {
         std::vector<core::RectPx> draft_text_selection_rects = {};
         std::vector<core::SpellError> draft_text_spell_errors = {};
         std::vector<core::TextRun> draft_text_runs = {};
-        std::optional<size_t> wheel_selected_segment = std::nullopt;
-        std::optional<size_t> wheel_hovered_segment = std::nullopt;
-        std::optional<size_t> highlighted_line_control_point_index = std::nullopt;
-        size_t wheel_segment_count = 0;
+        core::PillLayout property_pill = {};
+        core::SwatchStripLayout swatch_strip = {};
+        core::FontDropdownLayout font_dropdown = {};
+        std::optional<size_t> property_pill_hovered_item = std::nullopt;
+        std::optional<size_t> swatch_strip_hovered_item = std::nullopt;
         int vd_width = 0;
         int vd_height = 0;
         core::RectPx final_selection = {};
@@ -418,10 +416,11 @@ struct D2DOverlayResources final {
         core::RectPx draft_annotation_bounds = {};
         core::RectPx draft_text_bounds = {};
         core::RectPx draft_text_caret_rect = {};
+        core::RectPx line_arrow_cap_clamp_bounds = {};
         core::PointPx cursor_client_px = {};
         core::PointPx guide_point_px = {};
-        core::PointPx wheel_center_px = {};
         core::PointPx draft_text_origin = {};
+        core::PointPx selection_wheel_center_px = {};
         std::optional<core::RectPx> selected_annotation_bounds = std::nullopt;
         std::optional<core::RectPx> hovered_toolbar_bounds = std::nullopt;
         std::optional<core::PointPx> line_rail_preview_px = std::nullopt;
@@ -431,22 +430,17 @@ struct D2DOverlayResources final {
         std::optional<int32_t> arrow_cursor_preview_width_px = std::nullopt;
         core::LineArrowMode arrow_cursor_preview_mode = core::LineArrowMode::End;
         int32_t marquee_phase_px = 0;
-        int32_t highlighter_wheel_opacity_percent = 0;
         int32_t draft_text_point_size = 0;
-        COLORREF highlighter_wheel_color = 0;
         COLORREF draft_text_color = 0;
         COLORREF eyedropper_sampled_color = 0;
-        float wheel_ring_angle_offset = 0.f;
         std::optional<core::SelectionHandle> highlight_handle = std::nullopt;
-        std::optional<core::TextWheelHubSide> text_wheel_hovered_hub = std::nullopt;
-        std::optional<core::HighlighterWheelHubSide> highlighter_wheel_hovered_hub =
+        std::optional<core::AnnotationLineEndpoint> hovered_line_arrow_cap =
             std::nullopt;
         std::optional<core::CustomWheelActionTab> custom_wheel_hovered_tab =
             std::nullopt;
-        core::TextWheelMode text_wheel_active_mode = core::TextWheelMode::Color;
-        core::HighlighterWheelMode highlighter_wheel_active_mode =
-            core::HighlighterWheelMode::Color;
         bool valid = false;
+        bool show_selection_wheel = false;
+        bool selection_wheel_has_custom_tabs = false;
         bool top_layer_visible = false;
         bool eyedropper_active = false;
         bool dragging = false;
@@ -459,11 +453,6 @@ struct D2DOverlayResources final {
         bool show_selection_size_side_labels = true;
         bool show_selection_size_center_label = true;
         bool show_offscreen_capture_note = false;
-        bool show_selection_wheel = false;
-        bool selection_wheel_has_style_hub = false;
-        bool selection_wheel_has_highlighter_hub = false;
-        bool selection_wheel_has_custom_tabs = false;
-        bool selection_wheel_clamp_nav = false;
         bool has_text_cursor_preview = false;
         bool had_freehand_draft = false;
         bool had_frozen_draft = false;

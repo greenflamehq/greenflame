@@ -46,12 +46,14 @@ add_executable(greenflame_tests
     line_spline_tests.cpp
     annotation_edit_interaction_tests.cpp
     annotation_controller_tests.cpp
+    annotation_style_edit_tests.cpp
+    overlay_property_ui_tests.cpp
+    selection_wheel_tests.cpp
     text_annotation_redit_tests.cpp
     text_draft_buffer_tests.cpp
     spell_check_tests.cpp
     text_html_tests.cpp
     text_rtf_tests.cpp
-    selection_wheel_tests.cpp
     color_picker_tests.cpp
     overlay_controller_tests.cpp
     app_controller_tests.cpp

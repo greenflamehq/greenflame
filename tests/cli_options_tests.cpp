@@ -1,5 +1,5 @@
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/cli_options.h"
-#include "greenflame_core/selection_wheel.h"
 
 using namespace greenflame::core;
 

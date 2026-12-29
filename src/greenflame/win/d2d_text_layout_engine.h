@@ -26,6 +26,7 @@ class D2DTextLayoutEngine final : public core::ITextLayoutEngine {
                                         int delta_lines,
                                         int32_t preferred_x_px) override;
     [[nodiscard]] bool Prepare_for_cli(core::TextAnnotation &annotation);
+    [[nodiscard]] std::vector<std::wstring> Enumerate_system_font_families() const;
     void Rasterize(core::TextAnnotation &annotation) override;
     void Rasterize_bubble(core::BubbleAnnotation &annotation) override;
 

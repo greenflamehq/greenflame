@@ -1,7 +1,7 @@
 #pragma once
 
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/rect_px.h"
-#include "greenflame_core/selection_wheel.h"
 
 namespace greenflame::core {
 

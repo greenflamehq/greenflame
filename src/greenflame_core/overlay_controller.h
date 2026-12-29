@@ -179,6 +179,10 @@ class OverlayController final {
     [[nodiscard]] OverlayAction On_select_line_arrow_preset(LineArrowMode mode);
     [[nodiscard]] LineArrowMode Line_arrow_mode() const noexcept;
     [[nodiscard]] bool Set_line_arrow_mode(LineArrowMode mode) noexcept;
+    [[nodiscard]] bool Rect_filled() const noexcept;
+    [[nodiscard]] bool Set_rect_filled(bool filled) noexcept;
+    [[nodiscard]] bool Ellipse_filled() const noexcept;
+    [[nodiscard]] bool Set_ellipse_filled(bool filled) noexcept;
     [[nodiscard]] OverlayAction On_delete_selected_annotation();
     [[nodiscard]] std::vector<AnnotationToolbarButtonView>
     Build_annotation_toolbar_button_views() const;
@@ -202,6 +206,7 @@ class OverlayController final {
     void Set_spell_check_service(ISpellCheckService *service) noexcept;
     [[nodiscard]] bool Has_active_text_edit() const noexcept;
     [[nodiscard]] TextEditController *Active_text_edit() noexcept;
+    [[nodiscard]] TextEditController const *Active_text_edit() const noexcept;
     [[nodiscard]] int32_t Text_point_size() const noexcept;
     [[nodiscard]] TextFontChoice Text_current_font() const noexcept;
     // No style changes during a manipulation (see Is_manipulating) or while typing
@@ -209,8 +214,18 @@ class OverlayController final {
     // nothing and return false (nullopt). Tool changes refuse only during a
     // manipulation.
     [[nodiscard]] bool Set_text_current_font(TextFontChoice choice) noexcept;
+    [[nodiscard]] std::wstring_view Text_current_font_family() const noexcept;
+    [[nodiscard]] bool Set_text_current_font_family(std::wstring_view font_family);
     [[nodiscard]] TextFontChoice Bubble_current_font() const noexcept;
     [[nodiscard]] bool Set_bubble_current_font(TextFontChoice choice) noexcept;
+    [[nodiscard]] std::wstring_view Bubble_current_font_family() const noexcept;
+    [[nodiscard]] bool Set_bubble_current_font_family(std::wstring_view font_family);
+    [[nodiscard]] bool Set_active_text_draft_color(COLORREF color);
+    [[nodiscard]] bool Set_active_text_draft_font(TextFontChoice choice);
+    [[nodiscard]] bool Set_active_text_draft_font_family(std::wstring_view font_family);
+    [[nodiscard]] std::optional<int32_t>
+    Adjust_active_text_draft_size(int32_t delta_steps);
+    [[nodiscard]] bool Toggle_active_text_draft_style(TextStyleToggle which);
     // Commits the text being typed or re-edited. After it, Obfuscate_rebuild_failed()
     // says whether an obfuscate above a re-edited text could not be rebuilt.
     bool Commit_active_text_edit();
@@ -248,6 +263,23 @@ class OverlayController final {
     [[nodiscard]] bool
     Set_highlighter_opacity_percent(int32_t opacity_percent) noexcept;
     [[nodiscard]] std::optional<int32_t> Adjust_tool_size(int32_t delta_steps);
+    [[nodiscard]] bool Can_edit_selected_annotation() const noexcept;
+    [[nodiscard]] std::optional<int32_t> Selected_annotation_size_step() const noexcept;
+    void Break_selected_annotation_style_coalescing() noexcept;
+    [[nodiscard]] OverlayAction
+    Edit_selected_annotation_style(SelectedAnnotationStyleMutation const &mutation);
+    [[nodiscard]] OverlayAction Set_selected_annotation_color(COLORREF color);
+    [[nodiscard]] OverlayAction Set_selected_line_arrow_mode(LineArrowMode mode);
+    [[nodiscard]] OverlayAction
+    Toggle_selected_line_endpoint_arrow(AnnotationLineEndpoint endpoint);
+    [[nodiscard]] OverlayAction Set_selected_shape_filled(bool filled);
+    [[nodiscard]] OverlayAction
+    Set_selected_highlighter_opacity_percent(int32_t opacity_percent);
+    [[nodiscard]] OverlayAction Set_selected_obfuscate_blur_mode(bool blur);
+    [[nodiscard]] OverlayAction Set_selected_text_font(TextFontChoice choice);
+    [[nodiscard]] OverlayAction
+    Set_selected_text_font_family(std::wstring_view font_family);
+    [[nodiscard]] OverlayAction Adjust_selected_annotation_size(int32_t delta_steps);
     [[nodiscard]] bool Should_show_annotation_toolbar() const noexcept;
     // Crosshair, coordinate tooltip and magnifier follow the cursor. Same rule as
     // show_cursor_guides in Draw_live_layer (d2d_paint.cpp): keep them in step.

@@ -79,6 +79,10 @@ class AnnotationController final : public IAnnotationToolHost,
         return line_arrow_mode_;
     }
     [[nodiscard]] bool Set_line_arrow_mode(LineArrowMode mode) noexcept;
+    [[nodiscard]] bool Rect_filled() const noexcept { return rect_filled_; }
+    [[nodiscard]] bool Set_rect_filled(bool filled) noexcept;
+    [[nodiscard]] bool Ellipse_filled() const noexcept { return ellipse_filled_; }
+    [[nodiscard]] bool Set_ellipse_filled(bool filled) noexcept;
     [[nodiscard]] bool Toggle_tool_by_hotkey(wchar_t hotkey, bool shift = false);
     [[nodiscard]] std::vector<AnnotationToolbarButtonView>
     Build_toolbar_button_views() const;
@@ -162,8 +166,22 @@ class AnnotationController final : public IAnnotationToolHost,
     [[nodiscard]] int32_t Text_point_size() const noexcept;
     [[nodiscard]] TextFontChoice Text_current_font() const noexcept;
     void Set_text_current_font(TextFontChoice choice) noexcept;
+    [[nodiscard]] std::wstring_view Text_current_font_family() const noexcept {
+        return text_current_font_family_;
+    }
+    void Set_text_current_font_family(std::wstring_view font_family);
     [[nodiscard]] TextFontChoice Bubble_current_font() const noexcept;
     void Set_bubble_current_font(TextFontChoice choice) noexcept;
+    [[nodiscard]] std::wstring_view Bubble_current_font_family() const noexcept {
+        return bubble_current_font_family_;
+    }
+    void Set_bubble_current_font_family(std::wstring_view font_family);
+    [[nodiscard]] bool Set_active_text_draft_color(COLORREF color);
+    [[nodiscard]] bool Set_active_text_draft_font(TextFontChoice choice);
+    [[nodiscard]] bool Set_active_text_draft_font_family(std::wstring_view font_family);
+    [[nodiscard]] std::optional<int32_t>
+    Adjust_active_text_draft_size(int32_t delta_steps);
+    [[nodiscard]] bool Toggle_active_text_draft_style(TextStyleToggle which);
     [[nodiscard]] bool Has_annotations() const noexcept {
         return !document_.annotations.empty();
     }
@@ -212,6 +230,12 @@ class AnnotationController final : public IAnnotationToolHost,
     }
     [[nodiscard]] bool On_cancel();
     [[nodiscard]] bool Delete_selected_annotation(UndoStack &undo_stack);
+    [[nodiscard]] bool Can_edit_selected_annotation() const noexcept;
+    [[nodiscard]] std::optional<int32_t> Selected_annotation_size_step() const noexcept;
+    void Break_style_edit_coalescing() noexcept;
+    [[nodiscard]] bool Apply_style_mutation_to_annotations(
+        UndoStack &undo_stack, std::span<const uint64_t> target_ids,
+        SelectedAnnotationStyleMutation const &mutation);
     void Clear_annotations() noexcept;
     void Reset_for_selection_mode() noexcept;
 
@@ -320,6 +344,8 @@ class AnnotationController final : public IAnnotationToolHost,
     StrokeStyle freehand_style_ = {};
     StrokeStyle line_style_ = {};
     LineArrowMode line_arrow_mode_ = LineArrowMode::End;
+    bool rect_filled_ = false;
+    bool ellipse_filled_ = false;
     StrokeStyle rect_style_ = {};
     StrokeStyle ellipse_style_ = {};
     StrokeStyle highlighter_style_ = {};
@@ -333,11 +359,15 @@ class AnnotationController final : public IAnnotationToolHost,
     // mutable: Build_obfuscate_annotation (const, a tool-host query) sets it too.
     mutable bool obfuscate_rebuild_failed_ = false;
     uint64_t full_obfuscate_recompute_count_ = 0;
+    uint64_t active_style_coalesce_id_ = 0;
+    uint64_t next_style_coalesce_id_ = 1;
     std::optional<TextEditController> text_edit_ctrl_ = std::nullopt;
     std::optional<uint64_t> editing_annotation_id_ = std::nullopt;
     TextFontChoice text_current_font_ = TextFontChoice::Sans;
+    std::wstring text_current_font_family_ = {};
     int32_t bubble_counter_ = 1;
     TextFontChoice bubble_current_font_ = TextFontChoice::Sans;
+    std::wstring bubble_current_font_family_ = {};
 };
 
 } // namespace greenflame::core

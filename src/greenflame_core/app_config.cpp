@@ -27,7 +27,7 @@ Default_text_font_family(TextFontChoice choice) noexcept {
     return L"Arial";
 }
 
-void Normalize_text_font_family(std::wstring &value, TextFontChoice choice) {
+void Normalize_optional_text_font_family(std::wstring &value) {
     size_t begin = 0;
     size_t end = value.size();
     while (begin < end && std::iswspace(value[begin]) != 0) {
@@ -41,6 +41,10 @@ void Normalize_text_font_family(std::wstring &value, TextFontChoice choice) {
     if (value.size() > kMaxTextFontFamilyChars) {
         value.resize(kMaxTextFontFamilyChars);
     }
+}
+
+void Normalize_text_font_family(std::wstring &value, TextFontChoice choice) {
+    Normalize_optional_text_font_family(value);
     if (value.empty()) {
         value.assign(Default_text_font_family(choice));
     }
@@ -93,12 +97,13 @@ void AppConfig::Normalize() {
     highlighter_pause_straighten_deadzone_px =
         std::max(highlighter_pause_straighten_deadzone_px, 0);
     text_current_font = Normalize_text_font_choice(text_current_font);
+    Normalize_optional_text_font_family(text_font_family);
     bubble_current_font = Normalize_text_font_choice(bubble_current_font);
+    Normalize_optional_text_font_family(bubble_font_family);
     Normalize_text_font_family(text_font_sans, TextFontChoice::Sans);
     Normalize_text_font_family(text_font_serif, TextFontChoice::Serif);
     Normalize_text_font_family(text_font_mono, TextFontChoice::Mono);
     Normalize_text_font_family(text_font_art, TextFontChoice::Art);
-    tool_size_overlay_duration_ms = std::max(tool_size_overlay_duration_ms, 0);
 
     if (default_save_format.empty()) {
         return;

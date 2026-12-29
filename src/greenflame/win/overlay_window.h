@@ -1,10 +1,12 @@
 #pragma once
 
+#include "greenflame_core/annotation_palette.h"
 #include "greenflame_core/mouse_move_history.h"
 #include "greenflame_core/obfuscate_patch_cache.h"
 #include "greenflame_core/overlay_animation.h"
 #include "greenflame_core/overlay_controller.h"
 #include "greenflame_core/overlay_help_content.h"
+#include "greenflame_core/overlay_property_ui.h"
 #include "greenflame_core/overlay_surface_layout.h"
 #include "greenflame_core/rect_px.h"
 #include "greenflame_core/selection_wheel.h"
@@ -213,8 +215,8 @@ class OverlayWindow final {
     // message's, to the controller. Returns the newest point in client pixels.
     core::PointPx Feed_stroke_history(core::OverlayModifierState mods);
     void Log_stroke_input() const;
-    void Show_tool_size_overlay(int32_t step);
-    void Clear_transient_center_label(bool repaint);
+    void Schedule_style_coalesce_break() noexcept;
+    void Cancel_style_coalesce_break() noexcept;
     [[nodiscard]] bool Read_clipboard_text(std::wstring &out) const;
     void Write_clipboard_text(std::wstring_view text) const;
     // Writes CF_UNICODETEXT, CF_RTF, and "HTML Format" in a single clipboard session.
@@ -232,33 +234,71 @@ class OverlayWindow final {
     void Flush_pending_tool_size_config_save();
     void Save_config_now();
     void Sync_line_arrow_config_from_controller();
+    void Sync_shape_filled_config_from_controller();
     void Advance_selected_annotation_marquee_phase() noexcept;
-    // Steps the animations whose WM_TIMER is starved by back-to-back paints, and
-    // hides the tool-size label once its time is up.
+    // Steps the animations whose WM_TIMER is starved by back-to-back paints.
     void Catch_up_timed_visuals() noexcept;
     void Cancel_highlighter_straighten_pending() noexcept;
-    [[nodiscard]] bool Can_show_selection_wheel() const noexcept;
-    [[nodiscard]] bool Selection_wheel_has_custom_tabs() const noexcept;
-    [[nodiscard]] std::span<const COLORREF> Current_tool_color_palette(
-        core::AnnotationWheelColorPalette &scratch) const noexcept;
-    [[nodiscard]] size_t Current_annotation_color_index() const noexcept;
-    [[nodiscard]] size_t Current_selection_wheel_segment_count() const noexcept;
-    // Interactive segment count: layout count minus the phantom slot (if any).
-    [[nodiscard]] size_t Nav_segment_count() const noexcept;
-    // Ring angle offset for the current wheel; non-zero only for clamped-nav wheels.
-    [[nodiscard]] float Effective_ring_angle_offset() const noexcept;
-    // Set highlighter_mode and keep clamp_nav in sync.
-    void Set_highlighter_mode(core::HighlighterWheelMode mode) noexcept;
+    enum class ColorEditTarget : uint8_t {
+        ToolDefault,
+        SelectedAnnotation,
+        LiveTextNewDraft,
+        LiveTextReEdit,
+    };
+    enum class EyedropperOrigin : uint8_t {
+        None,
+        FromWheel,
+        FromSwatchStrip,
+        FromPanel
+    };
+    [[nodiscard]] std::wstring
+    Resolve_effective_font_family(core::TextFontChoice choice,
+                                  std::wstring_view explicit_family) const;
+    [[nodiscard]] std::optional<core::RectPx> Toolbar_union_bounds() const noexcept;
+    [[nodiscard]] core::RectPx Desktop_client_bounds() const noexcept;
+    [[nodiscard]] std::optional<core::AnnotationLineEndpoint>
+    Hit_test_selected_line_arrow_cap(core::PointPx cursor) const;
+    void Refresh_property_pill_layout();
+    void Dismiss_property_popups(bool revert_preview, bool repaint);
+    void Clear_style_preview_patch(bool invalidate_cache);
+    void Apply_live_color_preview(COLORREF color, ColorEditTarget target);
+    void Apply_live_font_preview(std::wstring_view font_family, ColorEditTarget target);
+    void Revert_live_style_preview();
+    [[nodiscard]] bool Can_open_color_ui(ColorEditTarget &target_out,
+                                         bool &is_highlighter_out) const noexcept;
+    [[nodiscard]] COLORREF
+    Resolve_target_committed_color(ColorEditTarget target,
+                                   bool is_highlighter) const noexcept;
+    [[nodiscard]] std::span<const COLORREF>
+    Selection_wheel_palette(core::AnnotationWheelColorPalette &scratch) const noexcept;
     [[nodiscard]] std::optional<size_t>
-    Current_selection_wheel_selected_segment() const noexcept;
-    void Show_selection_wheel(core::PointPx center);
-    void Dismiss_selection_wheel(bool repaint);
+    Selection_wheel_selected_segment() const noexcept;
+    [[nodiscard]] std::optional<size_t> Explicit_selection_wheel_hover() const noexcept;
+    [[nodiscard]] std::optional<size_t>
+    Effective_selection_wheel_hover() const noexcept;
+    void Open_selection_wheel_at_cursor(core::PointPx cursor);
+    void Dismiss_selection_wheel(bool revert_preview, bool repaint);
     [[nodiscard]] bool Update_selection_wheel_hover(core::PointPx cursor);
-    void Select_wheel_segment(size_t index);
-    [[nodiscard]] bool Selection_wheel_has_multiple_views() const noexcept;
-    [[nodiscard]] std::optional<size_t> Explicit_wheel_segment_hover() const noexcept;
-    [[nodiscard]] std::optional<size_t> Effective_wheel_segment_hover() const noexcept;
-    void Navigate_wheel(int steps);
+    void Navigate_selection_wheel_by(int steps);
+    void Select_selection_wheel_segment(size_t index);
+    void Toggle_swatch_strip_from_pill();
+    void Dismiss_swatch_strip(bool revert_preview, bool repaint);
+    void Refresh_swatch_strip_layout();
+    [[nodiscard]] std::optional<size_t> Effective_swatch_strip_hover() const noexcept;
+    [[nodiscard]] bool Update_swatch_strip_hover(core::PointPx cursor);
+    void Navigate_swatch_strip_by(int steps);
+    void Activate_swatch_strip_item(size_t index);
+    void Commit_color_for_target(COLORREF color, ColorEditTarget target,
+                                 bool is_highlighter,
+                                 std::optional<size_t> preset_index,
+                                 bool is_custom_slot);
+    void Toggle_font_dropdown_from_pill();
+    void Dismiss_font_dropdown(bool revert_preview, bool repaint);
+    void Refresh_font_dropdown_layout();
+    [[nodiscard]] bool Update_font_dropdown_hover(core::PointPx cursor);
+    void Commit_font_dropdown_entry(core::FontDropdownEntry chosen);
+    [[nodiscard]] bool Update_property_pill_hover(core::PointPx cursor);
+    [[nodiscard]] bool Activate_property_pill_item(size_t index);
     [[nodiscard]] bool Clear_toolbar_hover_states();
     [[nodiscard]] bool Update_toolbar_hover_states(core::PointPx cursor);
     [[nodiscard]] bool Should_show_brush_cursor_preview() const;
@@ -272,14 +312,13 @@ class OverlayWindow final {
     void Hide_obfuscate_warning();
     void Accept_obfuscate_warning();
     void Reject_obfuscate_warning();
-    void Show_color_picker_at_cursor();
+    void Show_color_picker_at_cursor(ColorEditTarget target, COLORREF initial_color);
     void Hide_color_picker(bool suppress_next_lbutton_up);
-    void Apply_custom_color(COLORREF color);
-    enum class EyedropperOrigin : uint8_t { None, FromWheel, FromPanel };
+    void Apply_custom_color(COLORREF color, ColorEditTarget target);
     [[nodiscard]] bool Is_eyedropper_active() const noexcept {
         return eyedropper_origin_ != EyedropperOrigin::None;
     }
-    void Start_eyedropper(EyedropperOrigin origin);
+    void Start_eyedropper(EyedropperOrigin origin, ColorEditTarget target);
     void Cancel_eyedropper(bool suppress_next_lbutton_up);
     void Commit_eyedropper_at(core::PointPx cursor_client);
     [[nodiscard]] COLORREF
@@ -343,25 +382,47 @@ class OverlayWindow final {
         ToolbarButtonEntry &operator=(ToolbarButtonEntry &&) noexcept = default;
     };
 
+    struct PropertyPillAnchorState final {
+        std::optional<uint64_t> annotation_id = std::nullopt;
+        uint64_t geometry_signature = 0;
+        std::optional<core::RectPx> toolbar_bounds = std::nullopt;
+        core::RectPx selection = {};
+        core::PillAnchor anchor = {};
+        core::PointPx live_text_origin = {};
+        core::PropertyPillSubjectKind subject = core::PropertyPillSubjectKind::None;
+    };
+
     struct SelectionWheelState final {
-        bool visible = false;
-        core::PointPx center = {};
-        // Mouse hover: set by Update_selection_wheel_hover on WM_MOUSEMOVE.
         std::optional<size_t> mouse_hovered_segment = std::nullopt;
-        // Nav hover: set by keyboard/scroll-wheel navigation; cleared when
-        // the cursor enters a ring segment.
         std::optional<size_t> nav_hovered_segment = std::nullopt;
-        core::TextWheelMode text_mode = core::TextWheelMode::Color;
-        std::optional<core::TextWheelHubSide> hovered_hub = std::nullopt;
-        core::HighlighterWheelMode highlighter_mode = core::HighlighterWheelMode::Color;
-        std::optional<core::HighlighterWheelHubSide> highlighter_hovered_hub =
-            std::nullopt;
-        std::optional<core::CustomWheelActionTab> hovered_custom_tab = std::nullopt;
-        // When true: last slot is a phantom (not drawn/interactive), and keyboard/
-        // scroll-wheel navigation clamps at the first/last real segment.
-        bool clamp_nav = false;
-        // Accumulator for fractional scroll-wheel ticks; reset on show/dismiss.
+        core::PointPx center = {};
         int scroll_delta_remainder = 0;
+        ColorEditTarget target = ColorEditTarget::ToolDefault;
+        std::optional<core::CustomWheelActionTab> hovered_custom_tab = std::nullopt;
+        bool visible = false;
+        bool is_highlighter = false;
+    };
+
+    struct SwatchStripState final {
+        core::SwatchStripLayout layout = {};
+        std::optional<size_t> mouse_hovered_item = std::nullopt;
+        std::optional<size_t> nav_hovered_item = std::nullopt;
+        core::PointPx anchor_cursor = {};
+        int scroll_delta_remainder = 0;
+        ColorEditTarget target = ColorEditTarget::ToolDefault;
+        bool visible = false;
+        bool anchored_to_pill = false;
+        bool is_highlighter = false;
+    };
+
+    struct FontDropdownState final {
+        core::FontComboModel model = {};
+        core::FontDropdownLayout layout = {};
+        std::optional<core::TextAnnotationBaseStyle> live_text_before_preview =
+            std::nullopt;
+        int scroll_delta_remainder = 0;
+        ColorEditTarget target = ColorEditTarget::ToolDefault;
+        bool is_bubble_creation = false;
     };
 
     struct StrokeInput final {
@@ -394,7 +455,6 @@ class OverlayWindow final {
     core::AnimationStepClock selected_annotation_marquee_clock_ = {};
     core::AnimationStepClock caret_blink_clock_ = {};
     int64_t caret_blink_step_qpc_ = 0; // 0: the caret is not blinking
-    int64_t transient_center_label_deadline_qpc_ = 0;
     std::unique_ptr<D2DOverlayResources> d2d_resources_;
     std::unique_ptr<D2DTextLayoutEngine> text_layout_engine_;
     std::unique_ptr<Win32SpellCheckService> spell_check_service_;
@@ -403,9 +463,17 @@ class OverlayWindow final {
     std::vector<ToolbarButtonEntry> toolbar_buttons_;
     StrokeInput stroke_input_ = {};
     std::wstring fail_close_reason_ = {};
-    std::wstring transient_center_label_text_ = {};
     core::OverlayLayout layout_ = {};
+    std::vector<std::wstring> system_font_families_ = {};
+    core::PillLayout property_pill_layout_ = {};
+    std::optional<PropertyPillAnchorState> property_pill_anchor_ = std::nullopt;
+    std::optional<size_t> property_pill_hovered_item_ = std::nullopt;
     SelectionWheelState selection_wheel_ = {};
+    SwatchStripState swatch_strip_ = {};
+    FontDropdownState font_dropdown_ = {};
+    std::optional<core::AnnotationPreviewPatch> style_preview_patch_ = std::nullopt;
+    std::optional<core::TextAnnotationBaseStyle> color_ui_live_text_before_preview_ =
+        std::nullopt;
     OverlayHelpOverlay hotkey_help_overlay_ = {};
     OverlayWarningDialog obfuscate_warning_dialog_ = {};
     OverlayColorPickerDialog color_picker_dialog_ = {};
@@ -424,6 +492,8 @@ class OverlayWindow final {
     core::PointPx highlighter_straighten_ref_pos_ = {};
     wchar_t pending_high_surrogate_ = L'\0';
     EyedropperOrigin eyedropper_origin_ = EyedropperOrigin::None;
+    ColorEditTarget color_picker_target_ = ColorEditTarget::ToolDefault;
+    ColorEditTarget eyedropper_target_ = ColorEditTarget::ToolDefault;
     bool highlighter_straighten_pending_ = false;
     bool creating_ = false;     // Create_surfaces is running
     bool closing_ = false;      // Destroy is running
@@ -449,6 +519,7 @@ class OverlayWindow final {
     // The last WM_LBUTTONDOWN went to overlay UI.
     bool last_press_on_overlay_ui_ = false;
     std::optional<core::SelectionHandle> last_hover_handle_;
+    std::optional<core::AnnotationLineEndpoint> hovered_line_arrow_cap_;
     // The raw cursor (client px, before snapping) the last paint drew; nullopt before
     // the first paint of a session.
     std::optional<core::PointPx> last_painted_cursor_px_;

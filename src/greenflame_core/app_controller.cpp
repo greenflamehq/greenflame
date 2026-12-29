@@ -530,9 +530,9 @@ core::OverlayHelpContent AppController::Build_overlay_help_content() const {
         {L"O", L"Toggle Obfuscate tool"},
         {L"T", L"Toggle Text tool"},
         {L"N", L"Toggle Bubble tool"},
-        {L"Right Click", L"Open color / selection wheel"},
-        {L"Wheel Up / Ctrl + =", L"Increase tool size"},
-        {L"Wheel Down / Ctrl + -", L"Decrease tool size"},
+        {L"Right Click / Tab", L"Open color wheel"},
+        {L"Wheel Up / Ctrl + =", L"Increase tool or selected annotation size"},
+        {L"Wheel Down / Ctrl + -", L"Decrease tool or selected annotation size"},
     };
     content.sections.push_back(std::move(tools));
 

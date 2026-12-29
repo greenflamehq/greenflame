@@ -115,11 +115,16 @@ IAnnotationTool *AnnotationToolRegistry::Find_by_hotkey(wchar_t hotkey,
 
 std::vector<AnnotationToolbarButtonView>
 AnnotationToolRegistry::Build_toolbar_button_views(
-    std::optional<AnnotationToolId> active_tool, LineArrowMode line_arrow_mode) const {
+    std::optional<AnnotationToolId> active_tool, LineArrowMode line_arrow_mode,
+    bool rect_filled, bool ellipse_filled) const {
     std::vector<AnnotationToolbarButtonView> views;
     views.reserve(tools_.size() + 3u);
     for (auto const &tool : tools_) {
         AnnotationToolDescriptor const &descriptor = tool->Descriptor();
+        if (descriptor.id == AnnotationToolId::FilledRectangle ||
+            descriptor.id == AnnotationToolId::FilledEllipse) {
+            continue;
+        }
         if (descriptor.id == AnnotationToolId::Line) {
             if (active_tool == AnnotationToolId::Line) {
                 views.push_back(AnnotationToolbarButtonView{
@@ -164,6 +169,80 @@ AnnotationToolRegistry::Build_toolbar_button_views(
                     .label = descriptor.toolbar_label,
                     .tooltip = L"Line / Arrow (L / A)",
                     .glyph = AnnotationToolbarGlyph::LineArrow,
+                    .line_arrow_mode = std::nullopt,
+                    .inline_group_id = kNoInlineToolbarGroup,
+                    .active = false,
+                });
+            }
+            continue;
+        }
+        if (descriptor.id == AnnotationToolId::Rectangle) {
+            bool const rect_active = active_tool == AnnotationToolId::Rectangle ||
+                                     active_tool == AnnotationToolId::FilledRectangle;
+            if (rect_active) {
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::Rectangle,
+                    .label = L"R",
+                    .tooltip = L"Rectangle (R)",
+                    .glyph = AnnotationToolbarGlyph::Rectangle,
+                    .line_arrow_mode = std::nullopt,
+                    .inline_group_id = kRectangleInlineToolbarGroup,
+                    .active = active_tool == AnnotationToolId::Rectangle,
+                });
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::FilledRectangle,
+                    .label = L"\u21e7R",
+                    .tooltip = L"Filled rectangle (Shift+R)",
+                    .glyph = AnnotationToolbarGlyph::FilledRectangle,
+                    .line_arrow_mode = std::nullopt,
+                    .inline_group_id = kRectangleInlineToolbarGroup,
+                    .active = active_tool == AnnotationToolId::FilledRectangle,
+                });
+            } else {
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = rect_filled ? AnnotationToolId::FilledRectangle
+                                      : AnnotationToolId::Rectangle,
+                    .label = L"R",
+                    .tooltip = L"Rectangle (R / Shift+R)",
+                    .glyph = rect_filled ? AnnotationToolbarGlyph::FilledRectangle
+                                         : AnnotationToolbarGlyph::Rectangle,
+                    .line_arrow_mode = std::nullopt,
+                    .inline_group_id = kNoInlineToolbarGroup,
+                    .active = false,
+                });
+            }
+            continue;
+        }
+        if (descriptor.id == AnnotationToolId::Ellipse) {
+            bool const ellipse_active = active_tool == AnnotationToolId::Ellipse ||
+                                        active_tool == AnnotationToolId::FilledEllipse;
+            if (ellipse_active) {
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::Ellipse,
+                    .label = L"E",
+                    .tooltip = L"Ellipse (E)",
+                    .glyph = AnnotationToolbarGlyph::Ellipse,
+                    .line_arrow_mode = std::nullopt,
+                    .inline_group_id = kEllipseInlineToolbarGroup,
+                    .active = active_tool == AnnotationToolId::Ellipse,
+                });
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = AnnotationToolId::FilledEllipse,
+                    .label = L"\u21e7E",
+                    .tooltip = L"Filled ellipse (Shift+E)",
+                    .glyph = AnnotationToolbarGlyph::FilledEllipse,
+                    .line_arrow_mode = std::nullopt,
+                    .inline_group_id = kEllipseInlineToolbarGroup,
+                    .active = active_tool == AnnotationToolId::FilledEllipse,
+                });
+            } else {
+                views.push_back(AnnotationToolbarButtonView{
+                    .id = ellipse_filled ? AnnotationToolId::FilledEllipse
+                                         : AnnotationToolId::Ellipse,
+                    .label = L"E",
+                    .tooltip = L"Ellipse (E / Shift+E)",
+                    .glyph = ellipse_filled ? AnnotationToolbarGlyph::FilledEllipse
+                                            : AnnotationToolbarGlyph::Ellipse,
                     .line_arrow_mode = std::nullopt,
                     .inline_group_id = kNoInlineToolbarGroup,
                     .active = false,

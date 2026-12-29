@@ -2525,21 +2525,21 @@ TEST(overlay_controller, DirectToolSelectionAndToolbarViews_RequireCaptureSelect
 
     std::vector<AnnotationToolbarButtonView> const inactive_views =
         c.Build_annotation_toolbar_button_views();
-    ASSERT_EQ(inactive_views.size(), 10u);
+    ASSERT_EQ(inactive_views.size(), 8u);
     EXPECT_FALSE(inactive_views.empty());
 
-    // Selecting Line expands the inline group (10 -> 13 buttons).
+    // Selecting Line expands the inline group (8 -> 11 buttons).
     EXPECT_EQ(c.On_select_annotation_tool(AnnotationToolId::Line),
               OverlayAction::Repaint);
-    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 13u);
+    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 11u);
     EXPECT_EQ(c.On_select_line_arrow_preset(LineArrowMode::Start),
               OverlayAction::Repaint);
     EXPECT_EQ(c.Line_arrow_mode(), LineArrowMode::Start);
-    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 13u);
+    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 11u);
     EXPECT_EQ(c.On_select_line_arrow_preset(LineArrowMode::Start),
               OverlayAction::Repaint);
     EXPECT_EQ(c.Active_annotation_tool(), std::nullopt);
-    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 10u);
+    EXPECT_EQ(c.Build_annotation_toolbar_button_views().size(), 8u);
 
     EXPECT_EQ(c.On_select_annotation_tool(AnnotationToolId::Text),
               OverlayAction::Repaint);
